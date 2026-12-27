@@ -1114,9 +1114,12 @@ pub const wildcard_member_names = [_][]const u8{
     "getOwnPropertyDescriptor",
     "getOwnPropertyDescriptors",
     "getOwnPropertyNames",
+    "getOwnPropertySymbols",
     "hasOwn",
     "hasOwnProperty",
     "propertyIsEnumerable",
+    // util.inspect and console.dir list every own key, enumerable or not, with this option.
+    "showHidden",
 };
 
 //

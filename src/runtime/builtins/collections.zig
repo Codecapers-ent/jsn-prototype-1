@@ -156,7 +156,7 @@ pub fn install_map(rt: *Runtime) void {
     const entries = define.define_method(rt, prototype, "entries", map_entries, 0);
     define.method(rt, prototype, "forEach", map_for_each, 1, @src());
     define.method(rt, prototype, "keys", map_keys, 0, @src());
-    define.define_getter(rt, prototype, define.key_of(rt, "size"), map_size, null);
+    define.accessor(rt, prototype, "size", map_size, null, @src());
     define.method(rt, prototype, "values", map_values, 0, @src());
     define.method(rt, prototype, "getOrInsert", map_get_or_insert, 2, @src());
     define.method(rt, prototype, "getOrInsertComputed", map_get_or_insert_computed, 2, @src());
@@ -188,7 +188,7 @@ pub fn install_set(rt: *Runtime) void {
     define.method(rt, prototype, "isDisjointFrom", set_is_disjoint_from, 1, @src());
     define.method(rt, prototype, "isSubsetOf", set_is_subset_of, 1, @src());
     define.method(rt, prototype, "isSupersetOf", set_is_superset_of, 1, @src());
-    define.define_getter(rt, prototype, define.key_of(rt, "size"), set_size, null);
+    define.accessor(rt, prototype, "size", set_size, null, @src());
     define.method(rt, prototype, "symmetricDifference", set_symmetric_difference, 1, @src());
     define.method(rt, prototype, "union", set_union, 1, @src());
     const values = define.define_method(rt, prototype, "values", set_values, 0);

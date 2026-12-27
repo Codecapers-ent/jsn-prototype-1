@@ -512,7 +512,7 @@ pub fn symbol_method(
     target: Value,
     symbol: runtime_state.WellKnownSymbol,
 ) !Value {
-    const key = runtime_state.well_known_symbol(rt, symbol);
+    const key = runtime_state.well_known_symbol_value(rt, symbol);
     return object.get_property(rt, target, key);
 }
 

@@ -56,24 +56,24 @@ pub fn install(rt: *Runtime) Value {
     const constructor = define.create_constructor(rt, construct, "ZonedDateTime", 2, prototype, 0);
     define.method(rt, constructor, "from", from, 1, @src());
     define.method(rt, constructor, "compare", compare, 2, @src());
-    define.define_getter(rt, prototype, define.key_of(rt, "timeZoneId"), get_time_zone_id, null);
+    define.accessor(rt, prototype, "timeZoneId", get_time_zone_id, null, @src());
     inline for (temporal_plain_date.getters, 0..) |entry, index| {
         if (index < 7) __install_date_getter(rt, prototype, entry[0], entry[1]);
     }
     inline for (temporal_plain_time.field_names, 0..) |name, index| {
         define.define_getter(rt, prototype, define.key_of(rt, name), __install_time_getter(name, index), null);
     }
-    define.define_getter(rt, prototype, define.key_of(rt, "epochMilliseconds"), get_epoch_milliseconds, null);
-    define.define_getter(rt, prototype, define.key_of(rt, "epochNanoseconds"), get_epoch_nanoseconds, null);
+    define.accessor(rt, prototype, "epochMilliseconds", get_epoch_milliseconds, null, @src());
+    define.accessor(rt, prototype, "epochNanoseconds", get_epoch_nanoseconds, null, @src());
     inline for (temporal_plain_date.getters, 0..) |entry, index| {
         if (index >= 7 and index < 11) __install_date_getter(rt, prototype, entry[0], entry[1]);
     }
-    define.define_getter(rt, prototype, define.key_of(rt, "hoursInDay"), get_hours_in_day, null);
+    define.accessor(rt, prototype, "hoursInDay", get_hours_in_day, null, @src());
     inline for (temporal_plain_date.getters, 0..) |entry, index| {
         if (index >= 11) __install_date_getter(rt, prototype, entry[0], entry[1]);
     }
-    define.define_getter(rt, prototype, define.key_of(rt, "offsetNanoseconds"), get_offset_nanoseconds, null);
-    define.define_getter(rt, prototype, define.key_of(rt, "offset"), get_offset, null);
+    define.accessor(rt, prototype, "offsetNanoseconds", get_offset_nanoseconds, null, @src());
+    define.accessor(rt, prototype, "offset", get_offset, null, @src());
     define.method(rt, prototype, "with", with, 1, @src());
     define.method(rt, prototype, "withCalendar", with_calendar, 1, @src());
     define.method(rt, prototype, "withPlainTime", with_plain_time, 0, @src());

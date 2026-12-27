@@ -82,6 +82,19 @@ pub const member_slot_prefix = ".data.rel.ro.jsn_weak.member.";
 pub const global_symbol_prefix = "jsn_global_";
 
 //
+// The prefix of the markers of the well-known symbols, as runtime_state.symbol_marker_prefix:
+// reaching one keeps the methods keyed by that symbol, the members named symbol_member_prefix and
+// the symbol's name.
+//
+pub const symbol_marker_prefix = "jsn_symbol_";
+
+//
+// What the name of a member keyed by a well-known symbol starts with, as
+// define.symbol_member_prefix.
+//
+pub const symbol_member_prefix = "@@";
+
+//
 // The runtime symbol whose node, when kept, keeps every built-in method.
 //
 pub const all_members_symbol = "jsn_members_all";
@@ -134,6 +147,7 @@ pub fn shake_runtime_with_names(
         }
         if (members.count() == 0 and members.global_markers.count() == 0) continue;
         if (node == all_node) try walk.make_all_live();
+        if (members.symbol_markers.get(node)) |name| try walk.make_live(name, node);
         if (members.name_of_slot.get(node)) |name| {
             if (walk.live.get(name)) |by| try walk.reach_entries(node, by);
         }
@@ -466,6 +480,13 @@ const Members = struct {
     global_markers: std.StringHashMapUnmanaged(u32) = .empty,
 
     //
+    // The name of the members keyed by each well-known symbol, `@@` and the symbol's name, by the
+    // node of the symbol's marker (runtime_state.well_known_symbol), for the symbols some member
+    // is keyed by.
+    //
+    symbol_markers: std.AutoHashMapUnmanaged(u32, []const u8) = .empty,
+
+    //
     // Finds the slot nodes by their names.
     //
     fn collect(members: *Members, gpa: Allocator, pack: *const RuntimePack) Allocator.Error!void {
@@ -482,9 +503,25 @@ const Members = struct {
         }
         for (pack.symbols) |symbol| {
             const name = runtime_pack.name_at(pack, symbol.name);
-            if (!std.mem.startsWith(u8, name, global_symbol_prefix)) continue;
-            try members.global_markers.put(gpa, name[global_symbol_prefix.len..], symbol.node);
+            if (std.mem.startsWith(u8, name, global_symbol_prefix)) {
+                try members.global_markers.put(gpa, name[global_symbol_prefix.len..], symbol.node);
+            } else if (std.mem.startsWith(u8, name, symbol_marker_prefix)) {
+                const key = members.symbol_member(name[symbol_marker_prefix.len..]) orelse continue;
+                try members.symbol_markers.put(gpa, symbol.node, key);
+            }
         }
+    }
+
+    //
+    // The name of the members keyed by the well-known symbol named `name`, `@@` and the name, as
+    // the slots hold it, or null when no member is keyed by it.
+    //
+    fn symbol_member(members: *const Members, name: []const u8) ?[]const u8 {
+        var buffer: [64]u8 = undefined;
+        if (symbol_member_prefix.len + name.len > buffer.len) return null;
+        @memcpy(buffer[0..symbol_member_prefix.len], symbol_member_prefix);
+        @memcpy(buffer[symbol_member_prefix.len..][0..name.len], name);
+        return members.slots.getKey(buffer[0 .. symbol_member_prefix.len + name.len]);
     }
 
     //
@@ -503,6 +540,7 @@ const Members = struct {
         members.slots.deinit(gpa);
         members.name_of_slot.deinit(gpa);
         members.global_markers.deinit(gpa);
+        members.symbol_markers.deinit(gpa);
     }
 };
 
@@ -549,6 +587,11 @@ const Walk = struct {
     // not_kept, and keeps those whose slot is kept.
     //
     fn make_live(walk: *Walk, name: []const u8, by: u32) Allocator.Error!void {
+        // A name that is a well-known symbol's, as `iterator` in `Symbol.iterator`, names the
+        // symbol too.
+        if (!std.mem.startsWith(u8, name, symbol_member_prefix)) {
+            if (walk.members.symbol_member(name)) |key| try walk.make_live(key, by);
+        }
         const slots = walk.members.slots.get(name) orelse return;
         const entry = try walk.live.getOrPut(walk.gpa, name);
         if (entry.found_existing) return;

@@ -75,6 +75,18 @@ const methods = [_]Method{
 };
 
 //
+// The slot and name text of the console method `method`, one for each name, which both the
+// Console class's prototype and each console use: the executable holds the method's code only
+// when the program or a kept part of the runtime names it (define.member, docs/tree-shaking.md).
+// A method left out is still defined, since a console's methods are enumerable and so listed by
+// Object.keys and by printing the console, and throws if called, which nothing does, since
+// nothing names it.
+//
+fn method_member(comptime method: Method) type {
+    return define.member(method.name, method.body, @src());
+}
+
+//
 // The names node:console exports after its default export, in the order the global
 // console holds them.
 //
@@ -206,13 +218,14 @@ pub fn create_console_class(rt: *Runtime, state: Value) Value {
         constructor,
     );
     inline for (methods) |method| {
-        const name_key = define.key_of(rt, method.name);
-        const made = define.create_function(rt, method.body, name_key, method.length);
+        const Member = method_member(method);
+        const name_key = define.key_of(rt, &Member.text);
+        const made = function.create_native_function(rt, define.member_code_or_left_out(Member), name_key, method.length, .{});
         define.slots_of(made)[0] = undefined_value;
         object.define_property_with_attributes(
             rt,
             prototype,
-            define.key_of(rt, method.name),
+            name_key,
             made,
             attribute.writable | attribute.enumerable | attribute.configurable,
         );
@@ -254,17 +267,20 @@ pub fn create_console_object(rt: *Runtime, state: Value, options: ConsoleOptions
         if (options.is_global) {
             length = 0;
         }
-        const function_value = define.create_function(
+        const Member = method_member(method);
+        const name_key = define.key_of(rt, &Member.text);
+        const function_value = function.create_native_function(
             rt,
-            method.body,
-            define.key_of(rt, method.name),
+            define.member_code_or_left_out(Member),
+            name_key,
             length,
+            .{},
         );
         define.slots_of(function_value)[0] = made;
         object.define_property_with_attributes(
             rt,
             made,
-            define.key_of(rt, method.name),
+            name_key,
             function_value,
             attribute.writable | attribute.enumerable | attribute.configurable,
         );

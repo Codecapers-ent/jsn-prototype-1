@@ -155,7 +155,7 @@ pub fn get_iterator_with_method(rt: *Runtime, value: Value, method: Value) Throw
 // Returns value[symbol], or UNDEFINED for undefined and null (so the caller throws "not
 // iterable").
 //
-pub fn __get_iterator_method(rt: *Runtime, value: Value, which: runtime_state.WellKnownSymbol) Thrown!Value {
+pub fn __get_iterator_method(rt: *Runtime, value: Value, comptime which: runtime_state.WellKnownSymbol) Thrown!Value {
     if (value_module.is_nullish(value)) {
         return undefined_value;
     }

@@ -68,7 +68,7 @@ pub fn install(rt: *Runtime) Value {
     define.method(rt, constructor, "supportedLocalesOf", supported_locales_of, 1, @src());
     define.method(rt, prototype, "resolvedOptions", resolved_options, 0, @src());
     define.method(rt, prototype, "formatToParts", format_to_parts, 1, @src());
-    define.define_getter(rt, prototype, define.key_of(rt, "format"), format_getter, null);
+    define.accessor(rt, prototype, "format", format_getter, null, @src());
     define.method(rt, prototype, "formatRange", format_range, 2, @src());
     define.method(rt, prototype, "formatRangeToParts", format_range_to_parts, 2, @src());
     define.define_string_tag(rt, prototype, "Intl.NumberFormat");

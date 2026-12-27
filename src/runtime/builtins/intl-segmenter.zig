@@ -60,7 +60,7 @@ pub fn install(rt: *Runtime) Value {
     const writable_configurable = property_table.attribute.writable | property_table.attribute.configurable;
     const segments_prototype = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
     define.method(rt, segments_prototype, "containing", containing, 1, @src());
-    _ = define.define_symbol_method(rt, segments_prototype, .iterator, segments_iterator, 0, writable_configurable);
+    define.symbol_method(rt, segments_prototype, .iterator, segments_iterator, 0, writable_configurable, @src());
     define.set_intrinsic(rt, .intl_segments_prototype, segments_prototype);
 
     const iterator_prototype = object.create_object(rt, runtime_state.intrinsic(rt, .iterator_prototype));

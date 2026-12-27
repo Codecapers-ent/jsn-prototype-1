@@ -42,8 +42,8 @@ pub fn install(rt: *Runtime) Value {
     inline for (duration_record.field_names_in_order) |name| {
         define.define_getter(rt, prototype, define.key_of(rt, name), field_getter(name), null);
     }
-    define.define_getter(rt, prototype, define.key_of(rt, "sign"), get_sign, null);
-    define.define_getter(rt, prototype, define.key_of(rt, "blank"), get_blank, null);
+    define.accessor(rt, prototype, "sign", get_sign, null, @src());
+    define.accessor(rt, prototype, "blank", get_blank, null, @src());
     define.method(rt, prototype, "with", with, 1, @src());
     define.method(rt, prototype, "negated", negated, 0, @src());
     define.method(rt, prototype, "abs", abs, 0, @src());

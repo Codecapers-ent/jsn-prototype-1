@@ -42,7 +42,7 @@ pub fn install(rt: *Runtime) void {
     define.method(rt, timeout_prototype, "refresh", timeout_refresh, 0, @src());
     define.method(rt, timeout_prototype, "unref", timeout_unref, 0, @src());
     const configurable_writable = attribute.writable | attribute.configurable;
-    _ = define.define_symbol_method(rt, timeout_prototype, .to_primitive, timeout_to_primitive, 0, configurable_writable);
+    define.symbol_method(rt, timeout_prototype, .to_primitive, timeout_to_primitive, 0, configurable_writable, @src());
     const immediate_prototype = object.create_object(rt, object_prototype);
     define.set_intrinsic(rt, .immediate_prototype, immediate_prototype);
     define.method(rt, immediate_prototype, "hasRef", immediate_has_ref, 0, @src());

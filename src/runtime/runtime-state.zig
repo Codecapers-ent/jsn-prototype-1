@@ -1270,12 +1270,80 @@ pub fn area_of(which: Intrinsic) Area {
 }
 
 //
-// Returns a well-known symbol.
+// Returns the well-known symbol `which` for runtime code that looks a property up by it, which
+// keeps the built-in methods keyed by that symbol wherever the linker keeps the calling code
+// (docs/tree-shaking.md).
 //
-pub fn well_known_symbol(rt: *const Runtime, which: WellKnownSymbol) Value {
+pub inline fn well_known_symbol(rt: *const Runtime, comptime which: WellKnownSymbol) Value {
+    if (comptime builtin.os.tag == .freestanding) {
+        asm volatile (".reloc ., BFD_RELOC_NONE, " ++ symbol_marker_prefix ++ symbol_name(which));
+    }
+    return well_known_symbol_value(rt, which);
+}
+
+//
+// Returns a well-known symbol without keeping the methods keyed by it, for code that only defines
+// a property keyed by it or hands it out, where a lookup by it names it. Code that looks a
+// property up by a symbol it is given calls well_known_symbol for each.
+//
+pub fn well_known_symbol_value(rt: *const Runtime, which: WellKnownSymbol) Value {
     const value = rt.symbols[@intFromEnum(which)];
     assert(value_module.is_symbol(value));
     return value;
+}
+
+//
+// The prefix of the exported markers of the well-known symbols, one for each, which the name of
+// the symbol follows, as in jsn_symbol_iterator: the linker keeps the methods keyed by a symbol
+// when it keeps its marker or the program names the symbol (docs/tree-shaking.md).
+//
+pub const symbol_marker_prefix = "jsn_symbol_";
+
+//
+// The name of the well-known symbol `which` after `Symbol.`, as in `asyncIterator`.
+//
+pub fn symbol_name(comptime which: WellKnownSymbol) []const u8 {
+    comptime {
+        const tag = @tagName(which);
+        var text: []const u8 = "";
+        var is_upper = false;
+        for (tag) |character| {
+            if (character == '_') {
+                is_upper = true;
+            } else if (is_upper) {
+                text = text ++ &[_]u8{std.ascii.toUpper(character)};
+                is_upper = false;
+            } else {
+                text = text ++ &[_]u8{character};
+            }
+        }
+        const final = text[0..text.len].*;
+        return &final;
+    }
+}
+
+//
+// The marker of the well-known symbol `which`, a node of its own in the runtime package.
+//
+fn SymbolMarker(comptime which: WellKnownSymbol) type {
+    return struct {
+        //
+        // The symbol's number, in a section of its own, so no other marker or constant shares
+        // its node.
+        //
+        pub const marker: u8 linksection(".rodata.jsn_symbol_marker." ++ symbol_name(which)) = @intFromEnum(which);
+    };
+}
+
+//
+// Exports the marker of each well-known symbol under symbol_marker_prefix and its name.
+//
+comptime {
+    if (builtin.os.tag == .freestanding) {
+        for (std.enums.values(WellKnownSymbol)) |which| {
+            @export(&SymbolMarker(which).marker, .{ .name = symbol_marker_prefix ++ symbol_name(which) });
+        }
+    }
 }
 
 //

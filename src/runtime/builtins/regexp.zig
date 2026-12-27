@@ -50,8 +50,8 @@ pub fn install(rt: *Runtime) void {
     define.define_getter(rt, constructor, runtime_state.well_known_symbol(rt, .species), species_getter, null);
     regexp_legacy.install(rt, constructor);
     define.method(rt, constructor, "escape", regexp_escape, 1, @src());
-    define.define_getter(rt, prototype, define.key_of(rt, "flags"), regexp_flags, null);
-    define.define_getter(rt, prototype, define.key_of(rt, "source"), regexp_source, null);
+    define.accessor(rt, prototype, "flags", regexp_flags, null, @src());
+    define.accessor(rt, prototype, "source", regexp_source, null, @src());
     inline for (flag_getters) |entry| {
         define.define_getter(rt, prototype, define.key_of(rt, entry.name), entry.body, null);
     }
@@ -60,11 +60,11 @@ pub fn install(rt: *Runtime) void {
     define.set_intrinsic(rt, .regexp_prototype_exec, define.define_method(rt, prototype, "exec", exec, 1));
     define.method(rt, prototype, "test", test_method, 1, @src());
     define.method(rt, prototype, "compile", regexp_compile, 2, @src());
-    _ = define.define_symbol_method(rt, prototype, .match, symbol_match, 1, configurable_writable);
-    _ = define.define_symbol_method(rt, prototype, .search, symbol_search, 1, configurable_writable);
-    _ = define.define_symbol_method(rt, prototype, .replace, symbol_replace, 2, configurable_writable);
-    _ = define.define_symbol_method(rt, prototype, .split, symbol_split, 2, configurable_writable);
-    _ = define.define_symbol_method(rt, prototype, .match_all, symbol_match_all, 1, configurable_writable);
+    define.symbol_method(rt, prototype, .match, symbol_match, 1, configurable_writable, @src());
+    define.symbol_method(rt, prototype, .search, symbol_search, 1, configurable_writable, @src());
+    define.symbol_method(rt, prototype, .replace, symbol_replace, 2, configurable_writable, @src());
+    define.symbol_method(rt, prototype, .split, symbol_split, 2, configurable_writable, @src());
+    define.symbol_method(rt, prototype, .match_all, symbol_match_all, 1, configurable_writable, @src());
     const iterator_prototype = object.create_object(rt, runtime_state.intrinsic(rt, .iterator_prototype));
     define.set_intrinsic(rt, .regexp_string_iterator_prototype, iterator_prototype);
     define.method(rt, iterator_prototype, "next", regexp_string_iterator_next, 0, @src());

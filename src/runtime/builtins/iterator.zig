@@ -42,10 +42,10 @@ pub fn install(rt: *Runtime) void {
     const writable_configurable = attribute.writable | attribute.configurable;
     const iterator_prototype = object.create_object(rt, object_prototype);
     define.set_intrinsic(rt, .iterator_prototype, iterator_prototype);
-    _ = define.define_symbol_method(rt, iterator_prototype, .iterator, return_this, 0, writable_configurable);
+    define.symbol_method(rt, iterator_prototype, .iterator, return_this, 0, writable_configurable, @src());
     const async_iterator_prototype = object.create_object(rt, object_prototype);
     define.set_intrinsic(rt, .async_iterator_prototype, async_iterator_prototype);
-    _ = define.define_symbol_method(rt, async_iterator_prototype, .async_iterator, return_this, 0, writable_configurable);
+    define.symbol_method(rt, async_iterator_prototype, .async_iterator, return_this, 0, writable_configurable, @src());
 
     const array_iterator_prototype = object.create_object(rt, iterator_prototype);
     define.set_intrinsic(rt, .array_iterator_prototype, array_iterator_prototype);

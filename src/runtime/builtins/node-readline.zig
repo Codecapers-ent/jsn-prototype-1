@@ -739,7 +739,7 @@ pub fn define_symbol_method(
 ) Thrown!void {
     assert(value_module.is_object(state));
     assert(value_module.is_object(prototype));
-    const key = runtime_state.well_known_symbol(rt, which);
+    const key = runtime_state.well_known_symbol_value(rt, which);
     const name = define.symbol_function_name(rt, key, "");
     const made = define.create_function(rt, body, name, 0);
     define.slots_of(made)[0] = state;

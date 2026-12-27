@@ -79,9 +79,9 @@ pub fn install(rt: *Runtime) void {
     const prototype = object.create_object(rt, object_prototype);
     define.set_intrinsic(rt, .data_view_prototype, prototype);
     const constructor = define.create_constructor(rt, data_view_constructor, "DataView", 1, prototype, 0);
-    define.define_getter(rt, prototype, define.key_of(rt, "buffer"), buffer_getter, null);
-    define.define_getter(rt, prototype, define.key_of(rt, "byteLength"), byte_length_getter, null);
-    define.define_getter(rt, prototype, define.key_of(rt, "byteOffset"), byte_offset_getter, null);
+    define.accessor(rt, prototype, "buffer", buffer_getter, null, @src());
+    define.accessor(rt, prototype, "byteLength", byte_length_getter, null, @src());
+    define.accessor(rt, prototype, "byteOffset", byte_offset_getter, null, @src());
     inline for (accessors) |accessor| {
         _ = define.define_method(rt, prototype, "get" ++ accessor.name, view_getter(accessor.element_type), 1);
         _ = define.define_method(rt, prototype, "set" ++ accessor.name, view_setter(accessor.element_type), 2);

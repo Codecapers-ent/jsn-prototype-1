@@ -126,7 +126,7 @@ pub fn install(rt: *Runtime) void {
     define.method(rt, prototype, "toTemporalInstant", to_temporal_instant, 0, @src());
     const utc_string = define.define_method(rt, prototype, "toUTCString", formatter(.utc), 0);
     define.named_value(rt, prototype, "toGMTString", utc_string, attribute.writable | attribute.configurable);
-    _ = define.define_symbol_method(rt, prototype, .to_primitive, to_primitive, 1, attribute.configurable);
+    define.symbol_method(rt, prototype, .to_primitive, to_primitive, 1, attribute.configurable, @src());
 
     global_object.define_global(rt, "Date", constructor);
 }

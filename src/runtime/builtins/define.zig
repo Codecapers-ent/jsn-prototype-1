@@ -177,6 +177,94 @@ pub inline fn kept_code(comptime name: []const u8, comptime body: NativeBody, co
 }
 
 //
+// The code of `Member`, a type `member` returns, when the executable holds it, and otherwise
+// null, as `method` reads it.
+//
+pub inline fn member_code(comptime Member: type) ?CompiledFunction {
+    const slot: *const volatile ?CompiledFunction = &Member.slot;
+    return slot.*;
+}
+
+//
+// The code of `Member`, a type `member` returns, when the executable holds it, and otherwise
+// code that throws, as kept_code gives it.
+//
+pub inline fn member_code_or_left_out(comptime Member: type) CompiledFunction {
+    return member_code(Member) orelse native_code(left_out_body);
+}
+
+//
+// The pieces of the accessor `name` with `getter` and `setter`, which `place`, the call of
+// `accessor` that defines it, tells apart from other members of that name: its slot, which holds
+// the getter's code and the setter's, and its name's text. The linker keeps the slot, and with
+// it both functions, as it keeps a method's (`member`).
+//
+pub fn accessor_member(
+    comptime name: []const u8,
+    comptime getter: NativeBody,
+    comptime setter: ?NativeBody,
+    comptime place: std.builtin.SourceLocation,
+) type {
+    return struct {
+        //
+        // The getter's code and the setter's, each null when the linker left the accessor out
+        // or it has no setter.
+        //
+        // A var, so the compiler cannot read the values it starts with in place of the slot.
+        pub var slot: [2]?CompiledFunction linksection(member_slot_section(name, std.fmt.comptimePrint("{s}:{d}:{d}", .{ place.file, place.line, place.column }))) = .{
+            native_code(getter),
+            if (setter) |body| native_code(body) else null,
+        };
+
+        //
+        // The accessor's name, apart from the runtime's strings, as a method's is.
+        //
+        pub const text: [name.len]u8 linksection(member_text_section) = name[0..name.len].*;
+    };
+}
+
+//
+// Defines an accessor named by ASCII text, as define_getter does, when the executable holds it,
+// which it does as it holds a method (`method`): only when the program or a kept part of the
+// runtime names it, or names properties by keys worked out as it runs (docs/tree-shaking.md).
+// An accessor left out is not defined, which only a lookup by its name could see.
+//
+pub inline fn accessor(
+    rt: *Runtime,
+    target: Value,
+    comptime name: []const u8,
+    comptime getter: NativeBody,
+    comptime setter: ?NativeBody,
+    comptime place: std.builtin.SourceLocation,
+) void {
+    const Member = accessor_member(name, getter, setter, place);
+    const slot: *const volatile [2]?CompiledFunction = &Member.slot;
+    const codes = slot.*;
+    const getter_code = codes[0] orelse return;
+    define_accessor_code(rt, target, key_of(rt, &Member.text), getter_code, codes[1]);
+}
+
+//
+// Defines an accessor whose getter's code is `getter_code` and setter's `setter_code`, named
+// "get x" and "set x", non-enumerable and configurable, as define_getter does.
+//
+fn define_accessor_code(
+    rt: *Runtime,
+    target: Value,
+    key: Value,
+    getter_code: CompiledFunction,
+    setter_code: ?CompiledFunction,
+) void {
+    assert(object.is_property_key(key));
+    const getter_function = function.create_native_function(rt, getter_code, accessor_name(rt, key, "get "), 0, .{});
+    var setter_function = value_module.undefined_value;
+    if (setter_code) |code| {
+        setter_function = function.create_native_function(rt, code, accessor_name(rt, key, "set "), 1, .{});
+    }
+    object.define_accessor_with_attributes(rt, target, key, getter_function, setter_function, attribute.configurable);
+}
+
+//
 // The body of a function whose code the executable left out, which nothing names, so nothing
 // calls it.
 //
@@ -221,7 +309,11 @@ const member_text_section = if (builtin.os.tag == .freestanding) ".rodata.jsn_me
 // A node the packer links to every built-in method (src/pack-runtime.zig): keep_all_members
 // names it.
 //
-export const jsn_members_all: u8 = 0;
+//
+// In a section of its own in the runtime package, so no other constant, such as the marker of a
+// well-known symbol, shares its node.
+//
+export const jsn_members_all: u8 linksection(if (builtin.os.tag == .freestanding) ".rodata.jsn_members_all" else member_text_section) = 0;
 
 //
 // Keeps every built-in method in the runtime package wherever the linker keeps the calling
@@ -255,11 +347,39 @@ pub fn define_symbol_method(
     length: u32,
     attributes: u64,
 ) Value {
-    const key = runtime_state.well_known_symbol(rt, which);
+    const key = runtime_state.well_known_symbol_value(rt, which);
     const made = create_function(rt, body, symbol_function_name(rt, key, ""), length);
     object.define_property_with_attributes(rt, target, key, made, attributes);
     return made;
 }
+
+//
+// Defines a method keyed by the well-known symbol `which`, as define_symbol_method does, when the
+// executable holds it, which it does as it holds a method (`method`) named `@@` and the symbol's
+// name: only when kept runtime code looks a property up by the symbol (well_known_symbol), the
+// program names the symbol, as in `Symbol.iterator`, or lists keys (docs/tree-shaking.md). A
+// method left out is not defined, which only a lookup by the symbol could see.
+//
+pub inline fn symbol_method(
+    rt: *Runtime,
+    target: Value,
+    comptime which: runtime_state.WellKnownSymbol,
+    comptime body: NativeBody,
+    length: u32,
+    attributes: u64,
+    comptime place: std.builtin.SourceLocation,
+) void {
+    const Member = member(symbol_member_prefix ++ runtime_state.symbol_name(which), body, place);
+    const code = member_code(Member) orelse return;
+    const key = runtime_state.well_known_symbol_value(rt, which);
+    const made = function.create_native_function(rt, code, symbol_function_name(rt, key, ""), length, .{});
+    object.define_property_with_attributes(rt, target, key, made, attributes);
+}
+
+//
+// What the name of a member keyed by a well-known symbol starts with, before the symbol's name.
+//
+pub const symbol_member_prefix = "@@";
 
 //
 // Returns the name a function keyed by a symbol gets: the prefix, then "[description]".

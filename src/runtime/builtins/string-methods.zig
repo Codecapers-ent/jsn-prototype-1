@@ -522,7 +522,7 @@ pub fn to_well_formed(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 // null otherwise. A primitive is never asked, so a method on Number.prototype or
 // String.prototype is not looked up.
 //
-pub fn delegate(rt: *Runtime, value: Value, which: runtime_state.WellKnownSymbol, arguments: []const Value) Thrown!?Value {
+pub fn delegate(rt: *Runtime, value: Value, comptime which: runtime_state.WellKnownSymbol, arguments: []const Value) Thrown!?Value {
     if (!value_module.is_object(value)) {
         return null;
     }
@@ -536,7 +536,7 @@ pub fn delegate(rt: *Runtime, value: Value, which: runtime_state.WellKnownSymbol
 //
 // RegExpCreate(pattern, flags) then Invoke(rx, symbol, [text]).
 //
-pub fn invoke_on_new_regexp(rt: *Runtime, pattern: Value, flags: Value, which: runtime_state.WellKnownSymbol, text: Value) Thrown!Value {
+pub fn invoke_on_new_regexp(rt: *Runtime, pattern: Value, flags: Value, comptime which: runtime_state.WellKnownSymbol, text: Value) Thrown!Value {
     const constructor = runtime_state.intrinsic(rt, .regexp_constructor);
     var pattern_text = undefined_value;
     if (pattern != undefined_value) {

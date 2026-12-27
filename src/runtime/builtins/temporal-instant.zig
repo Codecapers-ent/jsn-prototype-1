@@ -46,8 +46,8 @@ pub fn install(rt: *Runtime) Value {
     define.method(rt, constructor, "fromEpochMilliseconds", from_epoch_milliseconds, 1, @src());
     define.method(rt, constructor, "fromEpochNanoseconds", from_epoch_nanoseconds, 1, @src());
     define.method(rt, constructor, "compare", compare, 2, @src());
-    define.define_getter(rt, prototype, define.key_of(rt, "epochMilliseconds"), get_epoch_milliseconds, null);
-    define.define_getter(rt, prototype, define.key_of(rt, "epochNanoseconds"), get_epoch_nanoseconds, null);
+    define.accessor(rt, prototype, "epochMilliseconds", get_epoch_milliseconds, null, @src());
+    define.accessor(rt, prototype, "epochNanoseconds", get_epoch_nanoseconds, null, @src());
     define.method(rt, prototype, "add", add, 1, @src());
     define.method(rt, prototype, "subtract", subtract, 1, @src());
     define.method(rt, prototype, "until", until, 1, @src());

@@ -140,9 +140,9 @@ pub fn install(rt: *Runtime) void {
     install_stack(rt, sync_flavor, .disposable_stack_constructor, "dispose", stack_dispose, .dispose);
     install_stack(rt, async_flavor, .async_disposable_stack_constructor, "disposeAsync", stack_dispose_async, .async_dispose);
     const iterator_prototype = runtime_state.intrinsic(rt, .iterator_prototype);
-    _ = define.define_symbol_method(rt, iterator_prototype, .dispose, iterator_dispose, 0, writable_configurable);
+    define.symbol_method(rt, iterator_prototype, .dispose, iterator_dispose, 0, writable_configurable, @src());
     const async_iterator_prototype = runtime_state.intrinsic(rt, .async_iterator_prototype);
-    _ = define.define_symbol_method(rt, async_iterator_prototype, .async_dispose, async_iterator_dispose, 0, writable_configurable);
+    define.symbol_method(rt, async_iterator_prototype, .async_dispose, async_iterator_dispose, 0, writable_configurable, @src());
 }
 
 //
@@ -166,8 +166,8 @@ pub fn install_stack(
     define.method(rt, prototype, "adopt", adopt_body(flavor), 2, @src());
     define.method(rt, prototype, "defer", defer_body(flavor), 1, @src());
     define.method(rt, prototype, "move", move_body(flavor), 0, @src());
-    define.define_getter(rt, prototype, define.key_of(rt, "disposed"), disposed_body(flavor), null);
-    const dispose_key = runtime_state.well_known_symbol(rt, dispose_symbol);
+    define.accessor(rt, prototype, "disposed", disposed_body(flavor), null, @src());
+    const dispose_key = runtime_state.well_known_symbol_value(rt, dispose_symbol);
     object.define_property_with_attributes(rt, prototype, dispose_key, dispose, writable_configurable);
     define.define_string_tag(rt, prototype, flavor.name);
     global_object.define_global(rt, flavor.name, constructor);

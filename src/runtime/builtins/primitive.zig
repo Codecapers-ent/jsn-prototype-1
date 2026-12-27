@@ -113,7 +113,7 @@ pub fn install_string(rt: *Runtime) void {
     define.method(rt, prototype, "toString", string_value_of, 0, @src());
     define.method(rt, prototype, "valueOf", string_value_of, 0, @src());
     const writable_configurable = attribute.writable | attribute.configurable;
-    _ = define.define_symbol_method(rt, prototype, .iterator, string_iterator, 0, writable_configurable);
+    define.symbol_method(rt, prototype, .iterator, string_iterator, 0, writable_configurable, @src());
     const iterator_prototype = object.create_object(rt, runtime_state.intrinsic(rt, .iterator_prototype));
     define.set_intrinsic(rt, .string_iterator_prototype, iterator_prototype);
     define.method(rt, iterator_prototype, "next", string_iterator_next, 0, @src());

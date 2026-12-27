@@ -2670,7 +2670,7 @@ pub fn define_zip_symbol_method(
         set_field_bool(rt, holder, "raw", false);
     }
     const made = make_closure(rt, body, "", 0, holder);
-    const key = runtime_state.well_known_symbol(rt, symbol);
+    const key = runtime_state.well_known_symbol_value(rt, symbol);
     object.define_property_with_attributes(
         rt,
         prototype,

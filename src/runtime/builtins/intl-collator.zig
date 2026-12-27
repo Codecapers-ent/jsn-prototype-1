@@ -70,7 +70,7 @@ pub fn install(rt: *Runtime) Value {
     const constructor = define.create_constructor(rt, construct, "Collator", 0, prototype, 0);
     define.method(rt, constructor, "supportedLocalesOf", supported_locales_of, 1, @src());
     define.method(rt, prototype, "resolvedOptions", resolved_options, 0, @src());
-    define.define_getter(rt, prototype, define.key_of(rt, "compare"), compare_getter, null);
+    define.accessor(rt, prototype, "compare", compare_getter, null, @src());
     define.define_string_tag(rt, prototype, "Intl.Collator");
     define.set_intrinsic(rt, .intl_collator_prototype, prototype);
     return constructor;

@@ -41,7 +41,7 @@ pub fn install(rt: *Runtime) void {
     define.method(rt, prototype, "call", call_method, 1, @src());
     define.method(rt, prototype, "toString", to_string, 0, @src());
     @import("fundamental.zig").add_restricted_function_properties(rt, prototype);
-    _ = define.define_symbol_method(rt, prototype, .has_instance, has_instance, 1, 0);
+    define.symbol_method(rt, prototype, .has_instance, has_instance, 1, 0, @src());
 }
 
 //

@@ -326,7 +326,7 @@ test "String.prototype RegExp methods never look up a symbol method on a primiti
     const of = test_runtime.lookup(rt, "Array.of");
     const prototype = runtime_state.intrinsic(rt, .string_prototype);
     for ([_]runtime_state.WellKnownSymbol{ .replace, .split, .match, .match_all, .search }) |which| {
-        try object.set_property(rt, prototype, runtime_state.well_known_symbol(rt, which), of);
+        try object.set_property(rt, prototype, runtime_state.well_known_symbol_value(rt, which), of);
     }
     try test_runtime.expect_text(rt, call(rt, P ++ "replace", t(rt, "a1b1"), &.{ t(rt, "1"), t(rt, "X") }), "aXb1");
     try test_runtime.expect_text(rt, call(rt, P ++ "replaceAll", t(rt, "a1b1"), &.{ t(rt, "1"), t(rt, "X") }), "aXbX");
