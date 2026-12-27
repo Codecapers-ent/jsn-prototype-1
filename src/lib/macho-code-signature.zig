@@ -239,8 +239,10 @@ pub fn __write_code_signature_hashes(
 //
 // Writes the hashes of the pages from `first_page` up to `end_page` of the first `code_limit`
 // bytes of `executable` into their places in `hashes`. Each page hash covers 4 KiB of the file,
-// and the last page covers what is left before the signature. Each page is copied out of the
-// executable's parts into a buffer first, with zeros where no part is.
+// and the last page covers what is left before the signature. The pages are copied out of the
+// executable's parts code_signature_block_pages at a time into a buffer first, with zeros where
+// no part is, since read_range takes the runtime image built into the compiler 64 KiB or more at
+// a time to keep its pages out of the compile's memory on macOS (copy_built_in in executable.zig).
 //
 pub fn __write_code_signature_hash_pages(
     hashes: []u8,
@@ -252,18 +254,33 @@ pub fn __write_code_signature_hash_pages(
     assert(first_page < end_page);
     assert(end_page * hash_size <= hashes.len);
 
-    var page: [code_signature_page_size]u8 = undefined;
+    var block: [code_signature_block_pages * code_signature_page_size]u8 = undefined;
     var part_index: usize = 0;
-    var page_index = first_page;
-    while (page_index < end_page) : (page_index += 1) {
-        const page_start = page_index * code_signature_page_size;
-        const page_end = @min(page_start + code_signature_page_size, code_limit);
-        assert(page_start < page_end);
-        const bytes = page[0 .. page_end - page_start];
-        part_index = executable_module.read_range(executable, part_index, page_start, bytes);
-        Sha256.hash(bytes, hashes[page_index * hash_size ..][0..hash_size], .{});
+    var block_first = first_page;
+    while (block_first < end_page) {
+        const block_end = @min(block_first + code_signature_block_pages, end_page);
+        const block_start = block_first * code_signature_page_size;
+        const block_stop = @min(block_end * code_signature_page_size, code_limit);
+        assert(block_start < block_stop);
+        const bytes = block[0 .. block_stop - block_start];
+        part_index = executable_module.read_range(executable, part_index, block_start, bytes);
+        var page_index = block_first;
+        while (page_index < block_end) : (page_index += 1) {
+            const page_start = (page_index - block_first) * code_signature_page_size;
+            const page_stop = @min(page_start + code_signature_page_size, bytes.len);
+            assert(page_start < page_stop);
+            const page = bytes[page_start..page_stop];
+            Sha256.hash(page, hashes[page_index * hash_size ..][0..hash_size], .{});
+        }
+        block_first = block_end;
     }
 }
+
+//
+// How many 4 KiB pages __write_code_signature_hash_pages reads at once: 64 KiB, enough for
+// copy_built_in to read the runtime image's pages on macOS without mapping them in place.
+//
+pub const code_signature_block_pages: u64 = 16;
 
 //
 // Copies `value` into `signature` at `offset` with the bytes of every field swapped, from the

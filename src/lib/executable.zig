@@ -3,9 +3,9 @@
 // zeros in every gap between them. A part either borrows bytes that outlive the executable, such
 // as the runtime image jsn embeds, or owns a buffer the executable frees, so the linker copies
 // only the bytes it changes and main.zig streams the parts to the file. A part that borrows the
-// runtime image built into the compiler is released as it is read: once a page of it has been
-// copied, hashed or written, the system may drop that page from memory, so the compile's peak
-// memory does not grow by the runtime's size. It also describes the
+// runtime image built into the compiler is read a piece at a time through part_bytes, which keeps
+// the pages it has read from counting toward the compile's memory, so the compile's peak memory
+// does not grow by the runtime's size. It also describes the
 // segments the format writers turn into program headers, load commands or section headers.
 //
 
@@ -31,9 +31,9 @@ pub const Part = struct {
 
     //
     // Whether the bytes are read-only pages of the compiler's own file, the runtime image built
-    // into it, which the readers below release once they have read them. The system drops a
-    // released page from memory and reads it again from the compiler's file if it is read again,
-    // so releasing changes no byte, only how much memory the compile holds.
+    // into it, which the readers below take through part_bytes a piece at a time, so the pages
+    // they read do not stay counted in the compile's memory. Reading them so changes no byte, only
+    // how much memory the compile holds.
     //
     releasable: bool = false,
 };
@@ -160,6 +160,55 @@ pub fn add_releasable_part(
 pub const release_chunk_length: usize = 256 * 1024;
 
 //
+// Gives the part's bytes from `start` for `buffer.len` bytes. A part that is not releasable gives
+// a slice of its own bytes. A releasable part gives `buffer`, filled with its bytes by
+// copy_built_in, and then lets go of the pages read so far with release_read_bytes, so a reader
+// that takes the part a piece at a time holds about one piece of it in memory.
+//
+pub fn part_bytes(part: *const Part, start: usize, buffer: []u8) []const u8 {
+    assert(start + buffer.len <= part.bytes.len);
+
+    const bytes = part.bytes[start..][0..buffer.len];
+    if (!part.releasable) {
+        return bytes;
+    }
+    copy_built_in(bytes, buffer);
+    release_read_bytes(part, start, start + buffer.len);
+    return buffer;
+}
+
+//
+// Copies `source`, bytes of the runtime image built into the compiler, into `target`. On macOS it
+// reads them through mach_vm_read, which copies the pages of the compiler's file into a new
+// region without mapping them where the image lies, and gives the region back with
+// vm_deallocate, since macOS keeps every page of the image that is read in place counted in the
+// process's resident size, whatever madvise or msync is told (CI's macOS runners showed both
+// leaving it unchanged). mach_vm_read copies small reads through the process's own mapping, so
+// the readers take 64 KiB or more at a time. Where mach_vm_read fails, it copies the bytes in
+// place, and the compile goes on holding more memory, with every byte the same. Elsewhere it
+// copies the bytes in place, and release_read_bytes lets go of them.
+//
+fn copy_built_in(source: []const u8, target: []u8) void {
+    assert(source.len == target.len);
+
+    if (builtin.os.tag == .macos and source.len > 0) {
+        const page_size = std.heap.pageSize();
+        const first = std.mem.alignBackward(usize, @intFromPtr(source.ptr), page_size);
+        const end = std.mem.alignForward(usize, @intFromPtr(source.ptr) + source.len, page_size);
+        const task = std.c.mach_task_self();
+        var region: std.c.vm_offset_t = 0;
+        var region_length: std.c.mach_msg_type_number_t = 0;
+        if (std.c.mach_vm_read(task, first, end - first, &region, &region_length) == 0) {
+            const copy: [*]const u8 = @ptrFromInt(region);
+            @memcpy(target, copy[@intFromPtr(source.ptr) - first ..][0..source.len]);
+            _ = std.c.vm_deallocate(task, region, region_length);
+            return;
+        }
+    }
+    @memcpy(target, source);
+}
+
+//
 // Releases the pages of a releasable part that lie wholly inside its bytes, from the page that
 // holds byte `start` up to the page that holds byte `stop`, which a reader still needs. A reader
 // that has read the part's bytes up to `stop` calls it, and calls with a later `start` and `stop`
@@ -233,11 +282,9 @@ pub fn released_range(
 // Tells the system that the read-only pages from `address` for `length` bytes, both multiples of
 // the page size, will not be read again soon, so it may drop them from memory. On Linux that is
 // madvise with MADV_DONTNEED, which unmaps the pages of a private file mapping, so they are read
-// again from the file. On macOS it is msync with MS_INVALIDATE, which drops the file's cached
-// pages from every mapping of them; macOS's MADV_DONTNEED only moves the pages to the inactive
-// list and leaves them counted in the process's resident size, as CI's Apple silicon runner
-// showed. On Windows it is VirtualUnlock, which removes pages that are not locked from the
-// process's working set. Each is advice: where the system refuses it, the pages stay in memory
+// again from the file. On Windows it is VirtualUnlock, which removes pages that are not locked
+// from the process's working set. On macOS there is nothing to release, since copy_built_in never
+// maps the pages in place. Each is advice: where the system refuses it, the pages stay in memory
 // and the compile goes on, holding more memory, with every byte the same.
 //
 fn release_pages(address: usize, length: usize) void {
@@ -249,10 +296,7 @@ fn release_pages(address: usize, length: usize) void {
             const pointer: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(address);
             std.posix.madvise(pointer, length, std.posix.MADV.DONTNEED) catch {};
         },
-        .macos => {
-            const pointer: *align(std.heap.page_size_min) anyopaque = @ptrFromInt(address);
-            _ = std.c.msync(pointer, length, std.c.MSF.INVALIDATE);
-        },
+        .macos => {},
         .windows => {
             _ = VirtualUnlock(@ptrFromInt(address), length);
         },
@@ -333,8 +377,10 @@ pub fn read_range(
         const start = @max(part.offset, offset);
         const stop = @min(part.offset + part.bytes.len, end);
         const target = buffer[start - offset .. stop - offset];
-        @memcpy(target, part.bytes[start - part.offset ..][0..target.len]);
-        release_read_bytes(&part, @intCast(start - part.offset), @intCast(stop - part.offset));
+        const bytes = part_bytes(&part, @intCast(start - part.offset), target);
+        if (bytes.ptr != target.ptr) {
+            @memcpy(target, bytes);
+        }
     }
     assert(index <= parts.len);
     return index;
@@ -359,6 +405,7 @@ pub fn write_executable(
     assert(executable.size > 0);
 
     var offset: u64 = 0;
+    var buffer: [release_chunk_length]u8 = undefined;
     for (executable.parts.items) |*part| {
         assert(part.offset >= offset);
         try writer.splatByteAll(0, @intCast(part.offset - offset));
@@ -366,8 +413,11 @@ pub fn write_executable(
         var written: usize = 0;
         while (written < part.bytes.len) {
             const chunk_end = @min(written + chunk_length, part.bytes.len);
-            try writer.writeAll(part.bytes[written..chunk_end]);
-            release_read_bytes(part, written, chunk_end);
+            if (part.releasable) {
+                try writer.writeAll(part_bytes(part, written, buffer[0 .. chunk_end - written]));
+            } else {
+                try writer.writeAll(part.bytes[written..chunk_end]);
+            }
             written = chunk_end;
         }
         offset = part.offset + part.bytes.len;
