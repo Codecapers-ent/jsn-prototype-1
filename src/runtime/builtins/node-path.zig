@@ -87,10 +87,12 @@ pub fn evaluate_path(rt: *Runtime, index: u64) Thrown!void {
         "extname",        "format",    "parse",      "matchesGlob",
         "sep",            "delimiter",
     };
-    for (names) |name| {
-        const value = try node_modules.property_of(rt, platform_half, name);
+    // Unrolled, so each name is a label: exporting a function names nothing, and an import of
+    // it names it (docs/tree-shaking.md).
+    inline for (names) |name| {
+        const value = try node_modules.property_of(rt, platform_half, runtime_state.label(name));
         assert(value != value_module.empty_value);
-        try node_modules.set_export(rt, index, name, value);
+        try node_modules.set_export(rt, index, runtime_state.label(name), value);
     }
     try node_modules.set_export(rt, index, "win32", objects.win32);
     try node_modules.set_export(rt, index, "posix", objects.posix);
@@ -203,7 +205,7 @@ pub fn define_path_function(
     rt: *Runtime,
     half: Value,
     state: Value,
-    name: []const u8,
+    comptime name: []const u8,
     comptime body: define.NativeBody,
     length: u32,
     windows: bool,
@@ -211,12 +213,16 @@ pub fn define_path_function(
     assert(name.len > 0);
     assert(value_module.is_object(half));
     assert(value_module.is_object(state));
-    const made = define.create_function(rt, body, define.key_of(rt, name), length);
+    // The executable keeps the function's code only when something names it, and defining it
+    // names nothing, so its name is a label (docs/tree-shaking.md).
+    const label = runtime_state.label(name);
+    const code = define.kept_code(name, body, @src());
+    const made = function.create_native_function(rt, code, define.key_of(rt, label), length, .{});
     define.slots_of(made)[0] = state;
     define.slots_of(made)[1] = value_module.from_boolean(windows);
     assert(object.is_callable(made));
     assert(!object.is_constructor(made));
-    node_modules.define_enumerable(rt, half, name, made);
+    node_modules.define_enumerable(rt, half, label, made);
 }
 
 //

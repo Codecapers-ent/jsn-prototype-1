@@ -1032,6 +1032,11 @@ pub fn shake_for_program(
             if (is_wildcard_member_name(name)) names.all = true;
             try name_list.append(gpa, name);
         }
+        // An import names the export it imports, which keeps a Node.js module's function of
+        // that name.
+        for (lowered.import_bindings) |binding| {
+            if (binding.import_name) |name| try name_list.append(gpa, name);
+        }
     }
     names.names = name_list.items;
     const parents: ?[]u32 = if (options.runtime_parts != null) try gpa.alloc(u32, pack.node_size.len) else null;

@@ -707,10 +707,24 @@ pub fn make_plain_function(
     length: u32,
     state: Value,
 ) Value {
+    return make_plain_function_of_code(rt, define.native_code(body), name, length, state);
+}
+
+//
+// make_plain_function with the code `code`, such as the code define.kept_code gives a function
+// the executable keeps only when something names it (docs/tree-shaking.md).
+//
+pub fn make_plain_function_of_code(
+    rt: *Runtime,
+    code: define.CompiledFunction,
+    name: []const u8,
+    length: u32,
+    state: Value,
+) Value {
     assert(value_module.is_object(state));
     const made = function.create_native_function(
         rt,
-        define.native_code(body),
+        code,
         text_value(rt, name),
         length,
         .{ .constructor = true },

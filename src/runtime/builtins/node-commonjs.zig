@@ -130,10 +130,15 @@ pub fn evaluate_commonjs(rt: *Runtime, index: u64) Thrown!void {
         "registerRequires", "builtinModules", "Module", "nodeModulePaths",
         "loader",           "isBuiltin",      "createRequire", "registerWorkers",
     };
-    for (names, state_names) |name, state_name| {
-        const value = try state_value(rt, state, state_name);
+    // Unrolled, so each name is a label: exporting a function names nothing, and an import of
+    // it names it (docs/tree-shaking.md).
+    inline for (names, state_names) |name, state_name| {
+        // Reading a state value under another name than the export's, as the loader is the
+        // default export, names it.
+        const read = if (comptime std.mem.eql(u8, name, state_name)) runtime_state.label(state_name) else state_name;
+        const value = try state_value(rt, state, read);
         assert(value != undefined_value);
-        try node_modules.set_export(rt, index, name, value);
+        try node_modules.set_export(rt, index, runtime_state.label(name), value);
     }
 }
 
@@ -205,10 +210,12 @@ pub fn make_loader_state(rt: *Runtime, path: Value) Thrown!Value {
         state,
     );
     set_state_value(rt, state, "isBuiltin", is_builtin_function);
-    const create_require_function = node_shared.make_plain_function(
+    // Kept only when something names createRequire, as node:module does; exporting it names
+    // nothing (docs/tree-shaking.md).
+    const create_require_function = node_shared.make_plain_function_of_code(
         rt,
-        create_require_body,
-        "createRequire",
+        define.kept_code("createRequire", create_require_body, @src()),
+        runtime_state.label("createRequire"),
         1,
         state,
     );
@@ -282,10 +289,11 @@ pub fn state_value(rt: *Runtime, state: Value, name: []const u8) Thrown!Value {
 //
 // Stores `value` in the loader state, or a held object of the same kind, under `name`.
 //
-pub fn set_state_value(rt: *Runtime, state: Value, name: []const u8, value: Value) void {
+pub inline fn set_state_value(rt: *Runtime, state: Value, comptime name: []const u8, value: Value) void {
     assert(value_module.is_object(state));
     assert(name.len > 0);
-    node_shared.state_set(rt, state, name, value);
+    // Setting a state value names nothing, so its name is a label (docs/tree-shaking.md).
+    node_shared.state_set(rt, state, runtime_state.label(name), value);
 }
 
 //

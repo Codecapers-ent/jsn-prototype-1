@@ -19,9 +19,10 @@ const symbol = @import("../symbol.zig");
 const value_module = @import("../value.zig");
 
 const assert = std.debug.assert;
-const CompiledFunction = function_info.CompiledFunction;
+pub const CompiledFunction = function_info.CompiledFunction;
 const Runtime = runtime_state.Runtime;
 const Thrown = runtime_state.Thrown;
+const errors = @import("../errors.zig");
 const Value = value_module.Value;
 const attribute = property_table.attribute;
 
@@ -160,6 +161,28 @@ pub fn member(comptime name: []const u8, comptime body: NativeBody, comptime pla
         //
         pub const text: [name.len]u8 linksection(member_text_section) = name[0..name.len].*;
     };
+}
+
+//
+// The code of a function named `name` with `body`, which `place` tells apart from others of that
+// name, for a function that must exist whether or not anything calls it, such as one a Node.js
+// module puts on its exports: the code `body` runs when the executable keeps it, which it does
+// as it keeps a method (`method`), and otherwise code that throws, which nothing can call,
+// since nothing names the function (docs/tree-shaking.md).
+//
+pub inline fn kept_code(comptime name: []const u8, comptime body: NativeBody, comptime place: std.builtin.SourceLocation) CompiledFunction {
+    const Member = member(name, body, place);
+    const slot: *const volatile ?CompiledFunction = &Member.slot;
+    return slot.* orelse native_code(left_out_body);
+}
+
+//
+// The body of a function whose code the executable left out, which nothing names, so nothing
+// calls it.
+//
+fn left_out_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = call;
+    return errors.throw_type_error(rt, "This function was left out of the executable");
 }
 
 //
