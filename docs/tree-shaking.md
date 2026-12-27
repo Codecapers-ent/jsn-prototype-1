@@ -1,98 +1,100 @@
 # Tree shaking the runtime
 
-A generated executable holds the program's machine code and the whole runtime library for its
-processor. Measured over the 628 example entry files the smoke tests cover, x86_64 executables
-average 3.39 MB, with a median of 3.32 MB and a range of 3.31 MB to 4.66 MB. The runtime
-library image itself is 3.29 MB, about 2.07 MB of code and 0.84 MB of read-only data, and a
-hello-world program is 3.31 MB. The program's own code is a small part of every executable.
+This is the plan for leaving unused parts of the runtime out of an executable. None of it is built yet: hello world is 12.9 MB to 14.5 MB, depending on the target (27 December 2026), because every executable holds the whole runtime.
 
-Tree shaking removes the runtime functions and data a program cannot reach, so a small program
-gets a small executable. This doc is the design for that work. It comes after Node.js
-compatibility, because the set of native Node modules changes what a program can reach, and it
-is a designed part of the linker, not an addition bolted onto the side of it.
+## The rule
 
-## Why the runtime is whole today
+By default nothing is included just in case. Nothing.
 
-`zig build` compiles `src/runtime` into one position-independent ELF library image per
-processor, and builds both images into the compiler. The linker reads that image's program headers, symbol table and relocations, places
-its loadable segments whole in the output, and finds each `jsn_` function the generated code
-names in the symbol table. [how-it-works.md](how-it-works.md) and
-[executables.md](executables.md) explain the layout in full.
+A part of the runtime goes into an executable only when the program references it, directly or indirectly. That covers every built-in and each of its members. Startup brings in only what every program needs to run. The program still does exactly what node does.
 
-Two properties keep the whole image in every executable:
+The target is a hello world under 1 MB (1,000,000 bytes) on every target, as an ES module and as CommonJS.
 
-- The linker copies segments. It resolves no symbols inside the image and drops no sections,
-  because the image arrives already linked.
-- Startup registers every built-in, global and native Node module, so from the entry point
-  nearly every runtime function is reachable. Section garbage collection inside the image
-  build, on its own, keeps nearly everything.
+## What counts as a reference
 
-## The design
+- **Names in the code.** `Map` references `Map`. `.map` references the `map` of the built-in it is called on, or of each built-in the value could be.
+- **Syntax.** `[]` references arrays, and `for...of` references what it calls.
+- **What the runtime code it reaches uses:** the names that code reads, such as `toJSON`, and the types it creates, such as the `Map` that `structuredClone` returns.
+- **Node.js modules** that an `import`, `require`, `import()` or `getBuiltinModule` names.
 
-The runtime library becomes relocatable object code with one section per function and one per
-data item, and jsn's linker does the shaking while it links a program:
+### Wildcard references
 
-```mermaid
-flowchart LR
-    objects["Runtime objects<br/>one section per function and data item"]
-    roots["Roots<br/>entry, jsn_ calls, reachable globals,<br/>imported native modules"]
-    walk["Reachability walk<br/>symbols and relocations"]
-    layout["Layout<br/>reachable sections only"]
-    executable["Executable"]
-    objects --> walk
-    roots --> walk
-    walk --> layout --> executable
+A name worked out while the program runs, as in `console[level]`, is a wildcard reference: it references all members of that object. The compiler narrows it where the code shows more:
+
+- **The name.** A constant, a fixed list of strings or a fixed start, as in `"get" + part`, leaves only the names that fit. A number leaves none.
+- **The object.** The program's own array or object has only what its prototype chain gives it. An unknown value, as in `value[name]`, could be any built-in the program lets out of its hands: the prototypes of the kinds of value it makes, and built-ins it stores, passes or returns. `console` is not one of them when the program only ever writes `console.log(...)`.
+
+These are wildcard references too: writing, deleting and `in` with such a name, listing or copying members, as in `Object.getOwnPropertyNames(value)` and `{ ...value }`, printing a value, and runtime functions that do any of this with what they are given, such as `Reflect.get`. What a reached member leads to counts as well, such as `constructor`. Members are created in node's order, so a listing matches.
+
+Two wildcards reach a lot:
+
+- **The global object.** `globalThis[name]` references every global. So does `value[name]` in a program that passes on `globalThis`, `global` or the `this` of a non-strict function called without an object.
+- **Node.js modules.** `require(name)` references every Node.js module that fits. Today it fails for a module the program does not name elsewhere, which is not what node does.
+
+A program with wildcards is bigger. Estimates from the source, to be measured in stage 1: about 2 MB for a small program with `value[name]` on an unknown value, and most of the runtime for `globalThis[name]` or `require(name)`. Hello world has none. The runtime code it reaches has them only in printing values, which gets nothing from hello world but text and errors.
+
+## The graph
+
+What each part of the runtime needs is written in one YAML file in the repository, `src/runtime/graph.yaml`. It is generated once, when the plan is built. After that a person edits it, and nothing rewrites it.
+
+```yaml
+Date.prototype.toJSON:
+  reads:
+    - toISOString
+
+JSON.stringify:
+  needs:
+    - array
+    - number-format
+  reads:
+    - rawJSON
+    - toJSON
 ```
 
-1. **Object form.** `zig build` compiles the runtime into an archive of relocatable objects per
-   processor, with function sections and data sections, built into the compiler as the library
-   image is today, so `jsn` stays one self-contained file.
-2. **Roots.** The walk starts from `jsn_runtime_start`, every `jsn_` function the generated
-   code names, the registration entry for each native Node module the program imports, and the
-   built-in areas the program can reach. A part with no path from a root is left out.
-3. **Reachability.** The linker reads each object's symbol table and relocations, follows
-   references from section to section, and marks the reachable set. This is the same work a
-   conventional linker does with section garbage collection; the Zig compiler's own linking
-   code is the reference for section layout, symbol resolution and relocation handling on both
-   processors.
-4. **Layout and relocation.** Reachable sections are placed with the program's code and data,
-   addresses are assigned, and every relocation is applied for the address chosen, for ELF,
-   Mach-O and PE outputs alike. The executable holds no symbol table for the shaken runtime
-   beyond what the output format needs.
-5. **Registration follows the roots.** Startup registers only the built-in areas and native
-   Node modules the walk kept. Registration tables are per-area sections, so an area the walk
-   drops takes its registration entry with it.
+- **A part** is a built-in, a member of one, a Node.js module, or an area of the runtime named after its source file, such as `number-format`. Functions are not listed. One that serves a single built-in or member belongs to it, and any other belongs to its file's area.
+- **`needs`** lists other parts. **`reads`** lists names it looks up, which bring in that member of each built-in the value could be. `wildcard: true` marks a part that makes wildcard references to what it is given, such as `Reflect.get`.
+- Entries and lists are sorted, one item to a line, so a diff shows exactly what changed. What startup brings into every program is written once, under `startup`, and other parts do not repeat it. A part with nothing to add has no entry.
 
-## What can be shaken, and what cannot
+The linker takes in only parts the graph links to the program or to startup, and within them writes only the functions that are reached.
 
-The roots decide the saving, and JavaScript reachability is wide. From `globalThis`, a
-literal's constructor, `Reflect` and the prototype chains, a program can reach nearly every
-built-in area at run time, so the core language runtime stays in every executable. The parts
-with a provable boundary are:
+**The check.** `zig build` compares the graph with the real references in the runtime and changes nothing. It fails, naming both ends, when a reference is missing from the graph, and when a link in the graph has no reference behind it. So cutting a link takes both edits: the line in the graph and the code that made the reference.
 
-| Part | When it is left out |
-| --- | --- |
-| A native Node module | The program never imports it, statically or through a literal dynamic import |
-| Intl and its locale data | Nothing in the program references `Intl` and `globalThis` does not escape |
-| Temporal and its data | Nothing in the program references `Temporal` and `globalThis` does not escape |
-| A `jsn_` export | The generated code never names it and no kept section references it |
+**Commits.** A `commit-msg` hook, added to `scripts/install-hooks.sh`, refuses a commit that changes the graph unless its description has a `Graph: <part>: <what changed and why>` line for each part changed. A merge that adds no change of its own passes.
 
-Where the compiler cannot prove a part unreachable, the part stays. A shaken executable must
-behave exactly as an unshaken one, on every platform, including error messages and the order
-of keys on the global object.
+**In `jsn`.** `zig build` reads the YAML with libyaml, an unmodified published release used only by the build, and builds the graph into `jsn` as numbered parts, their links and one table of names. The runtime's relocations are built in beside it, because the linker moves code. A program gets neither.
 
-## Proving it
+One command in the compiler shows the runtime parts included in a program, each with its size and why it is there: the chain of references back to the file and line in the program's own code that pulled it in, with a wildcard reference marked as one. The README documents the command when it ships.
 
-Performance tests cover tree shaking the way [performance.md](performance.md) covers compile
-time, with programs at both ends of the scale:
+## How references are seen
 
-- A hello-world program and a program using a few built-ins, with executable size targets well
-  under the whole-runtime size, proving unused code is shaken out.
-- A program importing several native Node modules and using Intl, proving the parts it needs
-  are present and its size grows only by those parts.
-- Compile time for the reachability walk and layout, held to a target so shaking does not slow
-  the compiler down.
-- The full smoke suite and compatibility checks unchanged, proving behaviour did not move.
+Today runtime code finds built-ins by number (`intrinsic(rt, .map_prototype)`) and names by text (`key_of(rt, "toJSON")`), in over 1,800 places, and neither the linker nor the check can see them.
 
-Sizes are printed by the smoke tests, so the average executable size across the examples is
-visible on every run and a regression shows up as a number, not an opinion.
+- One helper takes each fixed name or built-in at compile time and leaves an empty relocation (`R_X86_64_NONE`, `R_AARCH64_NONE`) in the function that calls it, so it counts exactly when that function is kept.
+- Making a key from fixed text any other way fails the build. About 270 places pick from a table at run time, which the build cannot see: they change to the helper, and a test build stops on any that is left.
+- Making a key from text known only at run time goes through a second helper, which records a wildcard reference.
+- The check reads an unoptimized build of the runtime, because optimizing folds functions into their callers and hides links.
+
+## Stages
+
+Each stage ships on its own with every test passing.
+
+- [ ] **1. Measure, then decide.** Build the runtime with its relocations kept. List what hello world reaches, by size and by chain, and what programs with `value[name]`, `globalThis[name]` and `require(name)` reach. Measure what the graph and the relocations add to `jsn`. Prove the helper's relocation and the unoptimized check build in Zig on both processors. End with a yes or no on 1 MB. On a no, stop and report the numbers.
+- [ ] **2. Record the references.** Move every fixed lookup to the helper.
+- [ ] **3. Make the graph.** Generate the file once, with a throwaway script that is not committed. Add the check, the commit hook and a user guide, linked from the README, on reading the graph, changing it and what each error means.
+- [ ] **4. Shake in the linker.** `src/lib/linker.zig` follows the graph and writes only what is reached, one platform layer and its system imports included. Add the compiler command that lists the included runtime parts with their sizes and why each is there, document it in the README, and add a test that every part in an executable has a chain. Each Node.js module gets its own entry in place of `evaluate_native_module`, which refers to all of them, and `require(name)` works as in node. The compile time and memory targets do not change.
+- [ ] **5. Drop unused built-ins.** The compiler records each module's names, syntax and wildcards, and the linker joins them. Replace `install_builtins`, which creates every built-in at startup, with an entry per built-in.
+- [ ] **6. Cut links.** Printing, the garbage collector and the event loop name built-ins directly, and `console.log` reads `process`. Each kept built-in registers its own part instead. Promises, the event loop and the printing of every other kind of value leave startup.
+- [ ] **7. Drop unused members,** one by one, by name. `node:internal/primordials`, which copies every built-in for `node:buffer`, is shaken the same way.
+- [ ] **8. Hold the target.** Add a performance test that fails when either hello world reaches 1 MB on any target, in the change that first meets it.
+
+## Testing
+
+node stays the reference, and the examples, the compatibility checklists and JavaScript conformance all run on shaken programs, unchanged. They run again with a test build of `jsn` that marks every member it leaves out and stops a program that looks one up, so a missed reference shows even where no output changes.
+
+## Not known yet
+
+- **Whether 1 MB is reachable.** Counting the source lines hello world reaches suggests 0.6 to 0.9 MB of code, plus data, after stage 6.
+- **How big real programs are.** Many have wildcards on unknown values.
+- **How long the graph is.** Today's source files have about 1,000 links between them besides those to the 14 files nearly everything uses. Links from single members add to that.
+- **What `jsn` grows by.** The graph should take well under 0.5 MB. The relocations for both processors could take 5 to 8 MB.
+- **CI.** Running the commit check there, for commits made without the hook, needs a change to the workflow, which waits for approval.
