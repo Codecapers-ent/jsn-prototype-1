@@ -231,19 +231,27 @@ pub fn released_range(
 
 //
 // Tells the system that the read-only pages from `address` for `length` bytes, both multiples of
-// the page size, will not be read again soon, so it may drop them from memory: madvise with
-// MADV_DONTNEED on Linux and macOS, and VirtualUnlock on Windows, which removes pages that are
-// not locked from the process's working set. This is advice: where the system refuses it, the
-// pages stay in memory and the compile goes on, holding more memory, with every byte the same.
+// the page size, will not be read again soon, so it may drop them from memory. On Linux that is
+// madvise with MADV_DONTNEED, which unmaps the pages of a private file mapping, so they are read
+// again from the file. On macOS it is msync with MS_INVALIDATE, which drops the file's cached
+// pages from every mapping of them; macOS's MADV_DONTNEED only moves the pages to the inactive
+// list and leaves them counted in the process's resident size, as CI's Apple silicon runner
+// showed. On Windows it is VirtualUnlock, which removes pages that are not locked from the
+// process's working set. Each is advice: where the system refuses it, the pages stay in memory
+// and the compile goes on, holding more memory, with every byte the same.
 //
 fn release_pages(address: usize, length: usize) void {
     assert(address % std.heap.pageSize() == 0);
     assert(length % std.heap.pageSize() == 0);
 
     switch (builtin.os.tag) {
-        .linux, .macos => {
+        .linux => {
             const pointer: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(address);
             std.posix.madvise(pointer, length, std.posix.MADV.DONTNEED) catch {};
+        },
+        .macos => {
+            const pointer: *align(std.heap.page_size_min) anyopaque = @ptrFromInt(address);
+            _ = std.c.msync(pointer, length, std.c.MSF.INVALIDATE);
         },
         .windows => {
             _ = VirtualUnlock(@ptrFromInt(address), length);
