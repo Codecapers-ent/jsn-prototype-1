@@ -38,18 +38,18 @@ pub fn install(rt: *Runtime) void {
     define.set_intrinsic(rt, .promise_prototype, prototype);
     const constructor = define.create_constructor(rt, promise_constructor, "Promise", 1, prototype, 0);
     define.set_intrinsic(rt, .promise_constructor, constructor);
-    _ = define.define_method(rt, constructor, "all", promise_all, 1);
-    _ = define.define_method(rt, constructor, "allSettled", promise_all_settled, 1);
-    _ = define.define_method(rt, constructor, "any", promise_any, 1);
-    _ = define.define_method(rt, constructor, "race", promise_race, 1);
-    _ = define.define_method(rt, constructor, "reject", promise_reject, 1);
-    _ = define.define_method(rt, constructor, "resolve", promise_resolve, 1);
-    _ = define.define_method(rt, constructor, "try", promise_try, 1);
-    _ = define.define_method(rt, constructor, "withResolvers", with_resolvers, 0);
+    define.method(rt, constructor, "all", promise_all, 1);
+    define.method(rt, constructor, "allSettled", promise_all_settled, 1);
+    define.method(rt, constructor, "any", promise_any, 1);
+    define.method(rt, constructor, "race", promise_race, 1);
+    define.method(rt, constructor, "reject", promise_reject, 1);
+    define.method(rt, constructor, "resolve", promise_resolve, 1);
+    define.method(rt, constructor, "try", promise_try, 1);
+    define.method(rt, constructor, "withResolvers", with_resolvers, 0);
     define.define_getter(rt, constructor, runtime_state.well_known_symbol(rt, .species), species_getter, null);
-    _ = define.define_method(rt, prototype, "catch", promise_catch, 1);
-    _ = define.define_method(rt, prototype, "finally", promise_finally, 1);
-    _ = define.define_method(rt, prototype, "then", promise_then, 2);
+    define.method(rt, prototype, "catch", promise_catch, 1);
+    define.method(rt, prototype, "finally", promise_finally, 1);
+    define.method(rt, prototype, "then", promise_then, 2);
     define.define_string_tag(rt, prototype, "Promise");
 }
 

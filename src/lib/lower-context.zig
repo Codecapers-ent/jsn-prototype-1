@@ -212,6 +212,18 @@ pub const ModuleLowering = struct {
     uses_global_object: bool = false,
 
     //
+    // The text of every string constant the module's code makes, borrowed, property names among
+    // them, so the linker keeps the built-in methods of those names (docs/tree-shaking.md).
+    //
+    string_names: std.StringArrayHashMapUnmanaged(void) = .empty,
+
+    //
+    // Whether the module's code names a property by a key worked out as it runs, as in
+    // `value[name]`, so the linker keeps every built-in method.
+    //
+    uses_computed_keys: bool = false,
+
+    //
     // Whether the module's code holds an `import()` or `import.source()` call, whose import
     // attributes the runtime checks with node's errors, so the compiler compiles in
     // node:internal/errors.
@@ -227,6 +239,17 @@ pub fn note_global(gpa: Allocator, module: *ModuleLowering, name: []const u8) Al
     assert(name.len > 0);
     module.global_modules |= node_modules.global_module_mask(name);
     try module.global_names.put(gpa, name, {});
+}
+
+//
+// Notes that the code of `module` names a property by the key expression `node`, which makes it
+// use computed keys unless the key is a string or number literal.
+//
+pub fn note_property_key(module: *ModuleLowering, node: NodeIndex) void {
+    switch (syntax_tree.node_at(module.tree, node).data) {
+        .string_literal, .numeric_literal => {},
+        else => module.uses_computed_keys = true,
+    }
 }
 
 //
@@ -272,6 +295,7 @@ pub fn init_module_lowering(
 pub fn deinit_module_lowering(gpa: Allocator, module: *ModuleLowering) void {
     assert(module.global_count >= module.analysis.import_count);
     module.global_names.deinit(gpa);
+    module.string_names.deinit(gpa);
 
     for (module.functions.items) |lowered| {
         gpa.free(lowered.function.instructions);
@@ -855,6 +879,7 @@ pub fn string_constant_of(
     module: *ModuleLowering,
     bytes: []const u8,
 ) Allocator.Error!StringConstant {
+    try module.string_names.put(gpa, bytes, {});
     if (module.string_constants.get(bytes)) |existing| {
         return existing;
     }

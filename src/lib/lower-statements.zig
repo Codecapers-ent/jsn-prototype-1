@@ -481,7 +481,11 @@ pub fn lower_statement(
         .try_statement => |fields| try lower_try(gpa, function, fields),
         .while_statement => |fields| try lower_while(gpa, function, fields),
         .do_while_statement => |fields| try lower_do_while(gpa, function, fields),
-        .with_statement => |fields| try lower_with(gpa, function, node, fields),
+        .with_statement => |fields| {
+            // A name in the body can be a property of the object, found as the code runs.
+            function.module.uses_computed_keys = true;
+            try lower_with(gpa, function, node, fields);
+        },
         .for_statement => |fields| try lower_for(gpa, function, node, fields),
         .for_in_statement => |fields| try lower_iteration.lower_for_in(gpa, function, node, fields),
         .for_of_statement => |fields| try lower_iteration.lower_for_of(gpa, function, node, fields),

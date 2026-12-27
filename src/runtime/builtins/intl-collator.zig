@@ -68,8 +68,8 @@ pub const Settings = struct {
 pub fn install(rt: *Runtime) Value {
     const prototype = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
     const constructor = define.create_constructor(rt, construct, "Collator", 0, prototype, 0);
-    _ = define.define_method(rt, constructor, "supportedLocalesOf", supported_locales_of, 1);
-    _ = define.define_method(rt, prototype, "resolvedOptions", resolved_options, 0);
+    define.method(rt, constructor, "supportedLocalesOf", supported_locales_of, 1);
+    define.method(rt, prototype, "resolvedOptions", resolved_options, 0);
     define.define_getter(rt, prototype, define.key_of(rt, "compare"), compare_getter, null);
     define.define_string_tag(rt, prototype, "Intl.Collator");
     define.set_intrinsic(rt, .intl_collator_prototype, prototype);

@@ -1019,9 +1019,24 @@ pub fn shake_for_program(
             try root_runtime_symbol(gpa, pack, symbol_name, module.path, &roots, &report_roots);
         }
     }
+    // The property names each module's string constants hold, which keep the built-in methods of
+    // those names, or every name for a module that names properties by keys worked out as it
+    // runs or names a method that looks up keys it is given.
+    var names: runtime_shake.ProgramNames = .{};
+    var name_list: std.ArrayList([]const u8) = .empty;
+    defer name_list.deinit(gpa);
+    for (modules) |module| {
+        const lowered = &module.module_code.lowered;
+        if (lowered.uses_computed_keys) names.all = true;
+        for (lowered.string_names) |name| {
+            if (is_wildcard_member_name(name)) names.all = true;
+            try name_list.append(gpa, name);
+        }
+    }
+    names.names = name_list.items;
     const parents: ?[]u32 = if (options.runtime_parts != null) try gpa.alloc(u32, pack.node_size.len) else null;
     defer if (parents) |list| gpa.free(list);
-    runtime_shake.shake_runtime(gpa, pack, roots.items, image, parents) catch |err| switch (err) {
+    runtime_shake.shake_runtime_with_names(gpa, pack, roots.items, names, image, parents) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.InvalidRuntimePack => return error.InvalidProgram,
     };
@@ -1060,6 +1075,38 @@ pub const global_symbol_prefix = runtime_report.global_symbol_prefix;
 //
 pub fn is_global_object_name(name: []const u8) bool {
     return std.mem.eql(u8, name, "globalThis") or std.mem.eql(u8, name, "global");
+}
+
+//
+// The names of the built-in methods that look up, define or list keys they are given, which can
+// name any built-in method: a program that names one keeps every method. Reflect's, whose names
+// such as get are common, keep every method through the Reflect area instead
+// (src/runtime/builtins/proxy-reflect.zig). Runtime code that calls one passes keys it names.
+//
+pub const wildcard_member_names = [_][]const u8{
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "assign",
+    "defineProperties",
+    "defineProperty",
+    "getOwnPropertyDescriptor",
+    "getOwnPropertyDescriptors",
+    "getOwnPropertyNames",
+    "hasOwn",
+    "hasOwnProperty",
+    "propertyIsEnumerable",
+};
+
+//
+// Whether `name` is one of wildcard_member_names.
+//
+pub fn is_wildcard_member_name(name: []const u8) bool {
+    for (wildcard_member_names) |wildcard| {
+        if (std.mem.eql(u8, wildcard, name)) return true;
+    }
+    return false;
 }
 
 //

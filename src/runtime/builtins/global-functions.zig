@@ -38,14 +38,14 @@ pub fn install(rt: *Runtime) void {
         assert(value_module.is_object(function));
         global_object.define_global(rt, name, function);
     }
-    _ = define.define_method(rt, global, "isNaN", is_nan, 1);
-    _ = define.define_method(rt, global, "isFinite", is_finite, 1);
-    _ = define.define_method(rt, global, "encodeURI", encode_uri, 1);
-    _ = define.define_method(rt, global, "encodeURIComponent", encode_uri_component, 1);
-    _ = define.define_method(rt, global, "decodeURI", decode_uri, 1);
-    _ = define.define_method(rt, global, "decodeURIComponent", decode_uri_component, 1);
-    _ = define.define_method(rt, global, "escape", escape, 1);
-    _ = define.define_method(rt, global, "unescape", unescape, 1);
+    define.method(rt, global, "isNaN", is_nan, 1);
+    define.method(rt, global, "isFinite", is_finite, 1);
+    define.method(rt, global, "encodeURI", encode_uri, 1);
+    define.method(rt, global, "encodeURIComponent", encode_uri_component, 1);
+    define.method(rt, global, "decodeURI", decode_uri, 1);
+    define.method(rt, global, "decodeURIComponent", decode_uri_component, 1);
+    define.method(rt, global, "escape", escape, 1);
+    define.method(rt, global, "unescape", unescape, 1);
 }
 
 //

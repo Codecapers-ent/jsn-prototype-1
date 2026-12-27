@@ -60,14 +60,14 @@ pub fn install(rt: *Runtime) void {
     define.set_intrinsic(rt, .symbol_prototype, prototype);
     const constructor = define.create_constructor(rt, symbol_constructor, "Symbol", 0, prototype, 0);
     define.set_intrinsic(rt, .symbol_constructor, constructor);
-    _ = define.define_method(rt, constructor, "for", symbol_for, 1);
-    _ = define.define_method(rt, constructor, "keyFor", key_for, 1);
+    define.method(rt, constructor, "for", symbol_for, 1);
+    define.method(rt, constructor, "keyFor", key_for, 1);
     for (well_known_names, 0..) |name, position| {
         const which: runtime_state.WellKnownSymbol = @enumFromInt(position);
         define.define_value(rt, constructor, name, runtime_state.well_known_symbol(rt, which), 0);
     }
-    _ = define.define_method(rt, prototype, "toString", to_string, 0);
-    _ = define.define_method(rt, prototype, "valueOf", value_of, 0);
+    define.method(rt, prototype, "toString", to_string, 0);
+    define.method(rt, prototype, "valueOf", value_of, 0);
     const description_key = define.key_of(rt, "description");
     define.define_getter(rt, prototype, description_key, description_getter, null);
     _ = define.define_symbol_method(rt, prototype, .to_primitive, value_of, 1, attribute.configurable);

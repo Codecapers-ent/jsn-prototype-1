@@ -48,15 +48,15 @@ pub fn install(rt: *Runtime) void {
     define.set_intrinsic(rt, .array_buffer_prototype, prototype);
     const constructor = define.create_constructor(rt, array_buffer_constructor, "ArrayBuffer", 1, prototype, 0);
     define.set_intrinsic(rt, .array_buffer_constructor, constructor);
-    _ = define.define_method(rt, constructor, "isView", is_view, 1);
+    define.method(rt, constructor, "isView", is_view, 1);
     define.define_getter(rt, prototype, define.key_of(rt, "byteLength"), byte_length_getter, null);
     define.define_getter(rt, prototype, define.key_of(rt, "maxByteLength"), max_byte_length_getter, null);
     define.define_getter(rt, prototype, define.key_of(rt, "resizable"), resizable_getter, null);
     define.define_getter(rt, prototype, define.key_of(rt, "detached"), detached_getter, null);
-    _ = define.define_method(rt, prototype, "slice", slice, 2);
-    _ = define.define_method(rt, prototype, "resize", resize, 1);
-    _ = define.define_method(rt, prototype, "transfer", transfer, 0);
-    _ = define.define_method(rt, prototype, "transferToFixedLength", transfer_to_fixed_length, 0);
+    define.method(rt, prototype, "slice", slice, 2);
+    define.method(rt, prototype, "resize", resize, 1);
+    define.method(rt, prototype, "transfer", transfer, 0);
+    define.method(rt, prototype, "transferToFixedLength", transfer_to_fixed_length, 0);
     define.define_string_tag(rt, prototype, "ArrayBuffer");
     define.define_value(rt, global, "ArrayBuffer", constructor, property_attributes);
 
@@ -67,8 +67,8 @@ pub fn install(rt: *Runtime) void {
     define.define_getter(rt, shared_prototype, define.key_of(rt, "byteLength"), shared_byte_length_getter, null);
     define.define_getter(rt, shared_prototype, define.key_of(rt, "maxByteLength"), shared_max_byte_length_getter, null);
     define.define_getter(rt, shared_prototype, define.key_of(rt, "growable"), growable_getter, null);
-    _ = define.define_method(rt, shared_prototype, "slice", shared_slice, 2);
-    _ = define.define_method(rt, shared_prototype, "grow", grow, 1);
+    define.method(rt, shared_prototype, "slice", shared_slice, 2);
+    define.method(rt, shared_prototype, "grow", grow, 1);
     define.define_string_tag(rt, shared_prototype, "SharedArrayBuffer");
     define.define_value(rt, global, "SharedArrayBuffer", shared, property_attributes);
     define.define_getter(rt, constructor, runtime_state.well_known_symbol(rt, .species), species_getter, null);

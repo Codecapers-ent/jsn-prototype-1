@@ -123,6 +123,96 @@ pub fn define_method(rt: *Runtime, target: Value, name: []const u8, comptime bod
 }
 
 //
+// Defines a method named by ASCII text on a built-in object, as define_method does, when the
+// executable holds it. In the runtime package the slot that holds its code sits in a section
+// named for the method (member_slot_prefix and its name) whose references keep nothing, so the linker keeps a method only when the program or a kept part of the runtime
+// names it, or names properties by keys worked out as it runs (docs/tree-shaking.md). A method
+// left out is not defined, which only a lookup by its name could see.
+//
+pub inline fn method(rt: *Runtime, target: Value, comptime name: []const u8, comptime body: NativeBody, length: u32) void {
+    const Member = member(name, body);
+    const slot: *const volatile ?CompiledFunction = &Member.slot;
+    if (slot.*) |code| define_method_code(rt, target, &Member.text, code, length);
+}
+
+//
+// The pieces of the method `name` with `body`: its slot, its name's text and its export.
+//
+pub fn member(comptime name: []const u8, comptime body: NativeBody) type {
+    return struct {
+        //
+        // The method's code, or null when the linker left it out.
+        //
+        // A var, so the compiler cannot read the value it starts with in place of the slot.
+        pub var slot: ?CompiledFunction linksection(member_slot_section(name, @typeName(@This()))) = native_code(body);
+
+        //
+        // The method's name, in a section of its own rather than among the runtime's strings,
+        // since a reference to a string of a method's name keeps the method.
+        //
+        pub const text: [name.len]u8 linksection(member_text_section) = name[0..name.len].*;
+    };
+}
+
+//
+// The prefix of the sections of the methods' slots in the runtime package, which the method's
+// name follows: sections whose references keep nothing, and whose slots' targets the packer
+// takes as the methods of that name (src/pack-runtime.zig).
+//
+pub const member_slot_prefix = ".data.rel.ro.jsn_weak.member.";
+
+//
+// The section of the slot of the method `name`, which `unique` tells apart from the slots of other
+// methods of that name: member_slot_prefix, the name, a colon and a tag.
+//
+fn member_slot_section(comptime name: []const u8, comptime unique: []const u8) []const u8 {
+    if (builtin.os.tag == .freestanding) {
+        // Each slot in a section of its own, so the linker keeps it only with its own code.
+        return member_slot_prefix ++ name ++ std.fmt.comptimePrint(":{x}", .{std.hash.Wyhash.hash(0, unique)});
+    }
+    return switch (builtin.object_format) {
+        .macho => "__DATA,__const",
+        .coff => ".rdata",
+        else => ".data.rel.ro",
+    };
+}
+
+//
+// The section of a method's name.
+//
+const member_text_section = if (builtin.os.tag == .freestanding) ".rodata.jsn_member_name" else switch (builtin.object_format) {
+    .macho => "__TEXT,__const",
+    .coff => ".rdata",
+    else => ".rodata",
+};
+
+//
+// A node the packer links to every built-in method (src/pack-runtime.zig): keep_all_members
+// names it.
+//
+export const jsn_members_all: u8 = 0;
+
+//
+// Keeps every built-in method in the runtime package wherever the linker keeps the calling
+// function: for runtime code that lists every own key of what it is given or looks up a key it
+// is given, such as Object.getOwnPropertyNames and Reflect.get.
+//
+pub inline fn keep_all_members() void {
+    if (comptime builtin.os.tag == .freestanding) {
+        asm volatile (".reloc ., BFD_RELOC_NONE, jsn_members_all");
+    }
+}
+
+//
+// Defines a method whose code is `code` under the name `name`.
+//
+fn define_method_code(rt: *Runtime, target: Value, name: []const u8, code: CompiledFunction, length: u32) void {
+    const key = key_of(rt, name);
+    const made = function.create_native_function(rt, code, key, length, .{});
+    object.define_builtin_property(rt, target, key, made);
+}
+
+//
 // Defines a method keyed by a well-known symbol, named "[Symbol.x]" as ECMA-262 names them.
 // Returns the function.
 //

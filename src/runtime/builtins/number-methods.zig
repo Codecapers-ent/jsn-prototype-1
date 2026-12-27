@@ -35,12 +35,12 @@ pub fn install(rt: *Runtime) void {
     const constructor = runtime_state.intrinsic(rt, .number_constructor);
     assert(value_module.is_object(prototype));
     assert(value_module.is_object(constructor));
-    _ = define.define_method(rt, prototype, "toFixed", number_to_fixed, 1);
-    _ = define.define_method(rt, prototype, "toExponential", number_to_exponential, 1);
-    _ = define.define_method(rt, prototype, "toPrecision", number_to_precision, 1);
-    _ = define.define_method(rt, prototype, "toLocaleString", number_to_locale_string, 0);
-    _ = define.define_method(rt, constructor, "parseFloat", global_functions.parse_float, 1);
-    _ = define.define_method(rt, constructor, "parseInt", global_functions.parse_int, 2);
+    define.method(rt, prototype, "toFixed", number_to_fixed, 1);
+    define.method(rt, prototype, "toExponential", number_to_exponential, 1);
+    define.method(rt, prototype, "toPrecision", number_to_precision, 1);
+    define.method(rt, prototype, "toLocaleString", number_to_locale_string, 0);
+    define.method(rt, constructor, "parseFloat", global_functions.parse_float, 1);
+    define.method(rt, constructor, "parseInt", global_functions.parse_int, 2);
 }
 
 //

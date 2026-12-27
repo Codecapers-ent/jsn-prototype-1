@@ -133,7 +133,7 @@ pub fn __define_species(rt: *Runtime, constructor: Value) void {
 //
 pub fn __iterator_prototype(rt: *Runtime, comptime next: define.NativeBody, tag: []const u8) Value {
     const prototype = object.create_object(rt, runtime_state.intrinsic(rt, .iterator_prototype));
-    _ = define.define_method(rt, prototype, "next", next, 0);
+    define.method(rt, prototype, "next", next, 0);
     define.define_string_tag(rt, prototype, tag);
     return prototype;
 }
@@ -146,20 +146,20 @@ pub fn install_map(rt: *Runtime) void {
     define.set_intrinsic(rt, .map_prototype, prototype);
     const constructor = define.create_constructor(rt, map_constructor, "Map", 0, prototype, 0);
     define.set_intrinsic(rt, .map_constructor, constructor);
-    _ = define.define_method(rt, constructor, "groupBy", map_group_by, 2);
+    define.method(rt, constructor, "groupBy", map_group_by, 2);
     __define_species(rt, constructor);
-    _ = define.define_method(rt, prototype, "get", map_get, 1);
-    _ = define.define_method(rt, prototype, "set", map_set, 2);
-    _ = define.define_method(rt, prototype, "has", map_has, 1);
-    _ = define.define_method(rt, prototype, "delete", map_delete, 1);
-    _ = define.define_method(rt, prototype, "clear", map_clear, 0);
+    define.method(rt, prototype, "get", map_get, 1);
+    define.method(rt, prototype, "set", map_set, 2);
+    define.method(rt, prototype, "has", map_has, 1);
+    define.method(rt, prototype, "delete", map_delete, 1);
+    define.method(rt, prototype, "clear", map_clear, 0);
     const entries = define.define_method(rt, prototype, "entries", map_entries, 0);
-    _ = define.define_method(rt, prototype, "forEach", map_for_each, 1);
-    _ = define.define_method(rt, prototype, "keys", map_keys, 0);
+    define.method(rt, prototype, "forEach", map_for_each, 1);
+    define.method(rt, prototype, "keys", map_keys, 0);
     define.define_getter(rt, prototype, define.key_of(rt, "size"), map_size, null);
-    _ = define.define_method(rt, prototype, "values", map_values, 0);
-    _ = define.define_method(rt, prototype, "getOrInsert", map_get_or_insert, 2);
-    _ = define.define_method(rt, prototype, "getOrInsertComputed", map_get_or_insert_computed, 2);
+    define.method(rt, prototype, "values", map_values, 0);
+    define.method(rt, prototype, "getOrInsert", map_get_or_insert, 2);
+    define.method(rt, prototype, "getOrInsertComputed", map_get_or_insert_computed, 2);
     const iterator_key = runtime_state.well_known_symbol(rt, .iterator);
     object.define_builtin_property(rt, prototype, iterator_key, entries);
     define.define_string_tag(rt, prototype, "Map");
@@ -177,20 +177,20 @@ pub fn install_set(rt: *Runtime) void {
     const constructor = define.create_constructor(rt, set_constructor, "Set", 0, prototype, 0);
     define.set_intrinsic(rt, .set_constructor, constructor);
     __define_species(rt, constructor);
-    _ = define.define_method(rt, prototype, "add", set_add, 1);
-    _ = define.define_method(rt, prototype, "clear", set_clear, 0);
-    _ = define.define_method(rt, prototype, "delete", set_delete, 1);
-    _ = define.define_method(rt, prototype, "difference", set_difference, 1);
-    _ = define.define_method(rt, prototype, "entries", set_entries, 0);
-    _ = define.define_method(rt, prototype, "forEach", set_for_each, 1);
-    _ = define.define_method(rt, prototype, "has", set_has, 1);
-    _ = define.define_method(rt, prototype, "intersection", set_intersection, 1);
-    _ = define.define_method(rt, prototype, "isDisjointFrom", set_is_disjoint_from, 1);
-    _ = define.define_method(rt, prototype, "isSubsetOf", set_is_subset_of, 1);
-    _ = define.define_method(rt, prototype, "isSupersetOf", set_is_superset_of, 1);
+    define.method(rt, prototype, "add", set_add, 1);
+    define.method(rt, prototype, "clear", set_clear, 0);
+    define.method(rt, prototype, "delete", set_delete, 1);
+    define.method(rt, prototype, "difference", set_difference, 1);
+    define.method(rt, prototype, "entries", set_entries, 0);
+    define.method(rt, prototype, "forEach", set_for_each, 1);
+    define.method(rt, prototype, "has", set_has, 1);
+    define.method(rt, prototype, "intersection", set_intersection, 1);
+    define.method(rt, prototype, "isDisjointFrom", set_is_disjoint_from, 1);
+    define.method(rt, prototype, "isSubsetOf", set_is_subset_of, 1);
+    define.method(rt, prototype, "isSupersetOf", set_is_superset_of, 1);
     define.define_getter(rt, prototype, define.key_of(rt, "size"), set_size, null);
-    _ = define.define_method(rt, prototype, "symmetricDifference", set_symmetric_difference, 1);
-    _ = define.define_method(rt, prototype, "union", set_union, 1);
+    define.method(rt, prototype, "symmetricDifference", set_symmetric_difference, 1);
+    define.method(rt, prototype, "union", set_union, 1);
     const values = define.define_method(rt, prototype, "values", set_values, 0);
     object.define_builtin_property(rt, prototype, define.key_of(rt, "keys"), values);
     const iterator_key = runtime_state.well_known_symbol(rt, .iterator);
@@ -209,12 +209,12 @@ pub fn install_weak_map(rt: *Runtime) void {
     define.set_intrinsic(rt, .weak_map_prototype, prototype);
     const constructor = define.create_constructor(rt, weak_map_constructor, "WeakMap", 0, prototype, 0);
     define.set_intrinsic(rt, .weak_map_constructor, constructor);
-    _ = define.define_method(rt, prototype, "delete", weak_map_delete, 1);
-    _ = define.define_method(rt, prototype, "get", weak_map_get, 1);
-    _ = define.define_method(rt, prototype, "set", weak_map_set, 2);
-    _ = define.define_method(rt, prototype, "has", weak_map_has, 1);
-    _ = define.define_method(rt, prototype, "getOrInsert", weak_map_get_or_insert, 2);
-    _ = define.define_method(rt, prototype, "getOrInsertComputed", weak_map_get_or_insert_computed, 2);
+    define.method(rt, prototype, "delete", weak_map_delete, 1);
+    define.method(rt, prototype, "get", weak_map_get, 1);
+    define.method(rt, prototype, "set", weak_map_set, 2);
+    define.method(rt, prototype, "has", weak_map_has, 1);
+    define.method(rt, prototype, "getOrInsert", weak_map_get_or_insert, 2);
+    define.method(rt, prototype, "getOrInsertComputed", weak_map_get_or_insert_computed, 2);
     define.define_string_tag(rt, prototype, "WeakMap");
     __define_global(rt, "WeakMap", constructor);
 }
@@ -227,9 +227,9 @@ pub fn install_weak_set(rt: *Runtime) void {
     define.set_intrinsic(rt, .weak_set_prototype, prototype);
     const constructor = define.create_constructor(rt, weak_set_constructor, "WeakSet", 0, prototype, 0);
     define.set_intrinsic(rt, .weak_set_constructor, constructor);
-    _ = define.define_method(rt, prototype, "add", weak_set_add, 1);
-    _ = define.define_method(rt, prototype, "delete", weak_set_delete, 1);
-    _ = define.define_method(rt, prototype, "has", weak_set_has, 1);
+    define.method(rt, prototype, "add", weak_set_add, 1);
+    define.method(rt, prototype, "delete", weak_set_delete, 1);
+    define.method(rt, prototype, "has", weak_set_has, 1);
     define.define_string_tag(rt, prototype, "WeakSet");
     __define_global(rt, "WeakSet", constructor);
 }
@@ -242,7 +242,7 @@ pub fn install_weak_ref(rt: *Runtime) void {
     define.set_intrinsic(rt, .weak_ref_prototype, prototype);
     const constructor = define.create_constructor(rt, weak_ref_constructor, "WeakRef", 1, prototype, 0);
     define.set_intrinsic(rt, .weak_ref_constructor, constructor);
-    _ = define.define_method(rt, prototype, "deref", weak_ref_deref, 0);
+    define.method(rt, prototype, "deref", weak_ref_deref, 0);
     define.define_string_tag(rt, prototype, "WeakRef");
     __define_global(rt, "WeakRef", constructor);
 }
@@ -255,8 +255,8 @@ pub fn install_finalization_registry(rt: *Runtime) void {
     define.set_intrinsic(rt, .finalization_registry_prototype, prototype);
     const constructor = define.create_constructor(rt, registry_constructor, "FinalizationRegistry", 1, prototype, 0);
     define.set_intrinsic(rt, .finalization_registry_constructor, constructor);
-    _ = define.define_method(rt, prototype, "register", registry_register, 2);
-    _ = define.define_method(rt, prototype, "unregister", registry_unregister, 1);
+    define.method(rt, prototype, "register", registry_register, 2);
+    define.method(rt, prototype, "unregister", registry_unregister, 1);
     define.define_string_tag(rt, prototype, "FinalizationRegistry");
     __define_global(rt, "FinalizationRegistry", constructor);
 }

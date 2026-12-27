@@ -36,10 +36,10 @@ pub fn install(rt: *Runtime) void {
     const prototype = runtime_state.intrinsic(rt, .function_prototype);
     const constructor = define.create_constructor(rt, function_constructor, "Function", 1, prototype, 0);
     define.set_intrinsic(rt, .function_constructor, constructor);
-    _ = define.define_method(rt, prototype, "apply", apply, 2);
-    _ = define.define_method(rt, prototype, "bind", bind, 1);
-    _ = define.define_method(rt, prototype, "call", call_method, 1);
-    _ = define.define_method(rt, prototype, "toString", to_string, 0);
+    define.method(rt, prototype, "apply", apply, 2);
+    define.method(rt, prototype, "bind", bind, 1);
+    define.method(rt, prototype, "call", call_method, 1);
+    define.method(rt, prototype, "toString", to_string, 0);
     @import("fundamental.zig").add_restricted_function_properties(rt, prototype);
     _ = define.define_symbol_method(rt, prototype, .has_instance, has_instance, 1, 0);
 }

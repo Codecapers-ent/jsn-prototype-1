@@ -198,7 +198,7 @@ const all_markers: [installers.len]*const anyopaque = blk: {
 // holds `.jsn_weak.`, so its references keep nothing, and each entry is zero when the linker left
 // the area out (src/pack-runtime.zig, runtime-shake.zig). Elsewhere the table is every area's.
 //
-const kept_installers: [installers.len]?*const fn (rt: *Runtime) void linksection(kept_installers_section) = blk: {
+var kept_installers: [installers.len]?*const fn (rt: *Runtime) void linksection(kept_installers_section) = blk: {
     var result: [installers.len]?*const fn (rt: *Runtime) void = undefined;
     for (installers, 0..) |entry, index| result[index] = entry.install;
     break :blk result;

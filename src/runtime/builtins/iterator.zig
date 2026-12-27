@@ -55,9 +55,9 @@ pub fn install(rt: *Runtime) void {
 
     const generator_prototype = object.create_object(rt, iterator_prototype);
     define.set_intrinsic(rt, .generator_prototype, generator_prototype);
-    _ = define.define_method(rt, generator_prototype, "next", generator_next, 1);
-    _ = define.define_method(rt, generator_prototype, "return", generator_return, 1);
-    _ = define.define_method(rt, generator_prototype, "throw", generator_throw, 1);
+    define.method(rt, generator_prototype, "next", generator_next, 1);
+    define.method(rt, generator_prototype, "return", generator_return, 1);
+    define.method(rt, generator_prototype, "throw", generator_throw, 1);
     define.define_string_tag(rt, generator_prototype, "Generator");
     const generator_function_prototype = object.create_object(rt, function_prototype);
     define.set_intrinsic(rt, .generator_function_prototype, generator_function_prototype);
@@ -65,9 +65,9 @@ pub fn install(rt: *Runtime) void {
 
     const async_generator_prototype = object.create_object(rt, async_iterator_prototype);
     define.set_intrinsic(rt, .async_generator_prototype, async_generator_prototype);
-    _ = define.define_method(rt, async_generator_prototype, "next", async_generator_next, 1);
-    _ = define.define_method(rt, async_generator_prototype, "return", async_generator_return, 1);
-    _ = define.define_method(rt, async_generator_prototype, "throw", async_generator_throw, 1);
+    define.method(rt, async_generator_prototype, "next", async_generator_next, 1);
+    define.method(rt, async_generator_prototype, "return", async_generator_return, 1);
+    define.method(rt, async_generator_prototype, "throw", async_generator_throw, 1);
     define.define_string_tag(rt, async_generator_prototype, "AsyncGenerator");
     const async_generator_function_prototype = object.create_object(rt, function_prototype);
     define.set_intrinsic(rt, .async_generator_function_prototype, async_generator_function_prototype);
@@ -369,8 +369,8 @@ pub const WrapForValidIteratorObject = extern struct {
 pub fn install_iterator_constructor(rt: *Runtime, iterator_prototype: Value) void {
     const constructor = define.create_constructor(rt, iterator_constructor, "Iterator", 0, iterator_prototype, 0);
     define.set_intrinsic(rt, .iterator_constructor, constructor);
-    _ = define.define_method(rt, constructor, "from", iterator_from, 1);
-    _ = define.define_method(rt, constructor, "concat", iterator_concat, 0);
+    define.method(rt, constructor, "from", iterator_from, 1);
+    define.method(rt, constructor, "concat", iterator_concat, 0);
     //
     // create_constructor linked prototype.constructor as a data property; the spec makes it an
     // accessor, so the data property goes before the getter is defined.
@@ -379,28 +379,28 @@ pub fn install_iterator_constructor(rt: *Runtime, iterator_prototype: Value) voi
     assert(removed);
     define.define_getter(rt, iterator_prototype, runtime_state.name_value(rt, .constructor), constructor_getter, constructor_setter);
     define.define_getter(rt, iterator_prototype, runtime_state.well_known_symbol(rt, .to_string_tag), string_tag_getter, string_tag_setter);
-    _ = define.define_method(rt, iterator_prototype, "map", iterator_map, 1);
-    _ = define.define_method(rt, iterator_prototype, "filter", iterator_filter, 1);
-    _ = define.define_method(rt, iterator_prototype, "take", iterator_take, 1);
-    _ = define.define_method(rt, iterator_prototype, "drop", iterator_drop, 1);
-    _ = define.define_method(rt, iterator_prototype, "flatMap", iterator_flat_map, 1);
-    _ = define.define_method(rt, iterator_prototype, "reduce", iterator_reduce, 1);
-    _ = define.define_method(rt, iterator_prototype, "toArray", iterator_to_array, 0);
-    _ = define.define_method(rt, iterator_prototype, "forEach", iterator_for_each, 1);
-    _ = define.define_method(rt, iterator_prototype, "some", iterator_some, 1);
-    _ = define.define_method(rt, iterator_prototype, "every", iterator_every, 1);
-    _ = define.define_method(rt, iterator_prototype, "find", iterator_find, 1);
+    define.method(rt, iterator_prototype, "map", iterator_map, 1);
+    define.method(rt, iterator_prototype, "filter", iterator_filter, 1);
+    define.method(rt, iterator_prototype, "take", iterator_take, 1);
+    define.method(rt, iterator_prototype, "drop", iterator_drop, 1);
+    define.method(rt, iterator_prototype, "flatMap", iterator_flat_map, 1);
+    define.method(rt, iterator_prototype, "reduce", iterator_reduce, 1);
+    define.method(rt, iterator_prototype, "toArray", iterator_to_array, 0);
+    define.method(rt, iterator_prototype, "forEach", iterator_for_each, 1);
+    define.method(rt, iterator_prototype, "some", iterator_some, 1);
+    define.method(rt, iterator_prototype, "every", iterator_every, 1);
+    define.method(rt, iterator_prototype, "find", iterator_find, 1);
 
     const helper_prototype = object.create_object(rt, iterator_prototype);
     define.set_intrinsic(rt, .iterator_helper_prototype, helper_prototype);
-    _ = define.define_method(rt, helper_prototype, "next", helper_next, 0);
-    _ = define.define_method(rt, helper_prototype, "return", helper_return, 0);
+    define.method(rt, helper_prototype, "next", helper_next, 0);
+    define.method(rt, helper_prototype, "return", helper_return, 0);
     define.define_string_tag(rt, helper_prototype, "Iterator Helper");
 
     const wrap_prototype = object.create_object(rt, iterator_prototype);
     define.set_intrinsic(rt, .wrap_for_valid_iterator_prototype, wrap_prototype);
-    _ = define.define_method(rt, wrap_prototype, "next", wrap_next, 0);
-    _ = define.define_method(rt, wrap_prototype, "return", wrap_return, 0);
+    define.method(rt, wrap_prototype, "next", wrap_next, 0);
+    define.method(rt, wrap_prototype, "return", wrap_return, 0);
 
     const global = runtime_state.intrinsic(rt, .global_object);
     const global_attributes = attribute.writable | attribute.configurable;

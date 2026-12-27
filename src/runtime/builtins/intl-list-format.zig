@@ -71,10 +71,10 @@ pub const patterns = [3][3]Patterns{
 pub fn install(rt: *Runtime) Value {
     const prototype = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
     const constructor = define.create_constructor(rt, construct, "ListFormat", 0, prototype, 0);
-    _ = define.define_method(rt, constructor, "supportedLocalesOf", supported_locales_of, 1);
-    _ = define.define_method(rt, prototype, "resolvedOptions", resolved_options, 0);
-    _ = define.define_method(rt, prototype, "format", format, 1);
-    _ = define.define_method(rt, prototype, "formatToParts", format_to_parts, 1);
+    define.method(rt, constructor, "supportedLocalesOf", supported_locales_of, 1);
+    define.method(rt, prototype, "resolvedOptions", resolved_options, 0);
+    define.method(rt, prototype, "format", format, 1);
+    define.method(rt, prototype, "formatToParts", format_to_parts, 1);
     define.define_string_tag(rt, prototype, "Intl.ListFormat");
     define.set_intrinsic(rt, .intl_list_format_prototype, prototype);
     return constructor;

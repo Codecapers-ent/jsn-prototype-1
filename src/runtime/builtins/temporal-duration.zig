@@ -36,25 +36,25 @@ const prototype_name = class_name ++ ".prototype";
 pub fn install(rt: *Runtime) Value {
     const prototype = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
     const constructor = define.create_constructor(rt, construct, "Duration", 0, prototype, 0);
-    _ = define.define_method(rt, constructor, "from", from, 1);
-    _ = define.define_method(rt, constructor, "compare", compare, 2);
+    define.method(rt, constructor, "from", from, 1);
+    define.method(rt, constructor, "compare", compare, 2);
     // In node's order.
     inline for (duration_record.field_names_in_order) |name| {
         define.define_getter(rt, prototype, define.key_of(rt, name), field_getter(name), null);
     }
     define.define_getter(rt, prototype, define.key_of(rt, "sign"), get_sign, null);
     define.define_getter(rt, prototype, define.key_of(rt, "blank"), get_blank, null);
-    _ = define.define_method(rt, prototype, "with", with, 1);
-    _ = define.define_method(rt, prototype, "negated", negated, 0);
-    _ = define.define_method(rt, prototype, "abs", abs, 0);
-    _ = define.define_method(rt, prototype, "add", add, 1);
-    _ = define.define_method(rt, prototype, "subtract", subtract, 1);
-    _ = define.define_method(rt, prototype, "round", round, 1);
-    _ = define.define_method(rt, prototype, "total", total, 1);
-    _ = define.define_method(rt, prototype, "toLocaleString", to_locale_string, 0);
-    _ = define.define_method(rt, prototype, "toString", to_string, 0);
-    _ = define.define_method(rt, prototype, "toJSON", to_json, 0);
-    _ = define.define_method(rt, prototype, "valueOf", value_of, 0);
+    define.method(rt, prototype, "with", with, 1);
+    define.method(rt, prototype, "negated", negated, 0);
+    define.method(rt, prototype, "abs", abs, 0);
+    define.method(rt, prototype, "add", add, 1);
+    define.method(rt, prototype, "subtract", subtract, 1);
+    define.method(rt, prototype, "round", round, 1);
+    define.method(rt, prototype, "total", total, 1);
+    define.method(rt, prototype, "toLocaleString", to_locale_string, 0);
+    define.method(rt, prototype, "toString", to_string, 0);
+    define.method(rt, prototype, "toJSON", to_json, 0);
+    define.method(rt, prototype, "valueOf", value_of, 0);
     define.define_string_tag(rt, prototype, class_name);
     define.set_intrinsic(rt, .temporal_duration_prototype, prototype);
     return constructor;

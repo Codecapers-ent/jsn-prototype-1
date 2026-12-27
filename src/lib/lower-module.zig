@@ -320,6 +320,18 @@ pub const LoweredModule = struct {
     uses_global_object: bool = false,
 
     //
+    // The text of every string constant the module's code makes, owned, so the linker keeps the
+    // built-in methods of those names (docs/tree-shaking.md).
+    //
+    string_names: []const []const u8 = &.{},
+
+    //
+    // Whether the module's code names a property by a key worked out as it runs, so the linker
+    // keeps every built-in method.
+    //
+    uses_computed_keys: bool = false,
+
+    //
     // Whether the module's code holds an `import()` or `import.source()` call, so the compiler
     // compiles in node:internal/errors, whose errors the runtime's import attribute checks make.
     //
@@ -373,6 +385,9 @@ pub fn free_lowered_module(gpa: Allocator, module: *LoweredModule) void {
     for (module.global_names) |name| gpa.free(name);
     gpa.free(module.global_names);
     module.global_names = &.{};
+    for (module.string_names) |name| gpa.free(name);
+    gpa.free(module.string_names);
+    module.string_names = &.{};
     for (module.data_blobs) |blob| {
         assert(blob.alignment >= 1);
         gpa.free(blob.bytes);
@@ -509,10 +524,12 @@ fn finish_lowered_module(
         .star_exports = &.{},
         .global_modules = module.global_modules,
         .uses_global_object = module.uses_global_object,
+        .uses_computed_keys = module.uses_computed_keys,
         .uses_dynamic_import = module.uses_dynamic_import,
     };
     errdefer free_lowered_module(gpa, lowered);
     lowered.global_names = try copy_global_names(gpa, module.global_names.keys());
+    lowered.string_names = try copy_global_names(gpa, module.string_names.keys());
     lowered.functions = try module.functions.toOwnedSlice(gpa);
     lowered.data_blobs = try module.data_blobs.toOwnedSlice(gpa);
     lowered.import_bindings = try records.import_bindings.toOwnedSlice(gpa);

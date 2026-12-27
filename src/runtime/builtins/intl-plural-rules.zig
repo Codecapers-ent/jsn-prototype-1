@@ -102,10 +102,10 @@ pub fn categories_of(rules: Rules, kind: Kind) []const []const u8 {
 pub fn install(rt: *Runtime) Value {
     const prototype = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
     const constructor = define.create_constructor(rt, construct, "PluralRules", 0, prototype, 0);
-    _ = define.define_method(rt, constructor, "supportedLocalesOf", supported_locales_of, 1);
-    _ = define.define_method(rt, prototype, "resolvedOptions", resolved_options, 0);
-    _ = define.define_method(rt, prototype, "select", select, 1);
-    _ = define.define_method(rt, prototype, "selectRange", select_range, 2);
+    define.method(rt, constructor, "supportedLocalesOf", supported_locales_of, 1);
+    define.method(rt, prototype, "resolvedOptions", resolved_options, 0);
+    define.method(rt, prototype, "select", select, 1);
+    define.method(rt, prototype, "selectRange", select_range, 2);
     define.define_string_tag(rt, prototype, "Intl.PluralRules");
     define.set_intrinsic(rt, .intl_plural_rules_prototype, prototype);
     return constructor;

@@ -6,6 +6,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const array = @import("array.zig");
 const builtin_object = @import("builtins/object.zig");
 const conversions = @import("conversions.zig");
@@ -69,7 +70,76 @@ pub const Trap = struct {
 //
 // ProxyCreate(target, handler).
 //
+// A proxy's internal methods, which the object operations call through `operations` when they
+// meet a proxy.
+//
+pub const Operations = struct {
+    get: @TypeOf(&get),
+    set: @TypeOf(&set),
+    has_property: @TypeOf(&has_property),
+    delete: @TypeOf(&delete),
+    define_own_property: @TypeOf(&define_own_property),
+    get_own_property: @TypeOf(&get_own_property),
+    get_prototype_of: @TypeOf(&get_prototype_of),
+    set_prototype_of: @TypeOf(&set_prototype_of),
+    is_extensible: @TypeOf(&is_extensible),
+    prevent_extensions: @TypeOf(&prevent_extensions),
+    own_property_keys: @TypeOf(&own_property_keys),
+    call: @TypeOf(&call),
+    construct: @TypeOf(&construct),
+};
+
+//
+// The internal methods, which create keeps: an executable makes proxies only when it holds
+// create, and only then holds the methods and the handler trap names they look up, such as get,
+// which would otherwise keep every built-in method of those names (docs/tree-shaking.md).
+//
+const kept_operations: Operations = .{
+    .get = &get,
+    .set = &set,
+    .has_property = &has_property,
+    .delete = &delete,
+    .define_own_property = &define_own_property,
+    .get_own_property = &get_own_property,
+    .get_prototype_of = &get_prototype_of,
+    .set_prototype_of = &set_prototype_of,
+    .is_extensible = &is_extensible,
+    .prevent_extensions = &prevent_extensions,
+    .own_property_keys = &own_property_keys,
+    .call = &call,
+    .construct = &construct,
+};
+
+//
+// The internal methods, for the object operations to call, in a section whose references keep
+// nothing in the runtime package, so the slot is null when the executable holds no create, and
+// then no proxy exists. A var, so the compiler cannot read the value it starts with in its place.
+//
+pub var operations: ?*const Operations linksection(operations_section) = &kept_operations;
+
+//
+// The section of `operations`.
+//
+const operations_section = if (builtin.os.tag == .freestanding) ".data.rel.ro.jsn_weak.proxy" else switch (builtin.object_format) {
+    .macho => "__DATA,__data",
+    .coff => ".data",
+    else => ".data",
+};
+
+//
+// The internal methods, which exist whenever a proxy does.
+//
+pub fn ops() *const Operations {
+    // Read through a volatile pointer, so the optimizer cannot put the value the slot starts
+    // with in its place.
+    const slot: *const volatile ?*const Operations = &operations;
+    return slot.*.?;
+}
+
+//
 pub fn create(rt: *Runtime, target: Value, handler: Value) Thrown!Value {
+    // Keeps the internal methods wherever the linker keeps create.
+    std.mem.doNotOptimizeAway(&kept_operations);
     if (!value_module.is_object(target) or !value_module.is_object(handler)) {
         return errors.throw_type_error(rt, "Cannot create proxy with a non-object as target or handler");
     }

@@ -51,6 +51,48 @@ pub fn shake_runtime(
     image: *RuntimeImage,
     parents: ?[]u32,
 ) ShakeError!void {
+    return shake_runtime_with_names(gpa, pack, roots, .{}, image, parents);
+}
+
+//
+// The property names a program uses, which keep the built-in methods of those names.
+//
+pub const ProgramNames = struct {
+    //
+    // The names.
+    //
+    names: []const []const u8 = &.{},
+
+    //
+    // Whether the program can name any property, so every built-in method is kept.
+    //
+    all: bool = false,
+};
+
+//
+// The prefix of the names of the nodes that hold a built-in method's slot, which the method's
+// name, a colon and a tag follow (src/runtime/builtins/define.zig). The slot's references are the method's code.
+//
+pub const member_slot_prefix = ".data.rel.ro.jsn_weak.member.";
+
+//
+// The runtime symbol whose node, when kept, keeps every built-in method.
+//
+pub const all_members_symbol = "jsn_members_all";
+
+//
+// shake_runtime, which also keeps a built-in method when both its slot is kept, because the
+// code that defines it is, and its name is used: by `names`, or by a kept node that refers to a
+// string of that text, which is how runtime code names a property it looks up.
+//
+pub fn shake_runtime_with_names(
+    gpa: Allocator,
+    pack: *const RuntimePack,
+    roots: []const u32,
+    names: ProgramNames,
+    image: *RuntimeImage,
+    parents: ?[]u32,
+) ShakeError!void {
     const node_count: u32 = @intCast(pack.node_size.len);
     var reached = try std.DynamicBitSetUnmanaged.initEmpty(gpa, node_count);
     defer reached.deinit(gpa);
@@ -66,15 +108,29 @@ pub fn shake_runtime(
         reached.set(root);
         try queue.append(gpa, root);
     }
+    var members: Members = .{};
+    defer members.deinit(gpa);
+    try members.collect(gpa, pack);
+    const all_node: u32 = if (runtime_pack.find_symbol(pack, all_members_symbol)) |symbol| pack.symbols[symbol].node else runtime_pack.no_node;
+    var walk: Walk = .{ .gpa = gpa, .pack = pack, .reached = &reached, .queue = &queue, .parents = parents, .members = &members };
+    defer walk.live.deinit(gpa);
+    if (names.all) try walk.make_all_live();
+    for (names.names) |name| try walk.make_live(name, runtime_image.not_kept);
     var next: usize = 0;
     while (next < queue.items.len) : (next += 1) {
         const node = queue.items[next];
         for (runtime_pack.node_edges_of(pack, node)) |edge| {
             if (edge >= node_count) return error.InvalidRuntimePack;
-            if (reached.isSet(edge)) continue;
-            reached.set(edge);
-            if (parents) |list| list[edge] = node;
-            try queue.append(gpa, edge);
+            try walk.reach(edge, node);
+        }
+        if (members.count() == 0) continue;
+        if (node == all_node) try walk.make_all_live();
+        if (members.name_of_slot.get(node)) |name| {
+            if (walk.live.contains(name)) try walk.reach_entries(node);
+        }
+        for (runtime_pack.node_relocations_of(pack, node)) |relocation| {
+            const text = string_text(pack, relocation) orelse continue;
+            try walk.make_live(text, node);
         }
     }
 
@@ -374,4 +430,129 @@ pub fn relocation_patch(
 
 test {
     _ = @import("runtime-shake.test.zig");
+}
+
+//
+// The built-in methods of a runtime package: the nodes that hold their slots, by name.
+//
+const Members = struct {
+    //
+    // The slot nodes of each name.
+    //
+    slots: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
+
+    //
+    // The name of each slot node.
+    //
+    name_of_slot: std.AutoHashMapUnmanaged(u32, []const u8) = .empty,
+
+    //
+    // Finds the slot nodes by their names.
+    //
+    fn collect(members: *Members, gpa: Allocator, pack: *const RuntimePack) Allocator.Error!void {
+        for (0..pack.node_size.len) |index| {
+            const node: u32 = @intCast(index);
+            const name = runtime_pack.node_name_of(pack, node);
+            if (!std.mem.startsWith(u8, name, member_slot_prefix)) continue;
+            const rest = name[member_slot_prefix.len..];
+            const method = rest[0 .. std.mem.lastIndexOfScalar(u8, rest, ':') orelse rest.len];
+            const entry = try members.slots.getOrPut(gpa, method);
+            if (!entry.found_existing) entry.value_ptr.* = .empty;
+            try entry.value_ptr.append(gpa, node);
+            try members.name_of_slot.put(gpa, node, method);
+        }
+    }
+
+    //
+    // The number of names.
+    //
+    fn count(members: *const Members) usize {
+        return members.slots.count();
+    }
+
+    //
+    // Frees the lists.
+    //
+    fn deinit(members: *Members, gpa: Allocator) void {
+        var lists = members.slots.valueIterator();
+        while (lists.next()) |list| list.deinit(gpa);
+        members.slots.deinit(gpa);
+        members.name_of_slot.deinit(gpa);
+    }
+};
+
+//
+// The state of the walk over the nodes a program reaches.
+//
+const Walk = struct {
+    gpa: Allocator,
+    pack: *const RuntimePack,
+    reached: *std.DynamicBitSetUnmanaged,
+    queue: *std.ArrayList(u32),
+    parents: ?[]u32,
+    members: *const Members,
+
+    //
+    // The names of methods that are used.
+    //
+    live: std.StringHashMapUnmanaged(void) = .empty,
+
+    //
+    // Keeps `node`, reached from `parent`.
+    //
+    fn reach(walk: *Walk, node: u32, parent: u32) Allocator.Error!void {
+        if (walk.reached.isSet(node)) return;
+        walk.reached.set(node);
+        if (walk.parents) |list| list[node] = parent;
+        try walk.queue.append(walk.gpa, node);
+    }
+
+    //
+    // Keeps the code of the method whose slot is `slot`.
+    //
+    fn reach_entries(walk: *Walk, slot: u32) Allocator.Error!void {
+        for (runtime_pack.node_relocations_of(walk.pack, slot)) |relocation| {
+            if (relocation.target == runtime_pack.no_node) continue;
+            try walk.reach(relocation.target, slot);
+        }
+    }
+
+    //
+    // Marks the methods named `name` used, and keeps those whose slot is kept.
+    //
+    fn make_live(walk: *Walk, name: []const u8, by: u32) Allocator.Error!void {
+        _ = by;
+        const slots = walk.members.slots.get(name) orelse return;
+        const entry = try walk.live.getOrPut(walk.gpa, name);
+        if (entry.found_existing) return;
+        for (slots.items) |slot| {
+            if (walk.reached.isSet(slot)) try walk.reach_entries(slot);
+        }
+    }
+
+    //
+    // Marks every method used.
+    //
+    fn make_all_live(walk: *Walk) Allocator.Error!void {
+        var names = walk.members.slots.keyIterator();
+        while (names.next()) |name| try walk.make_live(name.*, runtime_image.not_kept);
+    }
+};
+
+//
+// The text `relocation` points at when its target is one of the runtime's strings, a node whose
+// name ends in `#` and its offset (src/pack-runtime.zig): its bytes from that place to the
+// terminating zero. Null for any other target.
+//
+fn string_text(pack: *const RuntimePack, relocation: runtime_pack.Relocation) ?[]const u8 {
+    if (relocation.target == runtime_pack.no_node) return null;
+    if (runtime_pack.node_kind_of(pack, relocation.target) != .rodata) return null;
+    const name = runtime_pack.node_name_of(pack, relocation.target);
+    if (std.mem.indexOfScalar(u8, name, '#') == null) return null;
+    const bytes = runtime_pack.node_bytes(pack, relocation.target);
+    var offset: i64 = relocation.addend;
+    if (relocation.kind == @intFromEnum(RelocationKind.x86_64_pc32)) offset += 4;
+    if (offset < 0 or offset >= bytes.len) return null;
+    const rest = bytes[@intCast(offset)..];
+    return rest[0 .. std.mem.indexOfScalar(u8, rest, 0) orelse rest.len];
 }

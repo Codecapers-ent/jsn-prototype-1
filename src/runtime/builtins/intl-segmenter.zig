@@ -51,20 +51,20 @@ const granularity_names = [_][]const u8{ "grapheme", "word", "sentence" };
 pub fn install(rt: *Runtime) Value {
     const prototype = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
     const constructor = define.create_constructor(rt, construct, "Segmenter", 0, prototype, 0);
-    _ = define.define_method(rt, constructor, "supportedLocalesOf", supported_locales_of, 1);
-    _ = define.define_method(rt, prototype, "resolvedOptions", resolved_options, 0);
-    _ = define.define_method(rt, prototype, "segment", segment, 1);
+    define.method(rt, constructor, "supportedLocalesOf", supported_locales_of, 1);
+    define.method(rt, prototype, "resolvedOptions", resolved_options, 0);
+    define.method(rt, prototype, "segment", segment, 1);
     define.define_string_tag(rt, prototype, "Intl.Segmenter");
     define.set_intrinsic(rt, .intl_segmenter_prototype, prototype);
 
     const writable_configurable = property_table.attribute.writable | property_table.attribute.configurable;
     const segments_prototype = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
-    _ = define.define_method(rt, segments_prototype, "containing", containing, 1);
+    define.method(rt, segments_prototype, "containing", containing, 1);
     _ = define.define_symbol_method(rt, segments_prototype, .iterator, segments_iterator, 0, writable_configurable);
     define.set_intrinsic(rt, .intl_segments_prototype, segments_prototype);
 
     const iterator_prototype = object.create_object(rt, runtime_state.intrinsic(rt, .iterator_prototype));
-    _ = define.define_method(rt, iterator_prototype, "next", iterator_next, 0);
+    define.method(rt, iterator_prototype, "next", iterator_next, 0);
     define.define_string_tag(rt, iterator_prototype, "Segmenter String Iterator");
     define.set_intrinsic(rt, .intl_segment_iterator_prototype, iterator_prototype);
     return constructor;

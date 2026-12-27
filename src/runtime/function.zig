@@ -220,7 +220,7 @@ pub fn call(rt: *Runtime, callee: Value, this: Value, arguments: []const Value) 
             return __call_bound(rt, callee, arguments);
         },
         .proxy => {
-            return proxy.call(rt, callee, this, arguments);
+            return proxy.ops().call(rt, callee, this, arguments);
         },
         else => {
             return errors.throw_not_callable(rt, callee, "function");
@@ -363,7 +363,7 @@ pub fn construct(rt: *Runtime, callee: Value, arguments: []const Value, new_targ
             return construct(rt, bound.target, combined, target_new_target);
         },
         .proxy => {
-            return proxy.construct(rt, callee, arguments, new_target);
+            return proxy.ops().construct(rt, callee, arguments, new_target);
         },
         else => {
             return errors.throw_not_callable(rt, callee, "constructor");
