@@ -76,6 +76,12 @@ pub const ProgramNames = struct {
 pub const member_slot_prefix = ".data.rel.ro.jsn_weak.member.";
 
 //
+// The prefix of the symbols at the marker of the built-in area that makes a global's value,
+// jsn_global_ and the global's name.
+//
+pub const global_symbol_prefix = "jsn_global_";
+
+//
 // The runtime symbol whose node, when kept, keeps every built-in method.
 //
 pub const all_members_symbol = "jsn_members_all";
@@ -123,14 +129,17 @@ pub fn shake_runtime_with_names(
             if (edge >= node_count) return error.InvalidRuntimePack;
             try walk.reach(edge, node);
         }
-        if (members.count() == 0) continue;
+        if (members.count() == 0 and members.global_markers.count() == 0) continue;
         if (node == all_node) try walk.make_all_live();
         if (members.name_of_slot.get(node)) |name| {
-            if (walk.live.contains(name)) try walk.reach_entries(node);
+            if (walk.live.get(name)) |by| try walk.reach_entries(node, by);
         }
         for (runtime_pack.node_relocations_of(pack, node)) |relocation| {
             const text = string_text(pack, relocation) orelse continue;
             try walk.make_live(text, node);
+            // Runtime code that reads a global by its name, as node:path reads RegExp, keeps the
+            // area that makes it.
+            if (members.global_markers.get(text)) |marker| try walk.reach(marker, node);
         }
     }
 
@@ -447,6 +456,12 @@ const Members = struct {
     name_of_slot: std.AutoHashMapUnmanaged(u32, []const u8) = .empty,
 
     //
+    // The marker node of the built-in area that makes each global, by the global's name, from
+    // the package's symbols jsn_global_ and the name (src/runtime/builtins/registry.zig).
+    //
+    global_markers: std.StringHashMapUnmanaged(u32) = .empty,
+
+    //
     // Finds the slot nodes by their names.
     //
     fn collect(members: *Members, gpa: Allocator, pack: *const RuntimePack) Allocator.Error!void {
@@ -460,6 +475,11 @@ const Members = struct {
             if (!entry.found_existing) entry.value_ptr.* = .empty;
             try entry.value_ptr.append(gpa, node);
             try members.name_of_slot.put(gpa, node, method);
+        }
+        for (pack.symbols) |symbol| {
+            const name = runtime_pack.name_at(pack, symbol.name);
+            if (!std.mem.startsWith(u8, name, global_symbol_prefix)) continue;
+            try members.global_markers.put(gpa, name[global_symbol_prefix.len..], symbol.node);
         }
     }
 
@@ -478,6 +498,7 @@ const Members = struct {
         while (lists.next()) |list| list.deinit(gpa);
         members.slots.deinit(gpa);
         members.name_of_slot.deinit(gpa);
+        members.global_markers.deinit(gpa);
     }
 };
 
@@ -495,7 +516,7 @@ const Walk = struct {
     //
     // The names of methods that are used.
     //
-    live: std.StringHashMapUnmanaged(void) = .empty,
+    live: std.StringHashMapUnmanaged(u32) = .empty,
 
     //
     // Keeps `node`, reached from `parent`.
@@ -510,23 +531,26 @@ const Walk = struct {
     //
     // Keeps the code of the method whose slot is `slot`.
     //
-    fn reach_entries(walk: *Walk, slot: u32) Allocator.Error!void {
+    fn reach_entries(walk: *Walk, slot: u32, by: u32) Allocator.Error!void {
+        // The listing shows the node that named the method, or the slot when the program did.
+        const parent = if (by == runtime_image.not_kept) slot else by;
         for (runtime_pack.node_relocations_of(walk.pack, slot)) |relocation| {
             if (relocation.target == runtime_pack.no_node) continue;
-            try walk.reach(relocation.target, slot);
+            try walk.reach(relocation.target, parent);
         }
     }
 
     //
-    // Marks the methods named `name` used, and keeps those whose slot is kept.
+    // Marks the methods named `name` used, by the node `by` or by the program when it is
+    // not_kept, and keeps those whose slot is kept.
     //
     fn make_live(walk: *Walk, name: []const u8, by: u32) Allocator.Error!void {
-        _ = by;
         const slots = walk.members.slots.get(name) orelse return;
         const entry = try walk.live.getOrPut(walk.gpa, name);
         if (entry.found_existing) return;
+        entry.value_ptr.* = by;
         for (slots.items) |slot| {
-            if (walk.reached.isSet(slot)) try walk.reach_entries(slot);
+            if (walk.reached.isSet(slot)) try walk.reach_entries(slot, by);
         }
     }
 

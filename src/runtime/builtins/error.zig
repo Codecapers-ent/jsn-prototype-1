@@ -91,10 +91,10 @@ pub fn install(rt: *Runtime) void {
     define_name_and_message(rt, error_prototype, "Error");
     define.set_intrinsic(rt, .error_prototype, error_prototype);
     define.set_intrinsic(rt, .error_constructor, error_constructor);
-    define.method(rt, error_prototype, "toString", to_string, 0);
-    define.method(rt, error_constructor, "captureStackTrace", capture_stack_trace, 2);
-    define.method(rt, error_constructor, "isError", is_error, 1);
-    define.define_value(rt, error_constructor, "stackTraceLimit", value_module.from_number(10), attribute.default_data);
+    define.method(rt, error_prototype, "toString", to_string, 0, @src());
+    define.method(rt, error_constructor, "captureStackTrace", capture_stack_trace, 2, @src());
+    define.method(rt, error_constructor, "isError", is_error, 1, @src());
+    define.named_value(rt, error_constructor, "stackTraceLimit", value_module.from_number(10), attribute.default_data);
     inline for (native_error_types) |error_type| {
         const prototype = object.create_object(rt, error_prototype);
         const constructor = define.create_constructor(rt, error_type.body, error_type.name, 1, prototype, error_constructor);

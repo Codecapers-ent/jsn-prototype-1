@@ -103,8 +103,8 @@ pub fn evaluate_dom_exception(rt: *Runtime, index: u64) Thrown!void {
     const constructor = try create_dom_exception(rt);
     const quota = try create_quota_exceeded_error(rt, constructor);
     const global = runtime_state.intrinsic(rt, .global_object);
-    define.define_value(rt, global, "DOMException", constructor, attribute.writable | attribute.configurable);
-    define.define_value(rt, global, "QuotaExceededError", quota, attribute.writable | attribute.configurable);
+    define.named_value(rt, global, "DOMException", constructor, attribute.writable | attribute.configurable);
+    define.named_value(rt, global, "QuotaExceededError", quota, attribute.writable | attribute.configurable);
     try node_modules.set_export(rt, index, "default", constructor);
     try node_modules.set_export(rt, index, "DOMException", constructor);
     try node_modules.set_export(rt, index, "QuotaExceededError", quota);

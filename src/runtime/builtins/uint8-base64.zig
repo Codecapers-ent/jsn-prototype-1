@@ -35,12 +35,12 @@ const undefined_value = value_module.undefined_value;
 // Defines the two statics on the Uint8Array constructor and the four methods on its prototype.
 //
 pub fn install(rt: *Runtime, constructor: Value, prototype: Value) void {
-    define.method(rt, constructor, "fromBase64", from_base64, 1);
-    define.method(rt, constructor, "fromHex", from_hex, 1);
-    define.method(rt, prototype, "toBase64", to_base64, 0);
-    define.method(rt, prototype, "setFromBase64", set_from_base64, 1);
-    define.method(rt, prototype, "toHex", to_hex, 0);
-    define.method(rt, prototype, "setFromHex", set_from_hex, 1);
+    define.method(rt, constructor, "fromBase64", from_base64, 1, @src());
+    define.method(rt, constructor, "fromHex", from_hex, 1, @src());
+    define.method(rt, prototype, "toBase64", to_base64, 0, @src());
+    define.method(rt, prototype, "setFromBase64", set_from_base64, 1, @src());
+    define.method(rt, prototype, "toHex", to_hex, 0, @src());
+    define.method(rt, prototype, "setFromHex", set_from_hex, 1, @src());
 }
 
 //

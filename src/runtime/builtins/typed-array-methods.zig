@@ -38,43 +38,43 @@ const undefined_value = value_module.undefined_value;
 pub fn install(rt: *Runtime) void {
     install_methods(rt, runtime_state.intrinsic(rt, .typed_array_prototype));
     const constructor = runtime_state.intrinsic(rt, .typed_array_constructor);
-    define.method(rt, constructor, "from", typed_array_from, 1);
-    define.method(rt, constructor, "of", typed_array_of_items, 0);
+    define.method(rt, constructor, "from", typed_array_from, 1, @src());
+    define.method(rt, constructor, "of", typed_array_of_items, 0, @src());
 }
 
 //
 // Defines the methods of this area on `prototype`.
 //
 pub fn install_methods(rt: *Runtime, prototype: Value) void {
-    define.method(rt, prototype, "at", at, 1);
-    define.method(rt, prototype, "copyWithin", copy_within, 2);
-    define.method(rt, prototype, "every", every, 1);
-    define.method(rt, prototype, "fill", fill, 1);
-    define.method(rt, prototype, "find", find, 1);
-    define.method(rt, prototype, "findIndex", find_index, 1);
-    define.method(rt, prototype, "findLast", find_last, 1);
-    define.method(rt, prototype, "findLastIndex", find_last_index, 1);
-    define.method(rt, prototype, "forEach", for_each, 1);
-    define.method(rt, prototype, "includes", includes, 1);
-    define.method(rt, prototype, "indexOf", index_of, 1);
-    define.method(rt, prototype, "lastIndexOf", last_index_of, 1);
-    define.method(rt, prototype, "reduce", reduce, 1);
-    define.method(rt, prototype, "reduceRight", reduce_right, 1);
-    define.method(rt, prototype, "reverse", reverse, 0);
-    define.method(rt, prototype, "some", some, 1);
-    define.method(rt, prototype, "map", map, 1);
-    define.method(rt, prototype, "filter", filter, 1);
-    define.method(rt, prototype, "slice", slice, 2);
-    define.method(rt, prototype, "subarray", subarray, 2);
-    define.method(rt, prototype, "with", with, 2);
-    define.method(rt, prototype, "toReversed", to_reversed, 0);
-    define.method(rt, prototype, "join", join, 1);
-    define.method(rt, prototype, "keys", keys, 0);
-    define.method(rt, prototype, "entries", entries, 0);
-    define.method(rt, prototype, "set", set, 1);
-    define.method(rt, prototype, "sort", sort, 1);
-    define.method(rt, prototype, "toSorted", to_sorted, 1);
-    define.method(rt, prototype, "toLocaleString", to_locale_string, 0);
+    define.method(rt, prototype, "at", at, 1, @src());
+    define.method(rt, prototype, "copyWithin", copy_within, 2, @src());
+    define.method(rt, prototype, "every", every, 1, @src());
+    define.method(rt, prototype, "fill", fill, 1, @src());
+    define.method(rt, prototype, "find", find, 1, @src());
+    define.method(rt, prototype, "findIndex", find_index, 1, @src());
+    define.method(rt, prototype, "findLast", find_last, 1, @src());
+    define.method(rt, prototype, "findLastIndex", find_last_index, 1, @src());
+    define.method(rt, prototype, "forEach", for_each, 1, @src());
+    define.method(rt, prototype, "includes", includes, 1, @src());
+    define.method(rt, prototype, "indexOf", index_of, 1, @src());
+    define.method(rt, prototype, "lastIndexOf", last_index_of, 1, @src());
+    define.method(rt, prototype, "reduce", reduce, 1, @src());
+    define.method(rt, prototype, "reduceRight", reduce_right, 1, @src());
+    define.method(rt, prototype, "reverse", reverse, 0, @src());
+    define.method(rt, prototype, "some", some, 1, @src());
+    define.method(rt, prototype, "map", map, 1, @src());
+    define.method(rt, prototype, "filter", filter, 1, @src());
+    define.method(rt, prototype, "slice", slice, 2, @src());
+    define.method(rt, prototype, "subarray", subarray, 2, @src());
+    define.method(rt, prototype, "with", with, 2, @src());
+    define.method(rt, prototype, "toReversed", to_reversed, 0, @src());
+    define.method(rt, prototype, "join", join, 1, @src());
+    define.method(rt, prototype, "keys", keys, 0, @src());
+    define.method(rt, prototype, "entries", entries, 0, @src());
+    define.method(rt, prototype, "set", set, 1, @src());
+    define.method(rt, prototype, "sort", sort, 1, @src());
+    define.method(rt, prototype, "toSorted", to_sorted, 1, @src());
+    define.method(rt, prototype, "toLocaleString", to_locale_string, 0, @src());
     const values_function = define.define_method(rt, prototype, "values", values, 0);
     const iterator_key = runtime_state.well_known_symbol(rt, .iterator);
     object.define_builtin_property(rt, prototype, iterator_key, values_function);

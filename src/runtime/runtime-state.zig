@@ -1066,6 +1066,27 @@ pub inline fn keep_area(comptime area: Area) void {
 }
 
 //
+// Returns `text`, kept in the runtime package apart from the runtime's strings, for text that
+// only labels output, such as a class name inspect prints: the linker keeps the built-in area or
+// methods a string of the runtime names, and a label names nothing (docs/tree-shaking.md).
+//
+pub inline fn label(comptime text: []const u8) []const u8 {
+    const Label = struct {
+        const bytes: [text.len]u8 linksection(label_section) = text[0..text.len].*;
+    };
+    return &Label.bytes;
+}
+
+//
+// The section of the labels.
+//
+const label_section = if (builtin.os.tag == .freestanding) ".rodata.jsn_label" else switch (builtin.object_format) {
+    .macho => "__TEXT,__const",
+    .coff => ".rdata",
+    else => ".rodata",
+};
+
+//
 // Returns an intrinsic named at compile time. In the runtime package (a freestanding build) it
 // also leaves an empty relocation to the install function of the intrinsic's area in the function
 // that calls it, so the linker keeps that area exactly when it keeps the caller.

@@ -161,11 +161,11 @@ pub fn install_stack(
     define.set_intrinsic(rt, flavor.prototype, prototype);
     const constructor = define.create_constructor(rt, constructor_body(flavor), flavor.name, 0, prototype, 0);
     define.set_intrinsic(rt, constructor_intrinsic, constructor);
-    define.method(rt, prototype, "use", use_body(flavor), 1);
+    define.method(rt, prototype, "use", use_body(flavor), 1, @src());
     const dispose = define.define_method(rt, prototype, dispose_name, dispose_body, 0);
-    define.method(rt, prototype, "adopt", adopt_body(flavor), 2);
-    define.method(rt, prototype, "defer", defer_body(flavor), 1);
-    define.method(rt, prototype, "move", move_body(flavor), 0);
+    define.method(rt, prototype, "adopt", adopt_body(flavor), 2, @src());
+    define.method(rt, prototype, "defer", defer_body(flavor), 1, @src());
+    define.method(rt, prototype, "move", move_body(flavor), 0, @src());
     define.define_getter(rt, prototype, define.key_of(rt, "disposed"), disposed_body(flavor), null);
     const dispose_key = runtime_state.well_known_symbol(rt, dispose_symbol);
     object.define_property_with_attributes(rt, prototype, dispose_key, dispose, writable_configurable);

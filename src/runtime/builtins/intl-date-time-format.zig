@@ -116,12 +116,12 @@ const time_zone_items = [_][2][]const u8{ .{ "zzzz", "long" }, .{ "z", "short" }
 pub fn install(rt: *Runtime) Value {
     const prototype = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
     const constructor = define.create_constructor(rt, construct, "DateTimeFormat", 0, prototype, 0);
-    define.method(rt, constructor, "supportedLocalesOf", supported_locales_of, 1);
-    define.method(rt, prototype, "resolvedOptions", resolved_options, 0);
-    define.method(rt, prototype, "formatToParts", format_to_parts, 1);
+    define.method(rt, constructor, "supportedLocalesOf", supported_locales_of, 1, @src());
+    define.method(rt, prototype, "resolvedOptions", resolved_options, 0, @src());
+    define.method(rt, prototype, "formatToParts", format_to_parts, 1, @src());
     define.define_getter(rt, prototype, define.key_of(rt, "format"), format_getter, null);
-    define.method(rt, prototype, "formatRange", format_range, 2);
-    define.method(rt, prototype, "formatRangeToParts", format_range_to_parts, 2);
+    define.method(rt, prototype, "formatRange", format_range, 2, @src());
+    define.method(rt, prototype, "formatRangeToParts", format_range_to_parts, 2, @src());
     define.define_string_tag(rt, prototype, owner);
     define.set_intrinsic(rt, .intl_date_time_format_prototype, prototype);
     define.set_intrinsic(rt, .intl_date_time_format_constructor, constructor);

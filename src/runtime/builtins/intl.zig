@@ -67,8 +67,8 @@ pub const IntlObject = extern struct {
 
 pub fn install(rt: *Runtime) void {
     const intl = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
-    define.method(rt, intl, "getCanonicalLocales", get_canonical_locales, 1);
-    define.method(rt, intl, "supportedValuesOf", supported_values_of, 1);
+    define.method(rt, intl, "getCanonicalLocales", get_canonical_locales, 1, @src());
+    define.method(rt, intl, "supportedValuesOf", supported_values_of, 1, @src());
     // In node's order.
     define_service(rt, intl, "DateTimeFormat", date_time_format.install(rt));
     define_service(rt, intl, "NumberFormat", number_format.install(rt));

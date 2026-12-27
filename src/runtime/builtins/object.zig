@@ -37,41 +37,41 @@ pub fn install(rt: *Runtime) void {
     const prototype = runtime_state.intrinsic(rt, .object_prototype);
     const constructor = define.create_constructor(rt, object_constructor, "Object", 1, prototype, 0);
     define.set_intrinsic(rt, .object_constructor, constructor);
-    define.method(rt, constructor, "assign", assign, 2);
-    define.method(rt, constructor, "create", create, 2);
-    define.method(rt, constructor, "defineProperties", define_properties, 2);
-    define.method(rt, constructor, "defineProperty", define_property, 3);
-    define.method(rt, constructor, "entries", entries, 1);
-    define.method(rt, constructor, "freeze", freeze, 1);
-    define.method(rt, constructor, "fromEntries", from_entries, 1);
-    define.method(rt, constructor, "getOwnPropertyDescriptor", get_own_property_descriptor, 2);
-    define.method(rt, constructor, "getOwnPropertyDescriptors", get_own_property_descriptors, 1);
-    define.method(rt, constructor, "getOwnPropertyNames", get_own_property_names, 1);
-    define.method(rt, constructor, "getOwnPropertySymbols", get_own_property_symbols, 1);
-    define.method(rt, constructor, "getPrototypeOf", get_prototype_of, 1);
-    define.method(rt, constructor, "groupBy", group_by, 2);
-    define.method(rt, constructor, "hasOwn", has_own, 2);
-    define.method(rt, constructor, "is", is, 2);
-    define.method(rt, constructor, "isExtensible", is_extensible, 1);
-    define.method(rt, constructor, "isFrozen", is_frozen, 1);
-    define.method(rt, constructor, "isSealed", is_sealed, 1);
-    define.method(rt, constructor, "keys", keys, 1);
-    define.method(rt, constructor, "preventExtensions", prevent_extensions, 1);
-    define.method(rt, constructor, "seal", seal, 1);
-    define.method(rt, constructor, "setPrototypeOf", set_prototype_of, 2);
-    define.method(rt, constructor, "values", values, 1);
-    define.method(rt, prototype, "hasOwnProperty", has_own_property, 1);
-    define.method(rt, prototype, "isPrototypeOf", is_prototype_of, 1);
-    define.method(rt, prototype, "propertyIsEnumerable", property_is_enumerable, 1);
-    define.method(rt, prototype, "toLocaleString", to_locale_string, 0);
+    define.method(rt, constructor, "assign", assign, 2, @src());
+    define.method(rt, constructor, "create", create, 2, @src());
+    define.method(rt, constructor, "defineProperties", define_properties, 2, @src());
+    define.method(rt, constructor, "defineProperty", define_property, 3, @src());
+    define.method(rt, constructor, "entries", entries, 1, @src());
+    define.method(rt, constructor, "freeze", freeze, 1, @src());
+    define.method(rt, constructor, "fromEntries", from_entries, 1, @src());
+    define.method(rt, constructor, "getOwnPropertyDescriptor", get_own_property_descriptor, 2, @src());
+    define.method(rt, constructor, "getOwnPropertyDescriptors", get_own_property_descriptors, 1, @src());
+    define.method(rt, constructor, "getOwnPropertyNames", get_own_property_names, 1, @src());
+    define.method(rt, constructor, "getOwnPropertySymbols", get_own_property_symbols, 1, @src());
+    define.method(rt, constructor, "getPrototypeOf", get_prototype_of, 1, @src());
+    define.method(rt, constructor, "groupBy", group_by, 2, @src());
+    define.method(rt, constructor, "hasOwn", has_own, 2, @src());
+    define.method(rt, constructor, "is", is, 2, @src());
+    define.method(rt, constructor, "isExtensible", is_extensible, 1, @src());
+    define.method(rt, constructor, "isFrozen", is_frozen, 1, @src());
+    define.method(rt, constructor, "isSealed", is_sealed, 1, @src());
+    define.method(rt, constructor, "keys", keys, 1, @src());
+    define.method(rt, constructor, "preventExtensions", prevent_extensions, 1, @src());
+    define.method(rt, constructor, "seal", seal, 1, @src());
+    define.method(rt, constructor, "setPrototypeOf", set_prototype_of, 2, @src());
+    define.method(rt, constructor, "values", values, 1, @src());
+    define.method(rt, prototype, "hasOwnProperty", has_own_property, 1, @src());
+    define.method(rt, prototype, "isPrototypeOf", is_prototype_of, 1, @src());
+    define.method(rt, prototype, "propertyIsEnumerable", property_is_enumerable, 1, @src());
+    define.method(rt, prototype, "toLocaleString", to_locale_string, 0, @src());
     const to_string_function = define.define_method(rt, prototype, "toString", to_string, 0);
     define.set_intrinsic(rt, .object_prototype_to_string, to_string_function);
-    define.method(rt, prototype, "valueOf", value_of, 0);
+    define.method(rt, prototype, "valueOf", value_of, 0, @src());
     define.define_getter(rt, prototype, runtime_state.name_value(rt, .__proto__), proto_getter, proto_setter);
-    define.method(rt, prototype, "__defineGetter__", define_getter_method, 2);
-    define.method(rt, prototype, "__defineSetter__", define_setter_method, 2);
-    define.method(rt, prototype, "__lookupGetter__", lookup_getter_method, 1);
-    define.method(rt, prototype, "__lookupSetter__", lookup_setter_method, 1);
+    define.method(rt, prototype, "__defineGetter__", define_getter_method, 2, @src());
+    define.method(rt, prototype, "__defineSetter__", define_setter_method, 2, @src());
+    define.method(rt, prototype, "__lookupGetter__", lookup_getter_method, 1, @src());
+    define.method(rt, prototype, "__lookupSetter__", lookup_setter_method, 1, @src());
 }
 
 //
@@ -740,38 +740,38 @@ pub fn to_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn builtin_tag_of(target: Value) []const u8 {
     // IsArray sees through proxies (20.1.3.6 step 4).
     if (object.is_array(target)) {
-        return "Array";
+        return runtime_state.label("Array");
     }
     if (object.is_callable(target)) {
-        return "Function";
+        return runtime_state.label("Function");
     }
     switch (object_layout.class_of(target)) {
         .array => {
-            return "Array";
+            return runtime_state.label("Array");
         },
         .arguments => {
             return "Arguments";
         },
         .@"error" => {
-            return "Error";
+            return runtime_state.label("Error");
         },
         .boolean_wrapper => {
-            return "Boolean";
+            return runtime_state.label("Boolean");
         },
         .number_wrapper => {
-            return "Number";
+            return runtime_state.label("Number");
         },
         .string_wrapper => {
-            return "String";
+            return runtime_state.label("String");
         },
         .date => {
-            return "Date";
+            return runtime_state.label("Date");
         },
         .regexp => {
-            return "RegExp";
+            return runtime_state.label("RegExp");
         },
         else => {
-            return "Object";
+            return runtime_state.label("Object");
         },
     }
 }

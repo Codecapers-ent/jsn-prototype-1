@@ -72,9 +72,9 @@ const date_time_field_names = [3][12][]const u8{
 pub fn install(rt: *Runtime) Value {
     const prototype = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
     const constructor = define.create_constructor(rt, construct, "DisplayNames", 2, prototype, 0);
-    define.method(rt, constructor, "supportedLocalesOf", supported_locales_of, 1);
-    define.method(rt, prototype, "resolvedOptions", resolved_options, 0);
-    define.method(rt, prototype, "of", of, 1);
+    define.method(rt, constructor, "supportedLocalesOf", supported_locales_of, 1, @src());
+    define.method(rt, prototype, "resolvedOptions", resolved_options, 0, @src());
+    define.method(rt, prototype, "of", of, 1, @src());
     define.define_string_tag(rt, prototype, owner);
     define.set_intrinsic(rt, .intl_display_names_prototype, prototype);
     return constructor;

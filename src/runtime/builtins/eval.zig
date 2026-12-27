@@ -27,7 +27,7 @@ pub const not_supported_message = "eval is not supported: jsn compiles programs 
 //
 pub fn install(rt: *Runtime) void {
     const global = runtime_state.intrinsic(rt, .global_object);
-    define.method(rt, global, "eval", eval_function, 1);
+    define.method(rt, global, "eval", eval_function, 1, @src());
 }
 
 //

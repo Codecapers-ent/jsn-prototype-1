@@ -129,22 +129,30 @@ pub fn define_method(rt: *Runtime, target: Value, name: []const u8, comptime bod
 // names it, or names properties by keys worked out as it runs (docs/tree-shaking.md). A method
 // left out is not defined, which only a lookup by its name could see.
 //
-pub inline fn method(rt: *Runtime, target: Value, comptime name: []const u8, comptime body: NativeBody, length: u32) void {
-    const Member = member(name, body);
+pub inline fn method(
+    rt: *Runtime,
+    target: Value,
+    comptime name: []const u8,
+    comptime body: NativeBody,
+    length: u32,
+    comptime place: std.builtin.SourceLocation,
+) void {
+    const Member = member(name, body, place);
     const slot: *const volatile ?CompiledFunction = &Member.slot;
     if (slot.*) |code| define_method_code(rt, target, &Member.text, code, length);
 }
 
 //
-// The pieces of the method `name` with `body`: its slot, its name's text and its export.
+// The pieces of the method `name` with `body`, which `place`, the call of `method` that defines
+// it, tells apart from other methods of that name: its slot and its name's text.
 //
-pub fn member(comptime name: []const u8, comptime body: NativeBody) type {
+pub fn member(comptime name: []const u8, comptime body: NativeBody, comptime place: std.builtin.SourceLocation) type {
     return struct {
         //
         // The method's code, or null when the linker left it out.
         //
         // A var, so the compiler cannot read the value it starts with in place of the slot.
-        pub var slot: ?CompiledFunction linksection(member_slot_section(name, @typeName(@This()))) = native_code(body);
+        pub var slot: ?CompiledFunction linksection(member_slot_section(name, std.fmt.comptimePrint("{s}:{d}:{d}", .{ place.file, place.line, place.column }))) = native_code(body);
 
         //
         // The method's name, in a section of its own rather than among the runtime's strings,
@@ -297,6 +305,18 @@ pub fn accessor_name(rt: *Runtime, key: Value, prefix: []const u8) Value {
     return string.concat(rt, string.string_from_latin1(rt, prefix), text) catch {
         runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
     };
+}
+
+//
+// define_value for a name known at compile time, whose text sits apart from the runtime's
+// strings: defining a property does not use its name, which would keep the built-in methods of
+// that name (docs/tree-shaking.md).
+//
+pub inline fn named_value(rt: *Runtime, target: Value, comptime name: []const u8, made: Value, attributes: u64) void {
+    const Text = struct {
+        const text: [name.len]u8 linksection(member_text_section) = name[0..name.len].*;
+    };
+    define_value(rt, target, &Text.text, made, attributes);
 }
 
 //

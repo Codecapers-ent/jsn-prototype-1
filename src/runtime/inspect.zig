@@ -577,7 +577,7 @@ pub fn append_primitive_text(rt: *Runtime, text: *Text, value: Value) void {
         return append_string_units(rt, text, value);
     }
     switch (value) {
-        value_module.undefined_value => append_bytes(rt, text, "undefined"),
+        value_module.undefined_value => append_bytes(rt, text, runtime_state.label("undefined")),
         value_module.null_value => append_bytes(rt, text, "null"),
         value_module.true_value => append_bytes(rt, text, "true"),
         value_module.false_value => append_bytes(rt, text, "false"),
@@ -894,8 +894,8 @@ pub fn __format_raw_frame(
             var length: u64 = 0;
             if (frame.class == .array) {
                 length = array.length_of(value);
-                if (!__is_name(rt, constructor, "Array") or tag != null) {
-                    __append_prefix(rt, &frame.open, constructor, tag, "Array", length);
+                if (!__is_name(rt, constructor, runtime_state.label("Array")) or tag != null) {
+                    __append_prefix(rt, &frame.open, constructor, tag, runtime_state.label("Array"), length);
                 }
             } else {
                 length = @intFromFloat(try conversions.length_of_array_like(rt, value));
@@ -912,9 +912,9 @@ pub fn __format_raw_frame(
         .map, .set => {
             const size = collection_size_of(value);
             if (frame.class == .map) {
-                __append_prefix(rt, &frame.open, constructor, tag, "Map", size);
+                __append_prefix(rt, &frame.open, constructor, tag, runtime_state.label("Map"), size);
             } else {
-                __append_prefix(rt, &frame.open, constructor, tag, "Set", size);
+                __append_prefix(rt, &frame.open, constructor, tag, runtime_state.label("Set"), size);
             }
             append_bytes(rt, &frame.open, "{");
             if (size == 0 and key_count == 0) {
@@ -929,7 +929,7 @@ pub fn __format_raw_frame(
             return false;
         },
         .promise => {
-            __append_prefix(rt, &frame.open, constructor, tag, "Promise", null);
+            __append_prefix(rt, &frame.open, constructor, tag, runtime_state.label("Promise"), null);
             append_bytes(rt, &frame.open, "{");
             return false;
         },
@@ -939,9 +939,9 @@ pub fn __format_raw_frame(
         },
         .weak_map, .weak_set => {
             if (frame.class == .weak_map) {
-                __append_prefix(rt, &frame.open, constructor, tag, "WeakMap", null);
+                __append_prefix(rt, &frame.open, constructor, tag, runtime_state.label("WeakMap"), null);
             } else {
-                __append_prefix(rt, &frame.open, constructor, tag, "WeakSet", null);
+                __append_prefix(rt, &frame.open, constructor, tag, runtime_state.label("WeakSet"), null);
             }
             append_bytes(rt, &frame.open, "{");
             return false;
@@ -963,12 +963,12 @@ pub fn __format_raw_frame(
         },
         .array_buffer => {
             const shared = typed_array_buffer.is_shared(typed_array_buffer.buffer_of(value));
-            __append_prefix(rt, &frame.open, constructor, tag, if (shared) "SharedArrayBuffer" else "ArrayBuffer", null);
+            __append_prefix(rt, &frame.open, constructor, tag, if (shared) runtime_state.label("SharedArrayBuffer") else runtime_state.label("ArrayBuffer"), null);
             append_bytes(rt, &frame.open, "{");
             return false;
         },
         .data_view => {
-            __append_prefix(rt, &frame.open, constructor, tag, "DataView", null);
+            __append_prefix(rt, &frame.open, constructor, tag, runtime_state.label("DataView"), null);
             append_bytes(rt, &frame.open, "{");
             return false;
         },
@@ -990,9 +990,9 @@ pub fn __format_raw_frame(
         try append_error_text(rt, context, &frame.base, value);
     } else if (__is_wrapper(frame.class)) {
         try append_wrapper_base(rt, &frame.base, value, constructor, tag);
-    } else if (!__is_name(rt, constructor, "Object") or tag != null) {
+    } else if (!__is_name(rt, constructor, runtime_state.label("Object")) or tag != null) {
         frame.open.clearRetainingCapacity();
-        __append_prefix(rt, &frame.open, constructor, tag, "Object", null);
+        __append_prefix(rt, &frame.open, constructor, tag, runtime_state.label("Object"), null);
         append_bytes(rt, &frame.open, "{");
     }
     if (key_count > 0) {
@@ -1012,9 +1012,9 @@ pub fn __format_raw_frame(
 // after the prefix when the constructor is not the built-in one or there is a tag.
 //
 pub fn __append_date_regexp_base(rt: *Runtime, text: *Text, value: Value, class: ObjectClass, constructor: ?Value, tag: ?Value) Thrown!void {
-    var fallback: []const u8 = "RegExp";
+    var fallback: []const u8 = runtime_state.label("RegExp");
     if (class == .date) {
-        fallback = "Date";
+        fallback = runtime_state.label("Date");
     }
     if (!__is_name(rt, constructor, fallback) or tag != null) {
         __append_prefix(rt, text, constructor, tag, fallback, null);
@@ -1558,7 +1558,7 @@ pub fn format_property(rt: *Runtime, context: *Context, entry: *Text, value: Val
         } else if (has_setter) {
             append_bytes(rt, &body, "[Setter]");
         } else {
-            append_bytes(rt, &body, "undefined");
+            append_bytes(rt, &body, runtime_state.label("undefined"));
         }
     } else {
         context.indentation += 2;
@@ -1792,7 +1792,7 @@ pub fn append_function_base(rt: *Runtime, text: *Text, value: Value, constructor
         } else {
             append_bytes(rt, text, "(anonymous)");
         }
-        if (constructor != null and !__is_name(rt, constructor, "Function")) {
+        if (constructor != null and !__is_name(rt, constructor, runtime_state.label("Function"))) {
             append_bytes(rt, text, " [");
             append_string_units(rt, text, constructor.?);
             append_bytes(rt, text, "]");
@@ -1812,7 +1812,7 @@ pub fn append_function_base(rt: *Runtime, text: *Text, value: Value, constructor
         append_bytes(rt, text, "]");
         return;
     }
-    var type_name: []const u8 = "Function";
+    var type_name: []const u8 = runtime_state.label("Function");
     if (object_layout.class_of(value) == .function) {
         const layout = object_layout.layout_of(object_layout.FunctionObject, value);
         if (layout.info != 0) {
@@ -1909,12 +1909,12 @@ pub fn errors_header(rt: *Runtime, value: Value) Thrown!Value {
 //
 pub fn append_wrapper_base(rt: *Runtime, text: *Text, value: Value, constructor: ?Value, tag: ?Value) Thrown!void {
     const primitive = object_layout.layout_of(object_layout.WrapperObject, value).primitive;
-    var type_name: []const u8 = "Number";
+    var type_name: []const u8 = runtime_state.label("Number");
     switch (object_layout.class_of(value)) {
-        .boolean_wrapper => type_name = "Boolean",
-        .string_wrapper => type_name = "String",
-        .symbol_wrapper => type_name = "Symbol",
-        .bigint_wrapper => type_name = "BigInt",
+        .boolean_wrapper => type_name = runtime_state.label("Boolean"),
+        .string_wrapper => type_name = runtime_state.label("String"),
+        .symbol_wrapper => type_name = runtime_state.label("Symbol"),
+        .bigint_wrapper => type_name = runtime_state.label("BigInt"),
         else => {},
     }
     append_bytes(rt, text, "[");
@@ -1982,7 +1982,7 @@ pub fn append_message_value(rt: *Runtime, text: *Text, value: Value) void {
     if (constructor) |name| {
         append_string_units(rt, text, name);
     } else {
-        append_bytes(rt, text, "Object");
+        append_bytes(rt, text, runtime_state.label("Object"));
     }
     append_bytes(rt, text, ">");
 }
@@ -2063,16 +2063,16 @@ pub fn append_side_effect_free_string(rt: *Runtime, text: *Text, value: Value) v
         append_string_units(rt, text, tag);
     } else {
         append_bytes(rt, text, switch (class) {
-            .array => "Array",
+            .array => runtime_state.label("Array"),
             .arguments => "Arguments",
-            .@"error" => "Error",
-            .date => "Date",
-            .regexp => "RegExp",
-            .boolean_wrapper => "Boolean",
-            .number_wrapper => "Number",
-            .string_wrapper => "String",
+            .@"error" => runtime_state.label("Error"),
+            .date => runtime_state.label("Date"),
+            .regexp => runtime_state.label("RegExp"),
+            .boolean_wrapper => runtime_state.label("Boolean"),
+            .number_wrapper => runtime_state.label("Number"),
+            .string_wrapper => runtime_state.label("String"),
             .typed_array => typed_array_elements.constructor_name(typed_array_object.element_type_of(typed_array_object.typed_array_of(value))),
-            else => if (object.is_callable(value)) "Function" else "Object",
+            else => if (object.is_callable(value)) runtime_state.label("Function") else runtime_state.label("Object"),
         });
     }
     append_bytes(rt, text, "]");

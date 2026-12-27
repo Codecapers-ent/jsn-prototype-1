@@ -28,11 +28,11 @@ const argument = define.argument;
 pub fn install(rt: *Runtime) void {
     const constructor = runtime_state.intrinsic(rt, .bigint_constructor);
     assert(value_module.is_object(constructor));
-    define.method(rt, constructor, "asIntN", as_int_n, 2);
-    define.method(rt, constructor, "asUintN", as_uint_n, 2);
+    define.method(rt, constructor, "asIntN", as_int_n, 2, @src());
+    define.method(rt, constructor, "asUintN", as_uint_n, 2, @src());
     const prototype = runtime_state.intrinsic(rt, .bigint_prototype);
     assert(value_module.is_object(prototype));
-    define.method(rt, prototype, "toLocaleString", bigint_to_locale_string, 0);
+    define.method(rt, prototype, "toLocaleString", bigint_to_locale_string, 0, @src());
 }
 
 //

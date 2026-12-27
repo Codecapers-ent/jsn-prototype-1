@@ -113,7 +113,7 @@ pub fn install(rt: *Runtime) void {
     define.set_intrinsic(rt, .console_log, log);
     const global = runtime_state.intrinsic(rt, .global_object);
     const global_attributes = attribute.writable | attribute.configurable;
-    define.define_value(rt, global, "console", global_console, global_attributes);
+    define.named_value(rt, global, "console", global_console, global_attributes);
     assert(value_module.is_object(global_console));
 }
 

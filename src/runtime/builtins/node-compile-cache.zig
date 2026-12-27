@@ -114,7 +114,7 @@ pub fn make_constants(rt: *Runtime) Thrown!Value {
     }
     _ = try object.set_integrity_level(rt, statuses, true);
     const constants = object.create_object(rt, value_module.null_value);
-    define.define_value(rt, constants, "compileCacheStatus", statuses, attribute.default_data);
+    define.named_value(rt, constants, "compileCacheStatus", statuses, attribute.default_data);
     _ = try object.set_integrity_level(rt, constants, true);
     return constants;
 }

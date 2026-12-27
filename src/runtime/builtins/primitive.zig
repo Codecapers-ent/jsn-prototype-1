@@ -109,14 +109,14 @@ pub fn install_string(rt: *Runtime) void {
     define.set_intrinsic(rt, .string_prototype, prototype);
     const constructor = define.create_constructor(rt, string_constructor, "String", 1, prototype, 0);
     define.set_intrinsic(rt, .string_constructor, constructor);
-    define.method(rt, constructor, "fromCharCode", from_char_code, 1);
-    define.method(rt, prototype, "toString", string_value_of, 0);
-    define.method(rt, prototype, "valueOf", string_value_of, 0);
+    define.method(rt, constructor, "fromCharCode", from_char_code, 1, @src());
+    define.method(rt, prototype, "toString", string_value_of, 0, @src());
+    define.method(rt, prototype, "valueOf", string_value_of, 0, @src());
     const writable_configurable = attribute.writable | attribute.configurable;
     _ = define.define_symbol_method(rt, prototype, .iterator, string_iterator, 0, writable_configurable);
     const iterator_prototype = object.create_object(rt, runtime_state.intrinsic(rt, .iterator_prototype));
     define.set_intrinsic(rt, .string_iterator_prototype, iterator_prototype);
-    define.method(rt, iterator_prototype, "next", string_iterator_next, 0);
+    define.method(rt, iterator_prototype, "next", string_iterator_next, 0, @src());
     define.define_string_tag(rt, iterator_prototype, "String Iterator");
 }
 
@@ -236,12 +236,12 @@ pub fn install_number(rt: *Runtime) void {
     for (constants) |constant| {
         define.define_value(rt, constructor, constant.name, value_module.from_number(constant.value), 0);
     }
-    define.method(rt, constructor, "isFinite", number_is_finite, 1);
-    define.method(rt, constructor, "isInteger", number_is_integer, 1);
-    define.method(rt, constructor, "isNaN", number_is_nan, 1);
-    define.method(rt, constructor, "isSafeInteger", number_is_safe_integer, 1);
-    define.method(rt, prototype, "toString", number_to_string, 1);
-    define.method(rt, prototype, "valueOf", number_value_of, 0);
+    define.method(rt, constructor, "isFinite", number_is_finite, 1, @src());
+    define.method(rt, constructor, "isInteger", number_is_integer, 1, @src());
+    define.method(rt, constructor, "isNaN", number_is_nan, 1, @src());
+    define.method(rt, constructor, "isSafeInteger", number_is_safe_integer, 1, @src());
+    define.method(rt, prototype, "toString", number_to_string, 1, @src());
+    define.method(rt, prototype, "valueOf", number_value_of, 0, @src());
 }
 
 //
@@ -350,8 +350,8 @@ pub fn install_boolean(rt: *Runtime) void {
     define.set_intrinsic(rt, .boolean_prototype, prototype);
     const constructor = define.create_constructor(rt, boolean_constructor, "Boolean", 1, prototype, 0);
     define.set_intrinsic(rt, .boolean_constructor, constructor);
-    define.method(rt, prototype, "toString", boolean_to_string, 0);
-    define.method(rt, prototype, "valueOf", boolean_value_of, 0);
+    define.method(rt, prototype, "toString", boolean_to_string, 0, @src());
+    define.method(rt, prototype, "valueOf", boolean_value_of, 0, @src());
 }
 
 //
@@ -392,8 +392,8 @@ pub fn install_bigint(rt: *Runtime) void {
     define.set_intrinsic(rt, .bigint_prototype, prototype);
     const constructor = define.create_constructor(rt, bigint_constructor, "BigInt", 1, prototype, 0);
     define.set_intrinsic(rt, .bigint_constructor, constructor);
-    define.method(rt, prototype, "toString", bigint_to_string, 0);
-    define.method(rt, prototype, "valueOf", bigint_value_of, 0);
+    define.method(rt, prototype, "toString", bigint_to_string, 0, @src());
+    define.method(rt, prototype, "valueOf", bigint_value_of, 0, @src());
     define.define_string_tag(rt, prototype, "BigInt");
 }
 

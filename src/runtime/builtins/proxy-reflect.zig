@@ -39,22 +39,22 @@ pub fn install(rt: *Runtime) void {
     const proxy_constructor = function.create_native_function(rt, define.native_code(construct_proxy), define.key_of(rt, "Proxy"), 2, .{
         .constructor = true,
     });
-    define.method(rt, proxy_constructor, "revocable", revocable, 2);
+    define.method(rt, proxy_constructor, "revocable", revocable, 2, @src());
     global_object.define_global(rt, "Proxy", proxy_constructor);
     const reflect = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
-    define.method(rt, reflect, "apply", reflect_apply, 3);
-    define.method(rt, reflect, "construct", reflect_construct, 2);
-    define.method(rt, reflect, "defineProperty", reflect_define_property, 3);
-    define.method(rt, reflect, "deleteProperty", reflect_delete_property, 2);
-    define.method(rt, reflect, "get", reflect_get, 2);
-    define.method(rt, reflect, "getOwnPropertyDescriptor", reflect_get_own_property_descriptor, 2);
-    define.method(rt, reflect, "getPrototypeOf", reflect_get_prototype_of, 1);
-    define.method(rt, reflect, "has", reflect_has, 2);
-    define.method(rt, reflect, "isExtensible", reflect_is_extensible, 1);
-    define.method(rt, reflect, "ownKeys", reflect_own_keys, 1);
-    define.method(rt, reflect, "preventExtensions", reflect_prevent_extensions, 1);
-    define.method(rt, reflect, "set", reflect_set, 3);
-    define.method(rt, reflect, "setPrototypeOf", reflect_set_prototype_of, 2);
+    define.method(rt, reflect, "apply", reflect_apply, 3, @src());
+    define.method(rt, reflect, "construct", reflect_construct, 2, @src());
+    define.method(rt, reflect, "defineProperty", reflect_define_property, 3, @src());
+    define.method(rt, reflect, "deleteProperty", reflect_delete_property, 2, @src());
+    define.method(rt, reflect, "get", reflect_get, 2, @src());
+    define.method(rt, reflect, "getOwnPropertyDescriptor", reflect_get_own_property_descriptor, 2, @src());
+    define.method(rt, reflect, "getPrototypeOf", reflect_get_prototype_of, 1, @src());
+    define.method(rt, reflect, "has", reflect_has, 2, @src());
+    define.method(rt, reflect, "isExtensible", reflect_is_extensible, 1, @src());
+    define.method(rt, reflect, "ownKeys", reflect_own_keys, 1, @src());
+    define.method(rt, reflect, "preventExtensions", reflect_prevent_extensions, 1, @src());
+    define.method(rt, reflect, "set", reflect_set, 3, @src());
+    define.method(rt, reflect, "setPrototypeOf", reflect_set_prototype_of, 2, @src());
     define.define_string_tag(rt, reflect, "Reflect");
     global_object.define_global(rt, "Reflect", reflect);
     assert(value_module.is_object(reflect));

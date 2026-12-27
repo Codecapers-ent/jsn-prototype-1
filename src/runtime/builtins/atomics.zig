@@ -44,24 +44,24 @@ pub const Operation = enum { add, and_bits, exchange, or_bits, sub, xor_bits };
 pub fn install(rt: *Runtime) void {
     const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
     const atomics = object.create_object(rt, object_prototype);
-    define.method(rt, atomics, "add", read_modify_write(.add), 3);
-    define.method(rt, atomics, "and", read_modify_write(.and_bits), 3);
-    define.method(rt, atomics, "compareExchange", compare_exchange, 4);
-    define.method(rt, atomics, "exchange", read_modify_write(.exchange), 3);
-    define.method(rt, atomics, "isLockFree", is_lock_free, 1);
-    define.method(rt, atomics, "load", load, 2);
-    define.method(rt, atomics, "or", read_modify_write(.or_bits), 3);
-    define.method(rt, atomics, "store", store, 3);
-    define.method(rt, atomics, "sub", read_modify_write(.sub), 3);
-    define.method(rt, atomics, "wait", wait, 4);
-    define.method(rt, atomics, "xor", read_modify_write(.xor_bits), 3);
-    define.method(rt, atomics, "waitAsync", wait_async, 4);
-    define.method(rt, atomics, "notify", notify, 3);
-    define.method(rt, atomics, "pause", pause, 0);
+    define.method(rt, atomics, "add", read_modify_write(.add), 3, @src());
+    define.method(rt, atomics, "and", read_modify_write(.and_bits), 3, @src());
+    define.method(rt, atomics, "compareExchange", compare_exchange, 4, @src());
+    define.method(rt, atomics, "exchange", read_modify_write(.exchange), 3, @src());
+    define.method(rt, atomics, "isLockFree", is_lock_free, 1, @src());
+    define.method(rt, atomics, "load", load, 2, @src());
+    define.method(rt, atomics, "or", read_modify_write(.or_bits), 3, @src());
+    define.method(rt, atomics, "store", store, 3, @src());
+    define.method(rt, atomics, "sub", read_modify_write(.sub), 3, @src());
+    define.method(rt, atomics, "wait", wait, 4, @src());
+    define.method(rt, atomics, "xor", read_modify_write(.xor_bits), 3, @src());
+    define.method(rt, atomics, "waitAsync", wait_async, 4, @src());
+    define.method(rt, atomics, "notify", notify, 3, @src());
+    define.method(rt, atomics, "pause", pause, 0, @src());
     define.define_string_tag(rt, atomics, "Atomics");
     define.set_intrinsic(rt, .atomics_waiter_list, array_module.create_array(rt, 0));
     const global = runtime_state.intrinsic(rt, .global_object);
-    define.define_value(rt, global, "Atomics", atomics, attribute.writable | attribute.configurable);
+    define.named_value(rt, global, "Atomics", atomics, attribute.writable | attribute.configurable);
 }
 
 //

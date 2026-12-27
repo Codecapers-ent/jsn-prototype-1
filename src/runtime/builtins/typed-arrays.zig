@@ -48,17 +48,17 @@ pub fn install(rt: *Runtime) void {
     define.set_intrinsic(rt, .array_buffer_prototype, prototype);
     const constructor = define.create_constructor(rt, array_buffer_constructor, "ArrayBuffer", 1, prototype, 0);
     define.set_intrinsic(rt, .array_buffer_constructor, constructor);
-    define.method(rt, constructor, "isView", is_view, 1);
+    define.method(rt, constructor, "isView", is_view, 1, @src());
     define.define_getter(rt, prototype, define.key_of(rt, "byteLength"), byte_length_getter, null);
     define.define_getter(rt, prototype, define.key_of(rt, "maxByteLength"), max_byte_length_getter, null);
     define.define_getter(rt, prototype, define.key_of(rt, "resizable"), resizable_getter, null);
     define.define_getter(rt, prototype, define.key_of(rt, "detached"), detached_getter, null);
-    define.method(rt, prototype, "slice", slice, 2);
-    define.method(rt, prototype, "resize", resize, 1);
-    define.method(rt, prototype, "transfer", transfer, 0);
-    define.method(rt, prototype, "transferToFixedLength", transfer_to_fixed_length, 0);
+    define.method(rt, prototype, "slice", slice, 2, @src());
+    define.method(rt, prototype, "resize", resize, 1, @src());
+    define.method(rt, prototype, "transfer", transfer, 0, @src());
+    define.method(rt, prototype, "transferToFixedLength", transfer_to_fixed_length, 0, @src());
     define.define_string_tag(rt, prototype, "ArrayBuffer");
-    define.define_value(rt, global, "ArrayBuffer", constructor, property_attributes);
+    define.named_value(rt, global, "ArrayBuffer", constructor, property_attributes);
 
     const shared_prototype = object.create_object(rt, object_prototype);
     define.set_intrinsic(rt, .shared_array_buffer_prototype, shared_prototype);
@@ -67,10 +67,10 @@ pub fn install(rt: *Runtime) void {
     define.define_getter(rt, shared_prototype, define.key_of(rt, "byteLength"), shared_byte_length_getter, null);
     define.define_getter(rt, shared_prototype, define.key_of(rt, "maxByteLength"), shared_max_byte_length_getter, null);
     define.define_getter(rt, shared_prototype, define.key_of(rt, "growable"), growable_getter, null);
-    define.method(rt, shared_prototype, "slice", shared_slice, 2);
-    define.method(rt, shared_prototype, "grow", grow, 1);
+    define.method(rt, shared_prototype, "slice", shared_slice, 2, @src());
+    define.method(rt, shared_prototype, "grow", grow, 1, @src());
     define.define_string_tag(rt, shared_prototype, "SharedArrayBuffer");
-    define.define_value(rt, global, "SharedArrayBuffer", shared, property_attributes);
+    define.named_value(rt, global, "SharedArrayBuffer", shared, property_attributes);
     define.define_getter(rt, constructor, runtime_state.well_known_symbol(rt, .species), species_getter, null);
     define.define_getter(rt, shared, runtime_state.well_known_symbol(rt, .species), species_getter, null);
     install_typed_arrays(rt);
@@ -110,8 +110,8 @@ pub fn install_typed_arrays(rt: *Runtime) void {
         const name = elements.constructor_name(element_type);
         const made = define.create_constructor(rt, constructor_body(element_type), name, 3, own_prototype, abstract);
         const size = value_module.from_number(@floatFromInt(elements.element_size(element_type)));
-        define.define_value(rt, made, "BYTES_PER_ELEMENT", size, 0);
-        define.define_value(rt, own_prototype, "BYTES_PER_ELEMENT", size, 0);
+        define.named_value(rt, made, "BYTES_PER_ELEMENT", size, 0);
+        define.named_value(rt, own_prototype, "BYTES_PER_ELEMENT", size, 0);
         if (element_type == .uint8) uint8_base64.install(rt, made, own_prototype);
         define.define_value(rt, global, name, made, property_attributes);
     }

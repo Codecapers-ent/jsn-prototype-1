@@ -841,7 +841,7 @@ pub fn print_myers_diff(rt: *Runtime, colors: Value, diff: Value, operator: Valu
 
     const result = object.create_plain_object(rt);
     assert(value_module.is_object(result));
-    define.define_value(rt, result, "message", result_message.to_value(rt), attribute.default_data);
+    define.named_value(rt, result, "message", result_message.to_value(rt), attribute.default_data);
     define.define_value(
         rt,
         result,

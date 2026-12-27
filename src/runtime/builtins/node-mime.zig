@@ -230,7 +230,7 @@ pub fn create_mime_params_class(rt: *Runtime, state: Value) Value {
         entries,
         writable_configurable,
     );
-    define.define_value(rt, prototype, "toJSON", to_string, writable_configurable);
+    define.named_value(rt, prototype, "toJSON", to_string, writable_configurable);
     node_shared.state_set(rt, state, "MIMEParams", constructor);
     node_shared.state_set(rt, state, "paramsToString", to_string);
     assert(value_module.is_object(constructor));
@@ -280,7 +280,7 @@ pub fn create_mime_type_class(rt: *Runtime, state: Value) Value {
         false,
     );
     const writable_configurable = attribute.writable | attribute.configurable;
-    define.define_value(rt, prototype, "toJSON", to_string, writable_configurable);
+    define.named_value(rt, prototype, "toJSON", to_string, writable_configurable);
     _ = node_shared.define_static_method(rt, constructor, "parse", type_parse, 1, state);
     node_shared.state_set(rt, state, "MIMEType", constructor);
     assert(value_module.is_object(constructor));

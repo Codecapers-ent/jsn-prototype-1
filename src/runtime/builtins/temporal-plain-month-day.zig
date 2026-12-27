@@ -50,17 +50,17 @@ pub const getters = .{
 pub fn install(rt: *Runtime) Value {
     const prototype = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
     const constructor = define.create_constructor(rt, construct, "PlainMonthDay", 2, prototype, 0);
-    define.method(rt, constructor, "from", from, 1);
+    define.method(rt, constructor, "from", from, 1, @src());
     inline for (getters) |entry| {
         define.define_getter(rt, prototype, define.key_of(rt, entry[0]), __install_getter(entry[0], entry[1]), null);
     }
-    define.method(rt, prototype, "with", with, 1);
-    define.method(rt, prototype, "equals", equals, 1);
-    define.method(rt, prototype, "toLocaleString", to_locale_string, 0);
-    define.method(rt, prototype, "toString", to_string, 0);
-    define.method(rt, prototype, "toJSON", to_json, 0);
-    define.method(rt, prototype, "valueOf", value_of, 0);
-    define.method(rt, prototype, "toPlainDate", to_plain_date, 1);
+    define.method(rt, prototype, "with", with, 1, @src());
+    define.method(rt, prototype, "equals", equals, 1, @src());
+    define.method(rt, prototype, "toLocaleString", to_locale_string, 0, @src());
+    define.method(rt, prototype, "toString", to_string, 0, @src());
+    define.method(rt, prototype, "toJSON", to_json, 0, @src());
+    define.method(rt, prototype, "valueOf", value_of, 0, @src());
+    define.method(rt, prototype, "toPlainDate", to_plain_date, 1, @src());
     define.define_string_tag(rt, prototype, class_name);
     define.set_intrinsic(rt, .temporal_plain_month_day_prototype, prototype);
     return constructor;

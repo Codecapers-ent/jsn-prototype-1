@@ -87,7 +87,7 @@ pub fn install(rt: *Runtime) void {
         _ = define.define_method(rt, prototype, "set" ++ accessor.name, view_setter(accessor.element_type), 2);
     }
     define.define_string_tag(rt, prototype, "DataView");
-    define.define_value(rt, global, "DataView", constructor, typed_arrays.property_attributes);
+    define.named_value(rt, global, "DataView", constructor, typed_arrays.property_attributes);
 }
 
 //

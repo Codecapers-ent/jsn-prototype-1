@@ -65,12 +65,12 @@ const rounding_increments = [_]u16{ 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500,
 pub fn install(rt: *Runtime) Value {
     const prototype = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
     const constructor = define.create_constructor(rt, construct, "NumberFormat", 0, prototype, 0);
-    define.method(rt, constructor, "supportedLocalesOf", supported_locales_of, 1);
-    define.method(rt, prototype, "resolvedOptions", resolved_options, 0);
-    define.method(rt, prototype, "formatToParts", format_to_parts, 1);
+    define.method(rt, constructor, "supportedLocalesOf", supported_locales_of, 1, @src());
+    define.method(rt, prototype, "resolvedOptions", resolved_options, 0, @src());
+    define.method(rt, prototype, "formatToParts", format_to_parts, 1, @src());
     define.define_getter(rt, prototype, define.key_of(rt, "format"), format_getter, null);
-    define.method(rt, prototype, "formatRange", format_range, 2);
-    define.method(rt, prototype, "formatRangeToParts", format_range_to_parts, 2);
+    define.method(rt, prototype, "formatRange", format_range, 2, @src());
+    define.method(rt, prototype, "formatRangeToParts", format_range_to_parts, 2, @src());
     define.define_string_tag(rt, prototype, "Intl.NumberFormat");
     define.set_intrinsic(rt, .intl_number_format_prototype, prototype);
     define.set_intrinsic(rt, .intl_number_format_constructor, constructor);

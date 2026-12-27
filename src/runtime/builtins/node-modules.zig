@@ -400,9 +400,9 @@ pub fn evaluate_globals_buffer(rt: *Runtime, index: u64) Thrown!void {
         attribute.writable | attribute.configurable,
     );
     const atob = try dependency_export(rt, index, 0, "atob");
-    define.define_value(rt, global, "atob", atob, attribute.writable | attribute.enumerable | attribute.configurable);
+    define.named_value(rt, global, "atob", atob, attribute.writable | attribute.enumerable | attribute.configurable);
     const btoa = try dependency_export(rt, index, 0, "btoa");
-    define.define_value(rt, global, "btoa", btoa, attribute.writable | attribute.enumerable | attribute.configurable);
+    define.named_value(rt, global, "btoa", btoa, attribute.writable | attribute.enumerable | attribute.configurable);
 }
 
 //

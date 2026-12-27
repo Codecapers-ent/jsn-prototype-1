@@ -33,10 +33,10 @@ const undefined_value = value_module.undefined_value;
 //
 pub fn install(rt: *Runtime) void {
     const json = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
-    define.method(rt, json, "parse", parse, 2);
-    define.method(rt, json, "stringify", stringify, 3);
-    define.method(rt, json, "rawJSON", raw_json, 1);
-    define.method(rt, json, "isRawJSON", is_raw_json, 1);
+    define.method(rt, json, "parse", parse, 2, @src());
+    define.method(rt, json, "stringify", stringify, 3, @src());
+    define.method(rt, json, "rawJSON", raw_json, 1, @src());
+    define.method(rt, json, "isRawJSON", is_raw_json, 1, @src());
     define.define_string_tag(rt, json, "JSON");
     global_object.define_global(rt, "JSON", json);
 }

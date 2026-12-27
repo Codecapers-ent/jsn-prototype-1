@@ -52,8 +52,8 @@ const leading_date_getters = 7;
 pub fn install(rt: *Runtime) Value {
     const prototype = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
     const constructor = define.create_constructor(rt, construct, "PlainDateTime", 3, prototype, 0);
-    define.method(rt, constructor, "from", from, 1);
-    define.method(rt, constructor, "compare", compare, 2);
+    define.method(rt, constructor, "from", from, 1, @src());
+    define.method(rt, constructor, "compare", compare, 2, @src());
     inline for (temporal_plain_date.getters, 0..) |entry, index| {
         if (index < leading_date_getters) __install_date_getter(rt, prototype, entry[0], entry[1]);
     }
@@ -63,22 +63,22 @@ pub fn install(rt: *Runtime) Value {
     inline for (temporal_plain_date.getters, 0..) |entry, index| {
         if (index >= leading_date_getters) __install_date_getter(rt, prototype, entry[0], entry[1]);
     }
-    define.method(rt, prototype, "with", with, 1);
-    define.method(rt, prototype, "withCalendar", with_calendar, 1);
-    define.method(rt, prototype, "withPlainTime", with_plain_time, 0);
-    define.method(rt, prototype, "add", add, 1);
-    define.method(rt, prototype, "subtract", subtract, 1);
-    define.method(rt, prototype, "until", until, 1);
-    define.method(rt, prototype, "since", since, 1);
-    define.method(rt, prototype, "round", round, 1);
-    define.method(rt, prototype, "equals", equals, 1);
-    define.method(rt, prototype, "toLocaleString", to_locale_string, 0);
-    define.method(rt, prototype, "toJSON", to_json, 0);
-    define.method(rt, prototype, "toString", to_string, 0);
-    define.method(rt, prototype, "valueOf", value_of, 0);
-    define.method(rt, prototype, "toPlainDate", to_plain_date, 0);
-    define.method(rt, prototype, "toPlainTime", to_plain_time, 0);
-    define.method(rt, prototype, "toZonedDateTime", @import("temporal-zoned-date-time.zig").plain_date_time_to_zoned_date_time, 1);
+    define.method(rt, prototype, "with", with, 1, @src());
+    define.method(rt, prototype, "withCalendar", with_calendar, 1, @src());
+    define.method(rt, prototype, "withPlainTime", with_plain_time, 0, @src());
+    define.method(rt, prototype, "add", add, 1, @src());
+    define.method(rt, prototype, "subtract", subtract, 1, @src());
+    define.method(rt, prototype, "until", until, 1, @src());
+    define.method(rt, prototype, "since", since, 1, @src());
+    define.method(rt, prototype, "round", round, 1, @src());
+    define.method(rt, prototype, "equals", equals, 1, @src());
+    define.method(rt, prototype, "toLocaleString", to_locale_string, 0, @src());
+    define.method(rt, prototype, "toJSON", to_json, 0, @src());
+    define.method(rt, prototype, "toString", to_string, 0, @src());
+    define.method(rt, prototype, "valueOf", value_of, 0, @src());
+    define.method(rt, prototype, "toPlainDate", to_plain_date, 0, @src());
+    define.method(rt, prototype, "toPlainTime", to_plain_time, 0, @src());
+    define.method(rt, prototype, "toZonedDateTime", @import("temporal-zoned-date-time.zig").plain_date_time_to_zoned_date_time, 1, @src());
     define.define_string_tag(rt, prototype, class_name);
     define.set_intrinsic(rt, .temporal_plain_date_time_prototype, prototype);
     return constructor;

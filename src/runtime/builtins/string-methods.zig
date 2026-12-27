@@ -32,44 +32,44 @@ const undefined_value = value_module.undefined_value;
 //
 pub fn install(rt: *Runtime) void {
     const constructor = runtime_state.intrinsic(rt, .string_constructor);
-    define.method(rt, constructor, "fromCodePoint", from_code_point, 1);
-    define.method(rt, constructor, "raw", raw, 1);
+    define.method(rt, constructor, "fromCodePoint", from_code_point, 1, @src());
+    define.method(rt, constructor, "raw", raw, 1, @src());
     const prototype = runtime_state.intrinsic(rt, .string_prototype);
-    define.method(rt, prototype, "at", at, 1);
-    define.method(rt, prototype, "charAt", char_at, 1);
-    define.method(rt, prototype, "charCodeAt", char_code_at, 1);
-    define.method(rt, prototype, "codePointAt", code_point_at, 1);
-    define.method(rt, prototype, "concat", concat, 1);
-    define.method(rt, prototype, "endsWith", ends_with, 1);
-    define.method(rt, prototype, "includes", includes, 1);
-    define.method(rt, prototype, "indexOf", index_of, 1);
-    define.method(rt, prototype, "isWellFormed", is_well_formed, 0);
-    define.method(rt, prototype, "lastIndexOf", last_index_of, 1);
-    define.method(rt, prototype, "localeCompare", intl_collator.locale_compare, 1);
-    define.method(rt, prototype, "match", match, 1);
-    define.method(rt, prototype, "matchAll", match_all, 1);
-    define.method(rt, prototype, "normalize", normalize, 0);
-    define.method(rt, prototype, "padEnd", pad_end, 1);
-    define.method(rt, prototype, "padStart", pad_start, 1);
-    define.method(rt, prototype, "repeat", repeat, 1);
-    define.method(rt, prototype, "replace", replace, 2);
-    define.method(rt, prototype, "replaceAll", replace_all, 2);
-    define.method(rt, prototype, "search", search, 1);
-    define.method(rt, prototype, "slice", slice, 2);
-    define.method(rt, prototype, "split", split, 2);
-    define.method(rt, prototype, "startsWith", starts_with, 1);
-    define.method(rt, prototype, "substr", substr, 2);
-    define.method(rt, prototype, "substring", substring, 2);
-    define.method(rt, prototype, "toLocaleLowerCase", to_lower_case, 0);
-    define.method(rt, prototype, "toLocaleUpperCase", to_upper_case, 0);
-    define.method(rt, prototype, "toLowerCase", to_lower_case, 0);
-    define.method(rt, prototype, "toUpperCase", to_upper_case, 0);
-    define.method(rt, prototype, "toWellFormed", to_well_formed, 0);
-    define.method(rt, prototype, "trim", trim, 0);
+    define.method(rt, prototype, "at", at, 1, @src());
+    define.method(rt, prototype, "charAt", char_at, 1, @src());
+    define.method(rt, prototype, "charCodeAt", char_code_at, 1, @src());
+    define.method(rt, prototype, "codePointAt", code_point_at, 1, @src());
+    define.method(rt, prototype, "concat", concat, 1, @src());
+    define.method(rt, prototype, "endsWith", ends_with, 1, @src());
+    define.method(rt, prototype, "includes", includes, 1, @src());
+    define.method(rt, prototype, "indexOf", index_of, 1, @src());
+    define.method(rt, prototype, "isWellFormed", is_well_formed, 0, @src());
+    define.method(rt, prototype, "lastIndexOf", last_index_of, 1, @src());
+    define.method(rt, prototype, "localeCompare", intl_collator.locale_compare, 1, @src());
+    define.method(rt, prototype, "match", match, 1, @src());
+    define.method(rt, prototype, "matchAll", match_all, 1, @src());
+    define.method(rt, prototype, "normalize", normalize, 0, @src());
+    define.method(rt, prototype, "padEnd", pad_end, 1, @src());
+    define.method(rt, prototype, "padStart", pad_start, 1, @src());
+    define.method(rt, prototype, "repeat", repeat, 1, @src());
+    define.method(rt, prototype, "replace", replace, 2, @src());
+    define.method(rt, prototype, "replaceAll", replace_all, 2, @src());
+    define.method(rt, prototype, "search", search, 1, @src());
+    define.method(rt, prototype, "slice", slice, 2, @src());
+    define.method(rt, prototype, "split", split, 2, @src());
+    define.method(rt, prototype, "startsWith", starts_with, 1, @src());
+    define.method(rt, prototype, "substr", substr, 2, @src());
+    define.method(rt, prototype, "substring", substring, 2, @src());
+    define.method(rt, prototype, "toLocaleLowerCase", to_lower_case, 0, @src());
+    define.method(rt, prototype, "toLocaleUpperCase", to_upper_case, 0, @src());
+    define.method(rt, prototype, "toLowerCase", to_lower_case, 0, @src());
+    define.method(rt, prototype, "toUpperCase", to_upper_case, 0, @src());
+    define.method(rt, prototype, "toWellFormed", to_well_formed, 0, @src());
+    define.method(rt, prototype, "trim", trim, 0, @src());
     const trim_start_function = define.define_method(rt, prototype, "trimStart", trim_start, 0);
     const trim_end_function = define.define_method(rt, prototype, "trimEnd", trim_end, 0);
-    define.define_value(rt, prototype, "trimLeft", trim_start_function, writable_configurable);
-    define.define_value(rt, prototype, "trimRight", trim_end_function, writable_configurable);
+    define.named_value(rt, prototype, "trimLeft", trim_start_function, writable_configurable);
+    define.named_value(rt, prototype, "trimRight", trim_end_function, writable_configurable);
     install_html_methods(rt, prototype);
 }
 
@@ -80,19 +80,19 @@ const writable_configurable = @import("../property-table.zig").attribute.writabl
 // Installs the HTML methods of Annex B.2.2.
 //
 pub fn install_html_methods(rt: *Runtime, prototype: Value) void {
-    define.method(rt, prototype, "anchor", html_anchor, 1);
-    define.method(rt, prototype, "big", html_big, 0);
-    define.method(rt, prototype, "blink", html_blink, 0);
-    define.method(rt, prototype, "bold", html_bold, 0);
-    define.method(rt, prototype, "fixed", html_fixed, 0);
-    define.method(rt, prototype, "fontcolor", html_fontcolor, 1);
-    define.method(rt, prototype, "fontsize", html_fontsize, 1);
-    define.method(rt, prototype, "italics", html_italics, 0);
-    define.method(rt, prototype, "link", html_link, 1);
-    define.method(rt, prototype, "small", html_small, 0);
-    define.method(rt, prototype, "strike", html_strike, 0);
-    define.method(rt, prototype, "sub", html_sub, 0);
-    define.method(rt, prototype, "sup", html_sup, 0);
+    define.method(rt, prototype, "anchor", html_anchor, 1, @src());
+    define.method(rt, prototype, "big", html_big, 0, @src());
+    define.method(rt, prototype, "blink", html_blink, 0, @src());
+    define.method(rt, prototype, "bold", html_bold, 0, @src());
+    define.method(rt, prototype, "fixed", html_fixed, 0, @src());
+    define.method(rt, prototype, "fontcolor", html_fontcolor, 1, @src());
+    define.method(rt, prototype, "fontsize", html_fontsize, 1, @src());
+    define.method(rt, prototype, "italics", html_italics, 0, @src());
+    define.method(rt, prototype, "link", html_link, 1, @src());
+    define.method(rt, prototype, "small", html_small, 0, @src());
+    define.method(rt, prototype, "strike", html_strike, 0, @src());
+    define.method(rt, prototype, "sub", html_sub, 0, @src());
+    define.method(rt, prototype, "sup", html_sup, 0, @src());
 }
 
 //
