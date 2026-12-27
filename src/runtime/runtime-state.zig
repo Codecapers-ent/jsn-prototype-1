@@ -8,6 +8,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const heap_module = @import("heap.zig");
 const platform_module = @import("platform.zig");
 const program_info = @import("program-info.zig");
@@ -997,12 +998,254 @@ pub fn fatal(rt: *Runtime, message: []const u8) noreturn {
 }
 
 //
-// Returns an intrinsic.
+// A built-in area: the code registry.zig installs with one install function, which makes some of
+// the intrinsics and puts some names on the global object. An executable holds an area only when
+// something it keeps reads one of the area's intrinsics or the program names one of its globals
+// (docs/tree-shaking.md).
 //
-pub fn intrinsic(rt: *const Runtime, which: Intrinsic) Value {
+pub const Area = enum {
+    fundamental,
+    object,
+    function,
+    symbol,
+    @"error",
+    iterator,
+    array,
+    disposable_stack,
+    primitive,
+    promise,
+    timer,
+    json,
+    math,
+    collections,
+    regexp,
+    date,
+    proxy_reflect,
+    typed_arrays,
+    typed_array_methods,
+    data_view,
+    atomics,
+    string_methods,
+    number_methods,
+    bigint_methods,
+    global_functions,
+    eval,
+    intl,
+    temporal,
+    console,
+    global_object,
+};
+
+//
+// The start of the name of each area's install function in the runtime package: the area's name
+// follows it. registry.zig exports the functions under these names, and intrinsic leaves an empty
+// relocation to one in the code that reads the area's intrinsic.
+//
+pub const area_symbol_prefix = "jsn_area_";
+
+//
+// The name of the table that refers to every area's install function, which intrinsic_of's
+// empty relocation names, so code that picks an intrinsic at run time keeps every area.
+//
+pub const all_areas_symbol = "jsn_area_all";
+
+//
+// The prefix of the symbols that name the area making a global's value, jsn_global_ and the
+// global's name, which the linker keeps when a program names that global (docs/tree-shaking.md).
+//
+pub const global_symbol_prefix = "jsn_global_";
+
+//
+// Leaves, in the runtime package, an empty relocation to `area`'s install function in the
+// function that calls it, so the linker keeps the area whenever it keeps the caller.
+//
+pub inline fn keep_area(comptime area: Area) void {
+    if (comptime builtin.os.tag == .freestanding) {
+        asm volatile (".reloc ., BFD_RELOC_NONE, " ++ area_symbol_prefix ++ @tagName(area));
+    }
+}
+
+//
+// Returns an intrinsic named at compile time. In the runtime package (a freestanding build) it
+// also leaves an empty relocation to the install function of the intrinsic's area in the function
+// that calls it, so the linker keeps that area exactly when it keeps the caller.
+//
+pub inline fn intrinsic(rt: *const Runtime, comptime which: Intrinsic) Value {
+    keep_area(area_of(which));
+    return intrinsic_value(rt, which);
+}
+
+//
+// Returns an intrinsic picked at run time. Its empty relocation names every area, so the linker
+// keeps every area whenever it keeps the caller.
+//
+pub inline fn intrinsic_of(rt: *const Runtime, which: Intrinsic) Value {
+    if (comptime builtin.os.tag == .freestanding) {
+        asm volatile (".reloc ., BFD_RELOC_NONE, " ++ all_areas_symbol);
+    }
+    return intrinsic_value(rt, which);
+}
+
+//
+// Returns an intrinsic picked at run time from the intrinsics of one area, `area`. Its empty
+// relocation names that area alone, so the linker keeps just it.
+//
+pub inline fn intrinsic_in(rt: *const Runtime, comptime area: Area, which: Intrinsic) Value {
+    keep_area(area);
+    assert(area_of(which) == area);
+    return intrinsic_value(rt, which);
+}
+
+//
+// Returns an intrinsic, which its area has made.
+//
+pub fn intrinsic_value(rt: *const Runtime, which: Intrinsic) Value {
     const value = rt.intrinsics[@intFromEnum(which)];
     assert(value_module.is_object(value));
     return value;
+}
+
+//
+// Returns an intrinsic, or undefined when its area is not in the executable, for code that only
+// asks whether a value is that intrinsic and so does not need the area: a value of an area that
+// is left out cannot exist.
+//
+pub fn intrinsic_if_present(rt: *const Runtime, which: Intrinsic) Value {
+    return rt.intrinsics[@intFromEnum(which)];
+}
+
+//
+// The area each intrinsic comes from, which registry.test.zig checks against the intrinsics each
+// area's install function makes.
+//
+pub fn area_of(which: Intrinsic) Area {
+    return switch (which) {
+        .object_constructor => .object,
+        .object_prototype_to_string => .object,
+        .function_constructor => .function,
+        .array_prototype => .array,
+        .array_constructor => .array,
+        .array_prototype_values => .array,
+        .iterator_prototype => .iterator,
+        .async_iterator_prototype => .iterator,
+        .array_iterator_prototype => .iterator,
+        .array_iterator_prototype_next => .iterator,
+        .generator_function_prototype => .iterator,
+        .generator_prototype => .iterator,
+        .async_function_prototype => .iterator,
+        .async_generator_function_prototype => .iterator,
+        .async_generator_prototype => .iterator,
+        .error_prototype => .@"error",
+        .error_constructor => .@"error",
+        .error_stack_getter => .@"error",
+        .error_stack_header_getter => .@"error",
+        .error_stack_setter => .@"error",
+        .type_error_prototype => .@"error",
+        .type_error_constructor => .@"error",
+        .range_error_prototype => .@"error",
+        .range_error_constructor => .@"error",
+        .reference_error_prototype => .@"error",
+        .reference_error_constructor => .@"error",
+        .syntax_error_prototype => .@"error",
+        .syntax_error_constructor => .@"error",
+        .eval_error_prototype => .@"error",
+        .eval_error_constructor => .@"error",
+        .uri_error_prototype => .@"error",
+        .uri_error_constructor => .@"error",
+        .aggregate_error_prototype => .@"error",
+        .aggregate_error_constructor => .@"error",
+        .suppressed_error_prototype => .@"error",
+        .suppressed_error_constructor => .@"error",
+        .promise_prototype => .promise,
+        .promise_constructor => .promise,
+        .symbol_prototype => .symbol,
+        .symbol_constructor => .symbol,
+        .string_prototype => .primitive,
+        .string_constructor => .primitive,
+        .number_prototype => .primitive,
+        .number_constructor => .primitive,
+        .boolean_prototype => .primitive,
+        .boolean_constructor => .primitive,
+        .bigint_prototype => .primitive,
+        .bigint_constructor => .primitive,
+        .regexp_prototype => .regexp,
+        .regexp_constructor => .regexp,
+        .date_prototype => .date,
+        .date_constructor => .date,
+        .string_iterator_prototype => .primitive,
+        .timeout_prototype => .timer,
+        .immediate_prototype => .timer,
+        .console_object => .console,
+        .console_log => .console,
+        .console_state => .console,
+        .map_prototype => .collections,
+        .map_constructor => .collections,
+        .map_iterator_prototype => .collections,
+        .set_prototype => .collections,
+        .set_constructor => .collections,
+        .set_iterator_prototype => .collections,
+        .weak_map_prototype => .collections,
+        .weak_map_constructor => .collections,
+        .weak_set_prototype => .collections,
+        .weak_set_constructor => .collections,
+        .weak_ref_prototype => .collections,
+        .weak_ref_constructor => .collections,
+        .finalization_registry_prototype => .collections,
+        .finalization_registry_constructor => .collections,
+        .array_buffer_prototype => .typed_arrays,
+        .shared_array_buffer_prototype => .typed_arrays,
+        .iterator_constructor => .iterator,
+        .iterator_helper_prototype => .iterator,
+        .wrap_for_valid_iterator_prototype => .iterator,
+        .data_view_prototype => .data_view,
+        .typed_array_constructor => .typed_arrays,
+        .typed_array_prototype => .typed_arrays,
+        .int8_array_prototype => .typed_arrays,
+        .uint8_array_prototype => .typed_arrays,
+        .uint8_clamped_array_prototype => .typed_arrays,
+        .int16_array_prototype => .typed_arrays,
+        .uint16_array_prototype => .typed_arrays,
+        .int32_array_prototype => .typed_arrays,
+        .uint32_array_prototype => .typed_arrays,
+        .float16_array_prototype => .typed_arrays,
+        .float32_array_prototype => .typed_arrays,
+        .float64_array_prototype => .typed_arrays,
+        .big_int64_array_prototype => .typed_arrays,
+        .big_uint64_array_prototype => .typed_arrays,
+        .atomics_waiter_list => .atomics,
+        .regexp_string_iterator_prototype => .regexp,
+        .array_buffer_constructor => .typed_arrays,
+        .shared_array_buffer_constructor => .typed_arrays,
+        .regexp_prototype_exec => .regexp,
+        .regexp_legacy_state => .regexp,
+        .disposable_stack_prototype => .disposable_stack,
+        .disposable_stack_constructor => .disposable_stack,
+        .async_disposable_stack_prototype => .disposable_stack,
+        .async_disposable_stack_constructor => .disposable_stack,
+        .intl_collator_prototype => .intl,
+        .intl_date_time_format_prototype => .intl,
+        .intl_date_time_format_constructor => .intl,
+        .intl_list_format_prototype => .intl,
+        .intl_locale_prototype => .intl,
+        .intl_number_format_prototype => .intl,
+        .intl_number_format_constructor => .intl,
+        .intl_plural_rules_prototype => .intl,
+        .intl_relative_time_format_prototype => .intl,
+        .intl_duration_format_prototype => .intl,
+        .intl_display_names_prototype => .intl,
+        .intl_segmenter_prototype => .intl,
+        .intl_segments_prototype => .intl,
+        .intl_segment_iterator_prototype => .intl,
+        .temporal_duration_prototype => .temporal,
+        .temporal_instant_prototype => .temporal,
+        .temporal_plain_date_prototype => .temporal,
+        .temporal_plain_time_prototype => .temporal,
+        .temporal_plain_date_time_prototype => .temporal,
+        .temporal_plain_year_month_prototype => .temporal,
+        .temporal_plain_month_day_prototype => .temporal,
+        .temporal_zoned_date_time_prototype => .temporal,
+        else => .fundamental,
+    };
 }
 
 //

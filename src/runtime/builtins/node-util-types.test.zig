@@ -55,7 +55,7 @@ fn construct_intrinsic(
     which: runtime_state.Intrinsic,
     arguments: []const Value,
 ) !Value {
-    const constructor = runtime_state.intrinsic(rt, which);
+    const constructor = runtime_state.intrinsic_of(rt, which);
     return function.construct(rt, constructor, arguments, constructor);
 }
 

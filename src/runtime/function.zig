@@ -115,7 +115,9 @@ pub fn create_function(rt: *Runtime, info: *const FunctionInfo, environment: u64
     if (function_info.is_constructor_kind(kind)) {
         flags |= object_flag.constructor;
     }
-    const prototype = runtime_state.intrinsic(rt, prototype_intrinsic_of_kind(kind));
+    const prototype = switch (kind) {
+        inline else => |known| runtime_state.intrinsic(rt, comptime prototype_intrinsic_of_kind(known)),
+    };
     const made = allocate_function(rt, prototype, info.code_address, flags);
     made.info = @intFromPtr(info);
     made.environment = environment;
@@ -129,11 +131,11 @@ pub fn create_function(rt: *Runtime, info: *const FunctionInfo, environment: u64
         object.define_property_with_attributes(rt, function_value, runtime_state.name_value(rt, .prototype), instance_prototype, attribute.writable);
     }
     if (function_info.is_generator_kind(kind) or function_info.is_async_generator_kind(kind)) {
-        var parent: runtime_state.Intrinsic = .generator_prototype;
+        var parent = runtime_state.intrinsic(rt, .generator_prototype);
         if (function_info.is_async_generator_kind(kind)) {
-            parent = .async_generator_prototype;
+            parent = runtime_state.intrinsic(rt, .async_generator_prototype);
         }
-        const instance_prototype = object.create_object(rt, runtime_state.intrinsic(rt, parent));
+        const instance_prototype = object.create_object(rt, parent);
         object.define_property_with_attributes(rt, function_value, runtime_state.name_value(rt, .prototype), instance_prototype, attribute.writable);
     }
     return function_value;
@@ -404,13 +406,25 @@ pub fn construct_function(rt: *Runtime, callee: Value, arguments: []const Value,
 // GetPrototypeFromConstructor: new.target's `prototype` when it is an object, else the
 // intrinsic default of the constructor's realm.
 //
-pub fn prototype_from_constructor(rt: *Runtime, constructor: Value, default: runtime_state.Intrinsic) Thrown!Value {
+pub fn prototype_from_constructor(rt: *Runtime, constructor: Value, comptime default: runtime_state.Intrinsic) Thrown!Value {
+    return prototype_from_constructor_in(rt, constructor, comptime runtime_state.area_of(default), default);
+}
+
+//
+// GetPrototypeFromConstructor for a default picked at run time from the intrinsics of `area`.
+//
+pub fn prototype_from_constructor_in(
+    rt: *Runtime,
+    constructor: Value,
+    comptime area: runtime_state.Area,
+    default: runtime_state.Intrinsic,
+) Thrown!Value {
     const prototype = try object.get_named(rt, constructor, .prototype);
     if (value_module.is_object(prototype)) {
         return prototype;
     }
     try check_function_realm(rt, constructor);
-    return runtime_state.intrinsic(rt, default);
+    return runtime_state.intrinsic_in(rt, area, default);
 }
 
 //

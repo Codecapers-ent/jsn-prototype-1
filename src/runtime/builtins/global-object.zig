@@ -27,7 +27,8 @@ pub fn install(rt: *Runtime) void {
     define.define_value(rt, global, "Infinity", value_module.from_number(std.math.inf(f64)), 0);
     define.define_value(rt, global, "undefined", value_module.undefined_value, 0);
     for (constructor_globals) |entry| {
-        const constructor = runtime_state.intrinsic(rt, entry.intrinsic);
+        // Only the constructors of the areas the executable holds are there.
+        const constructor = runtime_state.intrinsic_if_present(rt, entry.intrinsic);
         if (value_module.is_object(constructor)) {
             define_global(rt, entry.name, constructor);
         }

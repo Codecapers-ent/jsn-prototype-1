@@ -90,17 +90,24 @@ pub fn species_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 //
 // SpeciesConstructor(O, default).
 //
-pub fn species_constructor(rt: *Runtime, target: Value, default: runtime_state.Intrinsic) Thrown!Value {
+pub fn species_constructor(rt: *Runtime, target: Value, comptime default: runtime_state.Intrinsic) Thrown!Value {
+    return species_constructor_in(rt, target, comptime runtime_state.area_of(default), default);
+}
+
+//
+// SpeciesConstructor(O, default) for a default picked at run time from the intrinsics of `area`.
+//
+pub fn species_constructor_in(rt: *Runtime, target: Value, comptime area: runtime_state.Area, default: runtime_state.Intrinsic) Thrown!Value {
     const constructor = try object.get_named(rt, target, .constructor);
     if (constructor == undefined_value) {
-        return runtime_state.intrinsic(rt, default);
+        return runtime_state.intrinsic_in(rt, area, default);
     }
     if (!value_module.is_object(constructor)) {
         return errors.throw_type_error(rt, "The .constructor property is not an object");
     }
     const species = try object.get(rt, constructor, runtime_state.well_known_symbol(rt, .species), constructor);
     if (value_module.is_nullish(species)) {
-        return runtime_state.intrinsic(rt, default);
+        return runtime_state.intrinsic_in(rt, area, default);
     }
     if (object.is_constructor(species)) {
         return species;

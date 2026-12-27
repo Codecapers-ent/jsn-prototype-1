@@ -55,7 +55,7 @@ pub fn create_generator(rt: *Runtime, callee: Value, this: Value, arguments: []c
         class = .async_generator;
     }
     if (!binds_parameters_at_call(callee)) {
-        const prototype = try function.prototype_from_constructor(rt, callee, fallback);
+        const prototype = try function.prototype_from_constructor_in(rt, callee, .iterator, fallback);
         const made = async_function.create_coroutine_object(rt, class, prototype, callee, this, arguments);
         return object_layout.value_of_object(&made.object);
     }
@@ -70,7 +70,7 @@ pub fn create_generator(rt: *Runtime, callee: Value, this: Value, arguments: []c
         return runtime_state.throw_value(rt, thrown);
     }
     assert(made.state == generator_state.suspended_start);
-    made.object.prototype = try function.prototype_from_constructor(rt, callee, fallback);
+    made.object.prototype = try function.prototype_from_constructor_in(rt, callee, .iterator, fallback);
     return owner;
 }
 

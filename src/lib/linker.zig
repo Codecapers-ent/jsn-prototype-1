@@ -1001,6 +1001,24 @@ pub fn shake_for_program(
             .module_path = if (module_index == startup_module) null else modules[module_index].path,
         });
     }
+    // The built-in areas that make the globals each module names, or every area for a module
+    // that can reach the global object other than by a global's name.
+    var name_buffer: [256]u8 = undefined;
+    for (modules) |module| {
+        const lowered = &module.module_code.lowered;
+        if (lowered.uses_global_object) {
+            try root_runtime_symbol(gpa, pack, all_areas_symbol, module.path, &roots, &report_roots);
+        }
+        for (lowered.global_names) |name| {
+            if (is_global_object_name(name)) {
+                try root_runtime_symbol(gpa, pack, all_areas_symbol, module.path, &roots, &report_roots);
+                continue;
+            }
+            if (global_symbol_prefix.len + name.len > name_buffer.len) continue;
+            const symbol_name = std.fmt.bufPrint(&name_buffer, "{s}{s}", .{ global_symbol_prefix, name }) catch unreachable;
+            try root_runtime_symbol(gpa, pack, symbol_name, module.path, &roots, &report_roots);
+        }
+    }
     const parents: ?[]u32 = if (options.runtime_parts != null) try gpa.alloc(u32, pack.node_size.len) else null;
     defer if (parents) |list| gpa.free(list);
     runtime_shake.shake_runtime(gpa, pack, roots.items, image, parents) catch |err| switch (err) {
@@ -1022,6 +1040,49 @@ pub fn shake_for_program(
             error.WriteFailed => {},
         };
     }
+}
+
+//
+// The runtime symbol that refers to every built-in area, which a program that can reach the
+// global object other than by a global's name keeps (src/runtime/builtins/registry.zig).
+//
+pub const all_areas_symbol = runtime_report.all_areas_symbol;
+
+//
+// The prefix of the runtime symbols that name the built-in area making each global's value,
+// jsn_global_ and the global's name (src/runtime/builtins/registry.zig).
+//
+pub const global_symbol_prefix = runtime_report.global_symbol_prefix;
+
+//
+// Whether the global `name` holds the global object itself, through which code can read any
+// global, so a program that names it keeps every built-in area.
+//
+pub fn is_global_object_name(name: []const u8) bool {
+    return std.mem.eql(u8, name, "globalThis") or std.mem.eql(u8, name, "global");
+}
+
+//
+// Adds the node of the runtime symbol `symbol_name`, if the package has it, to `roots`, with the
+// module at `module_path` as the reason in `report_roots`. A global no built-in area makes, such
+// as one the program defines itself, has no symbol.
+//
+fn root_runtime_symbol(
+    gpa: Allocator,
+    pack: *const runtime_pack.RuntimePack,
+    symbol_name: []const u8,
+    module_path: []const u8,
+    roots: *std.ArrayList(u32),
+    report_roots: *std.ArrayList(runtime_report.Root),
+) Allocator.Error!void {
+    const symbol = runtime_pack.find_symbol(pack, symbol_name) orelse return;
+    const node = pack.symbols[symbol].node;
+    try roots.append(gpa, node);
+    try report_roots.append(gpa, .{
+        .node = node,
+        .symbol = runtime_pack.name_at(pack, pack.symbols[symbol].name),
+        .module_path = module_path,
+    });
 }
 
 //

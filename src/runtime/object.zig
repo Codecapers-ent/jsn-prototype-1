@@ -504,6 +504,7 @@ pub fn add_property_from_descriptor(rt: *Runtime, object: Value, key: Value, des
 // Adds a property the object does not have to its table.
 //
 pub fn add_property(rt: *Runtime, object: Value, key: Value, value: Value, setter: Value, attributes: u64) void {
+    if (@import("builtin").is_test) @import("builtins/registry.zig").note_definition(rt, object, key, value);
     const target = object_layout.object_of(object);
     assert(property_table.find_entry(rt, target.properties, key) == null);
     target.properties = property_table.add_entry(rt, target.properties, key, value, setter, attributes);

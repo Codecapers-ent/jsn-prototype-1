@@ -68,7 +68,7 @@ pub fn create_object(
     rt: *Runtime,
     class: ObjectClass,
     new_target: Value,
-    default_prototype: runtime_state.Intrinsic,
+    comptime default_prototype: runtime_state.Intrinsic,
 ) Thrown!Value {
     var prototype = runtime_state.intrinsic(rt, default_prototype);
     if (new_target != undefined_value) {

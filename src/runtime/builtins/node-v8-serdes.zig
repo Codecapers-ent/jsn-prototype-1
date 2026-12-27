@@ -1870,7 +1870,7 @@ pub const Reader = struct {
         const rt = self.rt;
         try stack_limit.check_stack(rt);
         const id = self.next_id();
-        const prototype = runtime_state.intrinsic(rt, if (is_map) .map_prototype else .set_prototype);
+        const prototype = runtime_state.intrinsic_in(rt, .collections, if (is_map) .map_prototype else .set_prototype);
         const made = collections.create_table(rt, if (is_map) .map else .set, prototype);
         self.add_object(id, made);
         const end_tag = if (is_map) tag.end_js_map else tag.end_js_set;
@@ -1970,7 +1970,7 @@ pub const Reader = struct {
         if (byte_offset % size != 0 or byte_length % size != 0) {
             return null;
         }
-        const prototype = runtime_state.intrinsic(rt, typed_array_prototype_of(element_type));
+        const prototype = runtime_state.intrinsic_in(rt, .typed_arrays, typed_array_prototype_of(element_type));
         const made = typed_array_object.create_typed_array(rt, prototype, element_type, buffer_value, byte_offset, byte_length / size, length_tracking);
         self.add_object(id, made);
         return made;
@@ -1996,7 +1996,7 @@ pub const Reader = struct {
         };
         for (kinds) |kind| {
             if (sub_tag == kind.sub_tag) {
-                prototype = runtime_state.intrinsic(rt, kind.prototype);
+                prototype = runtime_state.intrinsic_of(rt, kind.prototype);
                 sub_tag = @intCast(self.read_varint(8) orelse return null);
                 break;
             }

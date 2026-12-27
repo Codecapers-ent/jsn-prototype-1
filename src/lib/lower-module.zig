@@ -308,6 +308,18 @@ pub const LoweredModule = struct {
     global_modules: u64 = 0,
 
     //
+    // The global names the module's code reads or writes, owned, so the linker keeps the
+    // built-in area that makes each (docs/tree-shaking.md).
+    //
+    global_names: []const []const u8 = &.{},
+
+    //
+    // Whether the module's code can reach the global object other than by a global's name, as
+    // a non-strict function's `this` can, so the linker keeps every built-in area.
+    //
+    uses_global_object: bool = false,
+
+    //
     // Whether the module's code holds an `import()` or `import.source()` call, so the compiler
     // compiles in node:internal/errors, whose errors the runtime's import attribute checks make.
     //
@@ -336,11 +348,31 @@ pub fn free_lowered_functions(gpa: Allocator, module: *LoweredModule) void {
 }
 
 //
+// Returns an owned copy of `names`, each name copied too.
+//
+pub fn copy_global_names(gpa: Allocator, names: []const []const u8) Allocator.Error![]const []const u8 {
+    const copies = try gpa.alloc([]const u8, names.len);
+    var copied: usize = 0;
+    errdefer {
+        for (copies[0..copied]) |name| gpa.free(name);
+        gpa.free(copies);
+    }
+    for (names) |name| {
+        copies[copied] = try gpa.dupe(u8, name);
+        copied += 1;
+    }
+    return copies;
+}
+
+//
 // Frees everything `module` owns, its functions included when free_lowered_functions has not
 // freed them yet.
 //
 pub fn free_lowered_module(gpa: Allocator, module: *LoweredModule) void {
     free_lowered_functions(gpa, module);
+    for (module.global_names) |name| gpa.free(name);
+    gpa.free(module.global_names);
+    module.global_names = &.{};
     for (module.data_blobs) |blob| {
         assert(blob.alignment >= 1);
         gpa.free(blob.bytes);
@@ -476,9 +508,11 @@ fn finish_lowered_module(
         .indirect_exports = &.{},
         .star_exports = &.{},
         .global_modules = module.global_modules,
+        .uses_global_object = module.uses_global_object,
         .uses_dynamic_import = module.uses_dynamic_import,
     };
     errdefer free_lowered_module(gpa, lowered);
+    lowered.global_names = try copy_global_names(gpa, module.global_names.keys());
     lowered.functions = try module.functions.toOwnedSlice(gpa);
     lowered.data_blobs = try module.data_blobs.toOwnedSlice(gpa);
     lowered.import_bindings = try records.import_bindings.toOwnedSlice(gpa);

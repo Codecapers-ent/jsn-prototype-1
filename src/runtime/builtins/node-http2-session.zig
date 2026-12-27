@@ -620,7 +620,7 @@ fn array_from(rt: *Runtime, items: Value) Thrown!Value {
 // Makes `new TypedArray(...arguments)` for the intrinsic typed array whose prototype is
 // `prototype`.
 //
-fn make_typed_array(rt: *Runtime, prototype: runtime_state.Intrinsic, arguments: []const Value) Thrown!Value {
+fn make_typed_array(rt: *Runtime, comptime prototype: runtime_state.Intrinsic, arguments: []const Value) Thrown!Value {
     const constructor = try get_name(rt, runtime_state.intrinsic(rt, prototype), "constructor");
     return function.construct(rt, constructor, arguments, constructor);
 }

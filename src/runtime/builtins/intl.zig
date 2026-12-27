@@ -101,7 +101,7 @@ pub fn create_service_object(
     rt: *Runtime,
     class: ObjectClass,
     new_target: Value,
-    default_prototype: runtime_state.Intrinsic,
+    comptime default_prototype: runtime_state.Intrinsic,
     count: usize,
 ) Thrown!Value {
     var prototype = runtime_state.intrinsic(rt, default_prototype);

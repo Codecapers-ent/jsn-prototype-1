@@ -92,7 +92,7 @@ pub fn throw_incompatible(rt: *Runtime, method: []const u8, type_name: []const u
 // Makes a wrapper object for `new String/Number/Boolean` from new.target's prototype.
 //
 pub fn construct_wrapper(rt: *Runtime, call: *const NativeCall, primitive: Value, default: runtime_state.Intrinsic) Thrown!Value {
-    const prototype = try function.prototype_from_constructor(rt, call.new_target, default);
+    const prototype = try function.prototype_from_constructor_in(rt, call.new_target, .primitive, default);
     const made = conversions.create_wrapper(rt, primitive);
     object_layout.object_of(made).prototype = prototype;
     return made;

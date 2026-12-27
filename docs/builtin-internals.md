@@ -50,13 +50,13 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 
 ### Adding one
 
-`registry.zig` lists the steps for adding an area. In short: write the native bodies in the area's file in `src/runtime/builtins`, make and install their functions with `define.zig` in its `install`, store intrinsics other code needs, and call `install` from `registry.zig` after the areas it builds on. A function for a Node.js module goes in `builtins/node-modules.zig` with its module's description in the table, as [node-modules.md](node-modules.md#adding-a-module) explains. Every function is unit tested in the `<area>.test.zig` beside its file, through the realm a test runtime builds, and covered by an example whose smoke test compares its output with node's, with the docs updated in the same change.
+`registry.zig` lists the steps for adding an area. In short: write the native bodies in the area's file in `src/runtime/builtins`, make and install their functions with `define.zig` in its `install`, store intrinsics other code needs, and add its entry to `installers` in `registry.zig` after the areas it builds on, with its global names in `globals`, the areas that put properties on its objects in `requires`, and its intrinsics in `runtime_state.area_of`; `registry.test.zig` prints what to add when one is missing ([tree-shaking.md](tree-shaking.md)). A function for a Node.js module goes in `builtins/node-modules.zig` with its module's description in the table, as [node-modules.md](node-modules.md#adding-a-module) explains. Every function is unit tested in the `<area>.test.zig` beside its file, through the realm a test runtime builds, and covered by an example whose smoke test compares its output with node's, with the docs updated in the same change.
 
 ## Every area
 
 | File in `src/runtime/builtins` | What it installs |
 | --- | --- |
-| `registry.zig` | Nothing of its own: `install_builtins` calls each area's `install` in order. |
+| `registry.zig` | Nothing of its own: `install_builtins` calls the `install` of each area the executable keeps, in order. |
 | `define.zig` | Nothing of its own: the helpers every area makes functions and properties with. |
 | `fundamental.zig` | `Object.prototype`, `Function.prototype`, the global object and `%ThrowTypeError%`, before anything else. |
 | `global-object.zig` | `globalThis`, `NaN`, `Infinity` and `undefined`, and `define_global`, which puts each area's names on the global object. |

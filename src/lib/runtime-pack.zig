@@ -14,7 +14,7 @@
 // The package is little-endian, starts with a Header and then holds each array the header counts,
 // in the order Header lists them, each starting at a multiple of 8 bytes:
 //
-//   node_info       u32 per node: its kind and alignment (node_kind_of, node_alignment_of)
+//   node_info       u32 per node: its kind, alignment and whether its references keep nothing
 //   node_size       u32 per node: its size in bytes
 //   node_content    u32 per node: where its bytes start in `content` (0 for a bss node)
 //   node_name       u32 per node: where its name starts in `names`
@@ -334,6 +334,20 @@ pub fn node_info_of(kind: NodeKind, alignment: u64) u32 {
     assert(std.math.isPowerOfTwo(alignment));
 
     return @as(u32, @intFromEnum(kind)) | (@as(u32, std.math.log2_int(u64, alignment)) << 2);
+}
+
+//
+// The node_info bit of a node whose references keep nothing: a table the runtime reads at run
+// time whose entries the linker sets to zero when it leaves their targets out, such as the table
+// of the built-in areas startup installs. Its section's name holds `.jsn_weak.`.
+//
+pub const weak_references_bit: u32 = 1 << 8;
+
+//
+// Whether node `node`'s references keep nothing.
+//
+pub fn has_weak_references(pack: *const RuntimePack, node: u32) bool {
+    return pack.node_info[node] & weak_references_bit != 0;
 }
 
 //

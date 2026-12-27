@@ -128,7 +128,7 @@ pub fn typed_array_species_constructor(rt: *Runtime, exemplar: Value) Thrown!?Va
 //
 pub fn intrinsic_constructor_of(rt: *Runtime, typed_array: *const TypedArrayObject) Thrown!Value {
     const element_type = typed_array_object.element_type_of(typed_array);
-    const prototype = runtime_state.intrinsic(rt, typed_arrays.prototype_intrinsic(element_type));
+    const prototype = runtime_state.intrinsic_in(rt, .typed_arrays, typed_arrays.prototype_intrinsic(element_type));
     return object.get_named(rt, prototype, .constructor);
 }
 
@@ -137,7 +137,7 @@ pub fn intrinsic_constructor_of(rt: *Runtime, typed_array: *const TypedArrayObje
 // constructor would for `arguments`.
 //
 pub fn create_intrinsic(rt: *Runtime, element_type: ElementType, arguments: CreateArguments) Thrown!Value {
-    const prototype = runtime_state.intrinsic(rt, typed_arrays.prototype_intrinsic(element_type));
+    const prototype = runtime_state.intrinsic_in(rt, .typed_arrays, typed_arrays.prototype_intrinsic(element_type));
     switch (arguments) {
         .length => |length| return typed_arrays.allocate_typed_array(rt, prototype, element_type, length),
         .view => |view| {

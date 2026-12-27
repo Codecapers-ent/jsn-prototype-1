@@ -256,7 +256,9 @@ pub fn error_header_text(rt: *Runtime, error_value: Value) Thrown!Value {
 // Makes an error of a native kind with a WTF-8 message.
 //
 pub fn create_error(rt: *Runtime, kind: ErrorKind, message: []const u8) Value {
-    const prototype = runtime_state.intrinsic(rt, prototype_of_kind(kind));
+    const prototype = switch (kind) {
+        inline else => |known| runtime_state.intrinsic(rt, comptime prototype_of_kind(known)),
+    };
     const text = string.string_from_wtf8(rt, message);
     return create_error_object(rt, prototype, text) catch {
         return rt.pending_exception;

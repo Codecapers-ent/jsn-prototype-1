@@ -381,6 +381,7 @@ pub fn pack_object(gpa: Allocator, object: []const u8, problem: *Problem) PackOb
             if (section.piece_starts.len == 0) {
                 const node = section.first_node;
                 writer.node_info[node] = runtime_pack.node_info_of(kind, alignment);
+                if (is_weak_section(section.name)) writer.node_info[node] |= runtime_pack.weak_references_bit;
                 writer.node_size[node] = try fit_u32(section.header.size, problem, section.name);
                 writer.node_name[node] = try fit_u32(names.items.len, problem, section.name);
                 try names.appendSlice(gpa, section.name);
@@ -469,8 +470,21 @@ pub fn pack_object(gpa: Allocator, object: []const u8, problem: *Problem) PackOb
                     continue;
                 }
                 const relocation_kind = relocation_kind_of(processor, relocation_type) orelse {
-                    if (is_none_relocation(processor, relocation_type)) continue;
-                    return refuse(problem, "a relocation kind the linker cannot apply, in ", section.name);
+                    if (!is_none_relocation(processor, relocation_type)) {
+                        return refuse(problem, "a relocation kind the linker cannot apply, in ", section.name);
+                    }
+                    // An empty relocation changes no bytes but keeps what it names: the runtime
+                    // leaves one to the built-in area an intrinsic comes from
+                    // (runtime_state.keep_area).
+                    if (symbol_index == 0) continue;
+                    if (symbol_index >= symbols.len) {
+                        return refuse(problem, "a relocation of a symbol past the symbol table, in ", section.name);
+                    }
+                    const kept = try resolve_target(sections, symbols[symbol_index], symbol_names, 0, processor, .absolute64, problem);
+                    if (kept.node != runtime_pack.no_node and !is_weak_section(section.name)) {
+                        try node_edges.put(gpa, kept.node, {});
+                    }
+                    continue;
                 };
                 if (symbol_index >= symbols.len) {
                     return refuse(problem, "a relocation of a symbol past the symbol table, in ", section.name);
@@ -485,7 +499,7 @@ pub fn pack_object(gpa: Allocator, object: []const u8, problem: *Problem) PackOb
                     .addend = target.addend,
                     .kind = @intFromEnum(relocation_kind),
                 });
-                if (target.node != runtime_pack.no_node) {
+                if (target.node != runtime_pack.no_node and !is_weak_section(section.name)) {
                     try node_edges.put(gpa, target.node, {});
                 }
             }
@@ -656,6 +670,14 @@ pub fn relocation_kind_of(processor: Processor, relocation_type: u32) ?Relocatio
 }
 
 //
+// Whether the section `name` holds a table whose references keep nothing (runtime_pack's
+// weak_references_bit): its name holds `.jsn_weak.`.
+//
+pub fn is_weak_section(name: []const u8) bool {
+    return std.mem.indexOf(u8, name, ".jsn_weak.") != null;
+}
+
+//
 // Whether `relocation_type` reaches its symbol through a global offset table.
 //
 pub fn is_got_relocation(processor: Processor, relocation_type: u32) bool {
@@ -682,8 +704,8 @@ pub fn got_relocation_kind_of(processor: Processor, relocation_type: u32) ?Reloc
 }
 
 //
-// Whether `relocation_type` is the processor's empty relocation, which changes no bytes and
-// which the packer leaves out.
+// Whether `relocation_type` is the processor's empty relocation, which changes no bytes: the
+// packer keeps only the link to the node it names.
 //
 pub fn is_none_relocation(processor: Processor, relocation_type: u32) bool {
     return switch (processor) {

@@ -7,6 +7,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const function = @import("../function.zig");
 const function_info = @import("../function-info.zig");
 const object = @import("../object.zig");
@@ -252,6 +253,10 @@ pub fn define_string_tag(rt: *Runtime, target: Value, tag: []const u8) void {
 pub fn set_intrinsic(rt: *Runtime, which: runtime_state.Intrinsic, value: Value) void {
     assert(value_module.is_object(value));
     rt.intrinsics[@intFromEnum(which)] = value;
+    if (builtin.is_test) {
+        const registry = @import("registry.zig");
+        if (registry.made_by[@intFromEnum(which)] == null) registry.made_by[@intFromEnum(which)] = registry.installing;
+    }
 }
 
 //

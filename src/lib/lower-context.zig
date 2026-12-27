@@ -200,6 +200,18 @@ pub const ModuleLowering = struct {
     global_modules: u64 = 0,
 
     //
+    // The global names the module's code reads or writes, borrowed from its tree, so the linker
+    // keeps the built-in area that makes each (docs/tree-shaking.md).
+    //
+    global_names: std.StringArrayHashMapUnmanaged(void) = .empty,
+
+    //
+    // Whether the module's code can reach the global object other than by a global's name, as
+    // a non-strict function's `this` can, so the linker keeps every built-in area.
+    //
+    uses_global_object: bool = false,
+
+    //
     // Whether the module's code holds an `import()` or `import.source()` call, whose import
     // attributes the runtime checks with node's errors, so the compiler compiles in
     // node:internal/errors.
@@ -211,9 +223,10 @@ pub const ModuleLowering = struct {
 // Notes that the code of `module` names the global `name`, which it reads or writes through the
 // global object, so the program holds the module that defines it, if a module does.
 //
-pub fn note_global(module: *ModuleLowering, name: []const u8) void {
+pub fn note_global(gpa: Allocator, module: *ModuleLowering, name: []const u8) Allocator.Error!void {
     assert(name.len > 0);
     module.global_modules |= node_modules.global_module_mask(name);
+    try module.global_names.put(gpa, name, {});
 }
 
 //
@@ -258,6 +271,7 @@ pub fn init_module_lowering(
 //
 pub fn deinit_module_lowering(gpa: Allocator, module: *ModuleLowering) void {
     assert(module.global_count >= module.analysis.import_count);
+    module.global_names.deinit(gpa);
 
     for (module.functions.items) |lowered| {
         gpa.free(lowered.function.instructions);

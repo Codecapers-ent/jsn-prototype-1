@@ -373,7 +373,7 @@ pub fn lower_identifier_outside_with(
         try constant(gpa, function, destination, @bitCast(std.math.inf(f64)));
         return;
     }
-    lower_context.note_global(function.module, name);
+    try lower_context.note_global(gpa, function.module, name);
     const mark = slot_mark(function);
     const key = new_slot(function);
     try lower_context.load_string(gpa, function, key, name);
@@ -465,9 +465,27 @@ pub fn lower_this(
         ir.parameter_slots.this,
         destination,
     );
+    if (this_can_be_global_object(function, target)) function.module.uses_global_object = true;
     if (function.module.is_derived_constructor[target]) {
         try call(gpa, function, destination, "jsn_check_this_initialized", &.{destination});
     }
+}
+
+//
+// Whether `this` in function scope `target` can be the global object: in a non-strict function,
+// which a call with no receiver gives the global object as `this`. The function a CommonJS
+// module's code is wrapped in, the only non-strict function at the top level of a module, is left
+// out, since its `this` is always `module.exports`. Code that reaches the global object this way
+// can read any global, so the linker keeps every built-in area (docs/tree-shaking.md).
+//
+pub fn this_can_be_global_object(function: *const FunctionLowering, target: u32) bool {
+    const scope = lower_context.scope_at(function, target);
+    if (scope.kind == .module) return false;
+    if (lower_context.scope_at(function, scope.parent).kind == .module) return false;
+    return switch (lower_context.node_of(function, scope.node).data) {
+        .function_expression, .function_declaration => |fields| fields.is_non_strict,
+        else => false,
+    };
 }
 
 //
@@ -1564,7 +1582,7 @@ pub fn lower_typeof_outside_with(
     const data = lower_context.node_of(function, argument).data;
     if (data == .identifier and function.module.analysis.node_map[argument] == no_index) {
         const name = lower_context.string_of(function, data.identifier);
-        lower_context.note_global(function.module, name);
+        try lower_context.note_global(gpa, function.module, name);
         const mark = slot_mark(function);
         const key = new_slot(function);
         try lower_context.load_string(gpa, function, key, name);

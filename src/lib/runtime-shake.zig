@@ -171,6 +171,9 @@ pub fn shake_runtime(
         for (runtime_pack.node_relocations_of(pack, node)) |relocation| {
             if (relocation.kind != @intFromEnum(RelocationKind.absolute64)) continue;
             if (relocation.target == runtime_pack.no_node) continue;
+            // An entry of a table whose references keep nothing stays zero when its target is
+            // left out.
+            if (node_addresses[relocation.target] == runtime_image.not_kept) continue;
             const kind = runtime_pack.node_kind_of(pack, node);
             if (kind != .data) return error.InvalidRuntimePack;
             try slots.append(gpa, .{
@@ -303,6 +306,13 @@ pub fn relocation_patch(
     const pack = image.pack.?;
     const place = base + image.node_addresses[node] + @as(u64, relocation.offset);
     const kind: RelocationKind = @enumFromInt(relocation.kind);
+    if (relocation.target != runtime_pack.no_node and image.node_addresses[relocation.target] == runtime_image.not_kept) {
+        // Only a table whose references keep nothing refers to a node that is left out, and its
+        // entry stays zero.
+        assert(runtime_pack.has_weak_references(pack, node));
+        if (kind != .absolute64) return error.RelocationOutOfRange;
+        return .{ .offset = relocation.offset, .size = 8, .value = 0 };
+    }
     if (relocation.target == runtime_pack.no_node and kind != .absolute64) {
         // A call to an undefined weak symbol, which its caller only makes after finding the
         // symbol's address in a global offset table slot, which holds zero: as the ELF ABIs have

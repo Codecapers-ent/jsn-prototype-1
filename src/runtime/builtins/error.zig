@@ -166,7 +166,7 @@ pub fn create_from_call(rt: *Runtime, call: *const NativeCall, kind: ErrorKind, 
     if (new_target == undefined_value) {
         new_target = call.callee;
     }
-    const prototype = try function.prototype_from_constructor(rt, new_target, errors.prototype_of_kind(kind));
+    const prototype = try function.prototype_from_constructor_in(rt, new_target, .@"error", errors.prototype_of_kind(kind));
     const made = object.allocate_object(rt, object_layout.Object, .@"error", prototype);
     const error_value = object_layout.value_of_object(made);
     try errors.install_stack(rt, error_value);

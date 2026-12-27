@@ -37,6 +37,17 @@ pub const Root = struct {
 };
 
 //
+// The prefix of the runtime symbols that name the built-in area making a global's value, which
+// the listing shows as the global's name.
+//
+pub const global_symbol_prefix = "jsn_global_";
+
+//
+// The runtime symbol that refers to every built-in area.
+//
+pub const all_areas_symbol = "jsn_area_all";
+
+//
 // The most bytes of a string's text the listing shows.
 //
 pub const string_preview_length: usize = 40;
@@ -104,7 +115,13 @@ pub fn write_chain(
         if (root.node != current) continue;
         if (steps > 0) try writer.writeAll(" < ");
         if (root.module_path) |path| {
-            try writer.print("{s}, which {s} calls", .{ root.symbol, path });
+            if (std.mem.startsWith(u8, root.symbol, global_symbol_prefix)) {
+                try writer.print("the global {s}, which {s} names", .{ root.symbol[global_symbol_prefix.len..], path });
+            } else if (std.mem.eql(u8, root.symbol, all_areas_symbol)) {
+                try writer.print("every built-in area, since {s} can reach the global object", .{path});
+            } else {
+                try writer.print("{s}, which {s} calls", .{ root.symbol, path });
+            }
         } else {
             try writer.print("{s}, which starts every program", .{root.symbol});
         }

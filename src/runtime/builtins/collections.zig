@@ -407,7 +407,7 @@ pub fn construct_table(
     if (call.new_target == undefined_value) {
         return throw_requires_new(rt, name);
     }
-    const prototype = try function.prototype_from_constructor(rt, call.new_target, default);
+    const prototype = try function.prototype_from_constructor_in(rt, call.new_target, .collections, default);
     const made = create_table(rt, class, prototype);
     const iterable = argument(call, 0);
     if (!value_module.is_nullish(iterable)) {

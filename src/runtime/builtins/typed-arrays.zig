@@ -228,10 +228,10 @@ pub fn construct_typed_array(rt: *Runtime, call: *const NativeCall, element_type
     const first = argument(call, 0);
     if (!value_module.is_object(first)) {
         const length = try to_index(rt, first);
-        const prototype = try function.prototype_from_constructor(rt, call.new_target, default);
+        const prototype = try function.prototype_from_constructor_in(rt, call.new_target, .typed_arrays, default);
         return allocate_typed_array(rt, prototype, element_type, length);
     }
-    const prototype = try function.prototype_from_constructor(rt, call.new_target, default);
+    const prototype = try function.prototype_from_constructor_in(rt, call.new_target, .typed_arrays, default);
     const class = object_layout.class_of(first);
     if (class == .typed_array) {
         return from_typed_array(rt, prototype, element_type, first);
@@ -425,7 +425,7 @@ pub fn construct_buffer(rt: *Runtime, call: *const NativeCall, shared: bool) Thr
             flags |= buffer_flag.resizable;
         }
     }
-    const prototype = try function.prototype_from_constructor(rt, call.new_target, default);
+    const prototype = try function.prototype_from_constructor_in(rt, call.new_target, .typed_arrays, default);
     return buffer_module.create_buffer(rt, prototype, byte_length, max_byte_length, flags);
 }
 
@@ -567,7 +567,7 @@ pub fn slice_buffer(rt: *Runtime, call: *const NativeCall, shared: bool) Thrown!
     if (shared) {
         default = .shared_array_buffer_constructor;
     }
-    const constructor = try promise_builtins.species_constructor(rt, call.this, default);
+    const constructor = try promise_builtins.species_constructor_in(rt, call.this, .typed_arrays, default);
     const result = try function.construct(rt, constructor, &.{value_module.from_number(@floatFromInt(count))}, constructor);
     var kind: []const u8 = "ArrayBuffer";
     if (shared) {
