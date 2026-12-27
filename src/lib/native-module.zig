@@ -104,7 +104,7 @@ pub fn lower_native_module(
     lowered.data_patches = try build_data_patches(gpa);
     lowered.requested_modules = try build_requests(gpa, native.dependencies);
     lowered.local_exports = try build_exports(gpa, native.exports);
-    lowered.functions = try build_functions(gpa, native.exports.len);
+    lowered.functions = try build_functions(gpa, native.exports.len, native.entry);
     assert(lowered.functions.len == 2);
     assert(lowered.data_blobs.len == 3);
 }
@@ -270,6 +270,7 @@ pub fn build_exports(
 pub fn build_functions(
     gpa: Allocator,
     export_count: usize,
+    entry: []const u8,
 ) Allocator.Error![]lower_module.LoweredFunction {
     const functions = try gpa.alloc(lower_module.LoweredFunction, 2);
     var made: usize = 0;
@@ -282,7 +283,7 @@ pub fn build_functions(
     }
     functions[0] = try build_instantiate_function(gpa, export_count);
     made = 1;
-    functions[1] = try build_body_function(gpa);
+    functions[1] = try build_body_function(gpa, entry);
     made = 2;
     assert(functions[0].function.id == 0);
     assert(functions[1].function.id == 1);
@@ -335,11 +336,11 @@ pub fn build_instantiate_function(
 }
 
 //
-// Returns the body function of a native module: it calls jsn_native_module_evaluate with the
-// module's index, which fills the export cells in the runtime, and returns undefined. The
-// caller owns the result.
+// Returns the body function of a native module: it calls `entry`, the module's runtime function
+// (NativeModule.entry), with the module's index, which fills the export cells in the runtime, and
+// returns undefined. The caller owns the result.
 //
-pub fn build_body_function(gpa: Allocator) Allocator.Error!lower_module.LoweredFunction {
+pub fn build_body_function(gpa: Allocator, entry: []const u8) Allocator.Error!lower_module.LoweredFunction {
     var builder: lower_builder.FunctionBuilder = undefined;
     lower_builder.init_builder(&builder);
     var is_built = false;
@@ -353,7 +354,7 @@ pub fn build_body_function(gpa: Allocator) Allocator.Error!lower_module.LoweredF
         gpa,
         &builder,
         result,
-        "jsn_native_module_evaluate",
+        entry,
         &.{module_index},
         throw_label,
     );

@@ -22,7 +22,10 @@ In `src/lib`, the compiler side:
 - `elf-header.zig`, `macho-file.zig`, `macho-code-signature.zig` and `pe-file.zig`: the format writers.
 - `startup-stub.zig`: the few instructions at the entry point.
 - `os-imports.zig`: the library functions a macOS or Windows executable imports, in table order.
-- `runtime-image.zig`: reads the runtime image, the ELF file built from `src/runtime`, so the linker can place it.
+- `runtime-image.zig`: the runtime image the linker places: one read from an ELF executable, or, as every compile now makes, the image `runtime-shake.zig` makes from the runtime package ([tree-shaking.md](tree-shaking.md)).
+- `runtime-pack.zig`: reads the runtime package built into the compiler, the runtime cut into nodes with their links and relocations.
+- `runtime-shake.zig`: keeps the nodes a program reaches, lays them out and works out the patches of their relocations.
+- `runtime-report.zig`: writes the listing of `jsn --runtime-parts`.
 
 In `src/runtime`, the executable side:
 
@@ -33,6 +36,8 @@ In `src/runtime`, the executable side:
 `build.zig` builds the two runtime library images, one for x86_64 and one for aarch64, and builds both into the compiler: `src/runtime-libraries.zig` embeds them, and `add_runtime_libraries` in `build.zig` gives it the two images. So `zig-out/bin/jsn` is one self-contained file that compiles for every target with no other file beside it, as [CLAUDE.md](../CLAUDE.md) states, and it can be copied alone anywhere. When jsn compiles a program, `src/main.zig` takes the image of the target processor from the compiler's own file, through `RuntimeLibraries`, and links only that processor's library into the generated binary. The runtime is still compiled on its own, apart from the compiler. The generated binary holds the program's compiled code and the runtime library linked into it, and no compiler code.
 
 ## The runtime image
+
+The runtime is now built into the compiler as a runtime package and shaken for each program, as [tree-shaking.md](tree-shaking.md) explains; this section describes the image the shaking replaced, which `runtime-image.zig` still reads, and the options both are compiled with.
 
 The runtime is compiled once per processor, not once per target. `build.zig` builds `src/runtime/runtime.zig` for `freestanding` into a static, position-independent ELF executable, always with `ReleaseFast`, whatever `-Doptimize` says, because every compiled program runs it. That executable is the runtime library image, which the compiler carries inside itself: at compile time the compiler reads its headers, symbols, relocations and data from the copy in its own file, and the linker places its segments in the generated binary, so the library is linked in as native code and the generated binary needs no library file beside it when it runs. The options keep the code free of anything an operating system would have to supply:
 

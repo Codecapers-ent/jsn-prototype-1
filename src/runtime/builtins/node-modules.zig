@@ -96,6 +96,131 @@ const attribute = property_table.attribute;
 const undefined_value = value_module.undefined_value;
 
 //
+// A native built-in module's implementation: the module path it fills and the function that fills
+// its export cells.
+//
+pub const NativeEvaluator = struct {
+    //
+    // The module path, `node:` and the module's name.
+    //
+    path: []const u8,
+
+    //
+    // Fills the export cells of the module at the index it is given, or throws what making
+    // them threw.
+    //
+    evaluate: *const fn (rt: *Runtime, index: u64) Thrown!void,
+};
+
+//
+// Every native built-in module's implementation. exports.zig exports one runtime function per
+// entry, jsn_native_module_evaluate: and the module path, which the module's body function
+// calls, so an executable holds only the implementations of the modules its program loads
+// (docs/tree-shaking.md).
+//
+pub const native_evaluators = [_]NativeEvaluator{
+    .{ .path = "node:internal/globals/buffer", .evaluate = &evaluate_globals_buffer },
+    .{ .path = "node:internal/util/colors", .evaluate = &evaluate_colors },
+    .{ .path = "node:internal/assert/myers_diff", .evaluate = &node_diff.evaluate_myers_diff },
+    .{ .path = "node:internal/util/diff", .evaluate = &node_diff.evaluate_util_diff },
+    .{ .path = "node:internal/globals/dom-exception", .evaluate = &node_dom_exception.evaluate_dom_exception },
+    .{ .path = "node:internal/globals/event-target", .evaluate = &node_event_target.evaluate_event_target },
+    .{ .path = "node:internal/globals/encoding", .evaluate = &node_encoding.evaluate_globals_encoding },
+    .{ .path = "node:internal/encoding", .evaluate = &node_encoding.evaluate_encoding },
+    .{ .path = "node:internal/encoding/single-byte", .evaluate = &node_encoding_single_byte.evaluate_single_byte },
+    .{ .path = "node:internal/encoding/util", .evaluate = &node_encoding_util.evaluate_encoding_util },
+    .{ .path = "node:internal/globals/clone", .evaluate = &node_clone.evaluate_clone },
+    .{ .path = "node:internal/globals/fetch", .evaluate = &node_fetch.evaluate_fetch },
+    .{ .path = "node:internal/globals/abort", .evaluate = &node_abort.evaluate_abort },
+    .{ .path = "node:internal/globals/process", .evaluate = &node_globals_process.evaluate_process },
+    .{ .path = "node:internal/primordials", .evaluate = &node_primordials.evaluate_primordials },
+    .{ .path = "node:internal/process/finalization", .evaluate = &node_process_finalization.evaluate_finalization },
+    .{ .path = "node:internal/process/warning", .evaluate = &node_warnings.evaluate_warning },
+    .{ .path = "node:module", .evaluate = &evaluate_module },
+    .{ .path = "node:buffer", .evaluate = &node_buffer_module.evaluate_buffer_module },
+    .{ .path = "node:internal/buffer", .evaluate = &node_internal_buffer.evaluate_internal_buffer },
+    .{ .path = "node:internal/buffer-binding", .evaluate = &node_buffer_binding.evaluate_buffer_binding },
+    .{ .path = "node:path", .evaluate = &node_path.evaluate_path },
+    .{ .path = "node:path/posix", .evaluate = &evaluate_path_half_posix },
+    .{ .path = "node:path/win32", .evaluate = &evaluate_path_half_win32 },
+    .{ .path = "node:timers", .evaluate = &evaluate_timers },
+    .{ .path = "node:async_hooks", .evaluate = &node_async_hooks.evaluate_async_hooks },
+    .{ .path = "node:assert", .evaluate = &node_assert.evaluate_assert },
+    .{ .path = "node:assert/strict", .evaluate = &node_assert.evaluate_assert_strict },
+    .{ .path = "node:process", .evaluate = &node_process_module.evaluate_process_module },
+    .{ .path = "node:stream", .evaluate = &node_stream.evaluate_stream },
+    .{ .path = "node:stream/promises", .evaluate = &node_stream.evaluate_stream_promises },
+    .{ .path = "node:stream/consumers", .evaluate = &node_stream.evaluate_stream_consumers },
+    .{ .path = "node:internal/globals/web-streams", .evaluate = &node_web_streams.evaluate_web_stream_globals },
+    .{ .path = "node:stream/web", .evaluate = &node_web_streams.evaluate_stream_web },
+    .{ .path = "node:string_decoder", .evaluate = &node_string_decoder.evaluate_string_decoder },
+    .{ .path = "node:timers/promises", .evaluate = &node_timers_promises.evaluate_timers_promises },
+    .{ .path = "node:events", .evaluate = &node_events.evaluate_events },
+    .{ .path = "node:internal/globals/url", .evaluate = &node_url.evaluate_url_globals },
+    .{ .path = "node:url", .evaluate = &node_url.evaluate_url_module },
+    .{ .path = "node:internal/globals/crypto", .evaluate = &node_crypto.evaluate_crypto_globals },
+    .{ .path = "node:crypto", .evaluate = &node_crypto.evaluate_crypto },
+    .{ .path = "node:diagnostics_channel", .evaluate = &node_diagnostics_channel.evaluate_diagnostics_channel },
+    .{ .path = "node:console", .evaluate = &evaluate_console },
+    .{ .path = "node:net", .evaluate = &node_net.evaluate_net },
+    .{ .path = "node:dgram", .evaluate = &node_dgram.evaluate_dgram },
+    .{ .path = "node:http2", .evaluate = &node_http2.evaluate_http2 },
+    .{ .path = "node:os", .evaluate = &node_os.evaluate_os },
+    .{ .path = "node:fs", .evaluate = &node_fs.evaluate_fs },
+    .{ .path = "node:fs/promises", .evaluate = &node_fs.evaluate_fs_promises },
+    .{ .path = "node:querystring", .evaluate = &node_querystring.evaluate_querystring },
+    .{ .path = "node:internal/util/types", .evaluate = &node_util_types.evaluate_internal_util_types },
+    .{ .path = "node:internal/fixed_queue", .evaluate = &@import("node-internal-fixed-queue.zig").evaluate_fixed_queue },
+    .{ .path = "node:internal/util/debounce", .evaluate = &node_debounce.evaluate_debounce },
+    .{ .path = "node:internal/util/throttle", .evaluate = &node_throttle.evaluate_throttle },
+    .{ .path = "node:internal/errors", .evaluate = &node_errors.evaluate_errors },
+    .{ .path = "node:internal/mime", .evaluate = &node_mime.evaluate_mime },
+    .{ .path = "node:internal/typescript-decorators", .evaluate = &node_typescript_decorators.evaluate_typescript_decorators },
+    .{ .path = "node:internal/util/comparisons", .evaluate = &node_comparisons.evaluate_comparisons },
+    .{ .path = "node:internal/commonjs", .evaluate = &node_commonjs.evaluate_commonjs },
+    .{ .path = "node:internal/util/parse_args/utils", .evaluate = &node_parse_args_utils.evaluate_parse_args_utils },
+    .{ .path = "node:internal/util/parse_args/parse_args", .evaluate = &node_parse_args.evaluate_parse_args },
+    .{ .path = "node:util", .evaluate = &node_util.evaluate_util },
+    .{ .path = "node:dns", .evaluate = &node_dns.evaluate_dns },
+    .{ .path = "node:dns/promises", .evaluate = &node_dns.evaluate_dns_promises },
+    .{ .path = "node:child_process", .evaluate = &node_child_process.evaluate_child_process },
+    .{ .path = "node:cluster", .evaluate = &node_cluster.evaluate_cluster },
+    .{ .path = "node:test", .evaluate = &node_test.evaluate_test },
+    .{ .path = "node:sqlite", .evaluate = &node_sqlite.evaluate_sqlite },
+    .{ .path = "node:zlib", .evaluate = &node_zlib.evaluate_zlib },
+    .{ .path = "node:http", .evaluate = &node_http.evaluate_http },
+    .{ .path = "node:https", .evaluate = &node_http.evaluate_https },
+    .{ .path = "node:internal/histogram", .evaluate = &node_histogram.evaluate_histogram },
+    .{ .path = "node:sea", .evaluate = &node_sea.evaluate_sea },
+    .{ .path = "node:trace_events", .evaluate = &node_trace_events.evaluate_trace_events },
+    .{ .path = "node:worker_threads", .evaluate = &node_worker_threads.evaluate_worker_threads },
+    .{ .path = "node:internal/globals/messaging", .evaluate = &node_messaging.evaluate_messaging },
+    .{ .path = "node:internal/globals/webstorage", .evaluate = &node_webstorage.evaluate_webstorage },
+    .{ .path = "node:internal/globals/navigator", .evaluate = &node_navigator.evaluate_navigator },
+    .{ .path = "node:internal/globals/performance", .evaluate = &node_perf_hooks.evaluate_performance_globals },
+    .{ .path = "node:perf_hooks", .evaluate = &node_perf_hooks.evaluate_perf_hooks },
+    .{ .path = "node:tty", .evaluate = &node_tty.evaluate_tty },
+    .{ .path = "node:readline", .evaluate = &node_readline.evaluate_readline },
+    .{ .path = "node:readline/promises", .evaluate = &node_readline.evaluate_readline_promises },
+    .{ .path = "node:util/types", .evaluate = &evaluate_util_types },
+    .{ .path = "node:v8", .evaluate = &node_v8.evaluate_v8 },
+};
+
+//
+// Evaluates node:path/posix, the posix half of node:path.
+//
+pub fn evaluate_path_half_posix(rt: *Runtime, index: u64) Thrown!void {
+    return evaluate_path_half(rt, index, "posix");
+}
+
+//
+// Evaluates node:path/win32, the win32 half of node:path.
+//
+pub fn evaluate_path_half_win32(rt: *Runtime, index: u64) Thrown!void {
+    return evaluate_path_half(rt, index, "win32");
+}
+
+//
 // Evaluates the native built-in module at `index`: fills its export cells with the values its
 // implementation makes and returns undefined, or throws what making them threw. The module's
 // dependencies have evaluated already, as its static requests. A path with no implementation
@@ -106,182 +231,28 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
     const path = program_info.path_of(module_records.info_of(rt, index));
     assert(path.len > 0);
     assert(std.mem.startsWith(u8, path, "node:"));
-    if (std.mem.eql(u8, path, "node:internal/globals/buffer")) {
-        try evaluate_globals_buffer(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/util/colors")) {
-        try evaluate_colors(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/assert/myers_diff")) {
-        try node_diff.evaluate_myers_diff(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/util/diff")) {
-        try node_diff.evaluate_util_diff(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/globals/dom-exception")) {
-        try node_dom_exception.evaluate_dom_exception(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/globals/event-target")) {
-        try node_event_target.evaluate_event_target(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/globals/encoding")) {
-        try node_encoding.evaluate_globals_encoding(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/encoding")) {
-        try node_encoding.evaluate_encoding(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/encoding/single-byte")) {
-        try node_encoding_single_byte.evaluate_single_byte(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/encoding/util")) {
-        try node_encoding_util.evaluate_encoding_util(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/globals/clone")) {
-        try node_clone.evaluate_clone(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/globals/fetch")) {
-        try node_fetch.evaluate_fetch(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/globals/abort")) {
-        try node_abort.evaluate_abort(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/globals/process")) {
-        try node_globals_process.evaluate_process(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/primordials")) {
-        try node_primordials.evaluate_primordials(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/process/finalization")) {
-        try node_process_finalization.evaluate_finalization(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/process/warning")) {
-        try node_warnings.evaluate_warning(rt, index);
-    } else if (std.mem.eql(u8, path, "node:module")) {
-        try evaluate_module(rt, index);
-    } else if (std.mem.eql(u8, path, "node:buffer")) {
-        try node_buffer_module.evaluate_buffer_module(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/buffer")) {
-        try node_internal_buffer.evaluate_internal_buffer(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/buffer-binding")) {
-        try node_buffer_binding.evaluate_buffer_binding(rt, index);
-    } else if (std.mem.eql(u8, path, "node:path")) {
-        try node_path.evaluate_path(rt, index);
-    } else if (std.mem.eql(u8, path, "node:path/posix")) {
-        try evaluate_path_half(rt, index, "posix");
-    } else if (std.mem.eql(u8, path, "node:path/win32")) {
-        try evaluate_path_half(rt, index, "win32");
-    } else if (std.mem.eql(u8, path, "node:timers")) {
-        try evaluate_timers(rt, index);
-    } else if (std.mem.eql(u8, path, "node:async_hooks")) {
-        try node_async_hooks.evaluate_async_hooks(rt, index);
-    } else if (std.mem.eql(u8, path, "node:assert")) {
-        try node_assert.evaluate_assert(rt, index);
-    } else if (std.mem.eql(u8, path, "node:assert/strict")) {
-        try node_assert.evaluate_assert_strict(rt, index);
-    } else if (std.mem.eql(u8, path, "node:process")) {
-        try node_process_module.evaluate_process_module(rt, index);
-    } else if (std.mem.eql(u8, path, "node:stream")) {
-        try node_stream.evaluate_stream(rt, index);
-    } else if (std.mem.eql(u8, path, "node:stream/promises")) {
-        try node_stream.evaluate_stream_promises(rt, index);
-    } else if (std.mem.eql(u8, path, "node:stream/consumers")) {
-        try node_stream.evaluate_stream_consumers(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/globals/web-streams")) {
-        try node_web_streams.evaluate_web_stream_globals(rt, index);
-    } else if (std.mem.eql(u8, path, "node:stream/web")) {
-        try node_web_streams.evaluate_stream_web(rt, index);
-    } else if (std.mem.eql(u8, path, "node:string_decoder")) {
-        try node_string_decoder.evaluate_string_decoder(rt, index);
-    } else if (std.mem.eql(u8, path, "node:timers/promises")) {
-        try node_timers_promises.evaluate_timers_promises(rt, index);
-    } else if (std.mem.eql(u8, path, "node:events")) {
-        try node_events.evaluate_events(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/globals/url")) {
-        try node_url.evaluate_url_globals(rt, index);
-    } else if (std.mem.eql(u8, path, "node:url")) {
-        try node_url.evaluate_url_module(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/globals/crypto")) {
-        try node_crypto.evaluate_crypto_globals(rt, index);
-    } else if (std.mem.eql(u8, path, "node:crypto")) {
-        try node_crypto.evaluate_crypto(rt, index);
-    } else if (std.mem.eql(u8, path, "node:diagnostics_channel")) {
-        try node_diagnostics_channel.evaluate_diagnostics_channel(rt, index);
-    } else if (std.mem.eql(u8, path, "node:console")) {
-        try evaluate_console(rt, index);
-    } else if (std.mem.eql(u8, path, "node:net")) {
-        try node_net.evaluate_net(rt, index);
-    } else if (std.mem.eql(u8, path, "node:dgram")) {
-        try node_dgram.evaluate_dgram(rt, index);
-    } else if (std.mem.eql(u8, path, "node:http2")) {
-        try node_http2.evaluate_http2(rt, index);
-    } else if (std.mem.eql(u8, path, "node:os")) {
-        try node_os.evaluate_os(rt, index);
-    } else if (std.mem.eql(u8, path, "node:fs")) {
-        try node_fs.evaluate_fs(rt, index);
-    } else if (std.mem.eql(u8, path, "node:fs/promises")) {
-        try node_fs.evaluate_fs_promises(rt, index);
-    } else if (std.mem.eql(u8, path, "node:querystring")) {
-        try node_querystring.evaluate_querystring(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/util/types")) {
-        try node_util_types.evaluate_internal_util_types(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/fixed_queue")) {
-        try @import("node-internal-fixed-queue.zig").evaluate_fixed_queue(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/util/debounce")) {
-        try node_debounce.evaluate_debounce(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/util/throttle")) {
-        try node_throttle.evaluate_throttle(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/errors")) {
-        try node_errors.evaluate_errors(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/mime")) {
-        try node_mime.evaluate_mime(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/typescript-decorators")) {
-        try node_typescript_decorators.evaluate_typescript_decorators(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/util/comparisons")) {
-        try node_comparisons.evaluate_comparisons(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/commonjs")) {
-        try node_commonjs.evaluate_commonjs(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/util/parse_args/utils")) {
-        try node_parse_args_utils.evaluate_parse_args_utils(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/util/parse_args/parse_args")) {
-        try node_parse_args.evaluate_parse_args(rt, index);
-    } else if (std.mem.eql(u8, path, "node:util")) {
-        try node_util.evaluate_util(rt, index);
-    } else if (std.mem.eql(u8, path, "node:dns")) {
-        try node_dns.evaluate_dns(rt, index);
-    } else if (std.mem.eql(u8, path, "node:dns/promises")) {
-        try node_dns.evaluate_dns_promises(rt, index);
-    } else if (std.mem.eql(u8, path, "node:child_process")) {
-        try node_child_process.evaluate_child_process(rt, index);
-    } else if (std.mem.eql(u8, path, "node:cluster")) {
-        try node_cluster.evaluate_cluster(rt, index);
-    } else if (std.mem.eql(u8, path, "node:test")) {
-        try node_test.evaluate_test(rt, index);
-    } else if (std.mem.eql(u8, path, "node:sqlite")) {
-        try node_sqlite.evaluate_sqlite(rt, index);
-    } else if (std.mem.eql(u8, path, "node:zlib")) {
-        try node_zlib.evaluate_zlib(rt, index);
-    } else if (std.mem.eql(u8, path, "node:http")) {
-        try node_http.evaluate_http(rt, index);
-    } else if (std.mem.eql(u8, path, "node:https")) {
-        try node_http.evaluate_https(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/histogram")) {
-        try node_histogram.evaluate_histogram(rt, index);
-    } else if (std.mem.eql(u8, path, "node:sea")) {
-        try node_sea.evaluate_sea(rt, index);
-    } else if (std.mem.eql(u8, path, "node:trace_events")) {
-        try node_trace_events.evaluate_trace_events(rt, index);
-    } else if (std.mem.eql(u8, path, "node:worker_threads")) {
-        try node_worker_threads.evaluate_worker_threads(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/globals/messaging")) {
-        try node_messaging.evaluate_messaging(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/globals/webstorage")) {
-        try node_webstorage.evaluate_webstorage(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/globals/navigator")) {
-        try node_navigator.evaluate_navigator(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/globals/performance")) {
-        try node_perf_hooks.evaluate_performance_globals(rt, index);
-    } else if (std.mem.eql(u8, path, "node:perf_hooks")) {
-        try node_perf_hooks.evaluate_perf_hooks(rt, index);
-    } else if (std.mem.eql(u8, path, "node:tty")) {
-        try node_tty.evaluate_tty(rt, index);
-    } else if (std.mem.eql(u8, path, "node:readline")) {
-        try node_readline.evaluate_readline(rt, index);
-    } else if (std.mem.eql(u8, path, "node:readline/promises")) {
-        try node_readline.evaluate_readline_promises(rt, index);
-    } else if (std.mem.eql(u8, path, "node:util/types")) {
-        try evaluate_util_types(rt, index);
-    } else if (std.mem.eql(u8, path, "node:v8")) {
-        try node_v8.evaluate_v8(rt, index);
-    } else {
-        return errors.throw_type_error(
-            rt,
-            "The native built-in module has no implementation in the runtime.",
-        );
+    for (native_evaluators) |entry| {
+        if (std.mem.eql(u8, path, entry.path)) {
+            try entry.evaluate(rt, index);
+            return undefined_value;
+        }
     }
+    return errors.throw_type_error(
+        rt,
+        "The native built-in module has no implementation in the runtime.",
+    );
+}
+
+//
+// Evaluates the native built-in module at `index` with `evaluate`, its own implementation, as
+// its runtime function jsn_native_module_evaluate:<path> does, and returns undefined.
+//
+pub fn evaluate_native_entry(
+    rt: *Runtime,
+    index: u64,
+    evaluate: *const fn (rt: *Runtime, index: u64) Thrown!void,
+) Thrown!Value {
+    try evaluate(rt, index);
     return undefined_value;
 }
 

@@ -113,10 +113,10 @@ pub fn build(b: *std.Build) void {
         .use_llvm = true,
     });
     runtime_tests.stack_size = 16 * 1024 * 1024;
-    link_zlib(b, runtime_tests, false);
-    link_brotli(b, runtime_tests, false);
-    link_zstd(b, runtime_tests, false);
-    link_hdr_histogram(b, runtime_tests, false);
+    _ = link_zlib(b, runtime_tests, false);
+    _ = link_brotli(b, runtime_tests, false);
+    _ = link_zstd(b, runtime_tests, false);
+    _ = link_hdr_histogram(b, runtime_tests, false);
     b.installArtifact(runtime_tests);
     const test_step = b.step("test", "Run every unit test of the compiler and the runtime.");
     test_step.dependOn(&b.addRunArtifact(unit_tests).step);
@@ -265,10 +265,10 @@ pub fn add_test_file_step(
         .use_llvm = true,
     });
     file_tests.stack_size = 16 * 1024 * 1024;
-    link_zlib(b, file_tests, false);
-    link_brotli(b, file_tests, false);
-    link_zstd(b, file_tests, false);
-    link_hdr_histogram(b, file_tests, false);
+    _ = link_zlib(b, file_tests, false);
+    _ = link_brotli(b, file_tests, false);
+    _ = link_zstd(b, file_tests, false);
+    _ = link_hdr_histogram(b, file_tests, false);
     step.dependOn(&b.addRunArtifact(file_tests).step);
 }
 
@@ -418,7 +418,7 @@ pub const zlib_sources = [_][]const u8{
 // settings; for a unit test binary for the host. zlib is always optimized, whatever -Doptimize
 // says: its C is not built for the undefined-behaviour checks a debug build adds.
 //
-pub fn link_zlib(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) void {
+pub fn link_zlib(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) *std.Build.Step.Compile {
     const resolved = artifact.root_module.resolved_target.?;
     const target = resolved.result;
     const module = b.createModule(.{
@@ -436,8 +436,12 @@ pub fn link_zlib(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) 
     module.addIncludePath(release);
     module.addCMacro("Z_SOLO", "1");
     // Stack probes on x86_64 images, for the reason stack_check_of gives.
+    // A runtime image gets each function and each piece of data in a section of its own, so the
+    // linker keeps only those a program reaches (docs/tree-shaking.md).
     const flags: []const []const u8 = if (image and stack_check_of(target.cpu.arch))
-        &.{ "-std=c11", "-fstack-clash-protection" }
+        &.{ "-std=c11", "-ffunction-sections", "-fdata-sections", "-fstack-clash-protection" }
+    else if (image)
+        &.{ "-std=c11", "-ffunction-sections", "-fdata-sections" }
     else
         &.{"-std=c11"};
     module.addCSourceFiles(.{
@@ -452,6 +456,7 @@ pub fn link_zlib(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) 
     });
     artifact.root_module.linkLibrary(library);
     artifact.root_module.addIncludePath(release);
+    return library;
 }
 
 //
@@ -533,9 +538,9 @@ pub const zstd_sources = [_][]const u8{
 // static library, for node:zlib's BrotliEncoder and BrotliDecoder handles (docs/zlib.md), with
 // node's settings. See link_c_library for the C library brotli calls into.
 //
-pub fn link_brotli(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) void {
+pub fn link_brotli(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) *std.Build.Step.Compile {
     const release = b.dependency("brotli", .{}).path("");
-    link_c_library(b, artifact, image, "brotli", release, &brotli_sources, &.{release.path(b, "c/include")}, &.{}, &.{});
+    return link_c_library(b, artifact, image, "brotli", release, &brotli_sources, &.{release.path(b, "c/include")}, &.{}, &.{});
 }
 
 //
@@ -544,9 +549,9 @@ pub fn link_brotli(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool
 // node's defines but ZSTD_MULTITHREAD: the runtime is single-threaded (docs/worker-threads.md),
 // so zstd is built without its worker threads, as docs/zlib.md records.
 //
-pub fn link_zstd(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) void {
+pub fn link_zstd(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) *std.Build.Step.Compile {
     const release = b.dependency("zstd", .{}).path("");
-    link_c_library(b, artifact, image, "zstd", release, &zstd_sources, &.{release.path(b, "lib")}, &.{
+    return link_c_library(b, artifact, image, "zstd", release, &zstd_sources, &.{release.path(b, "lib")}, &.{
         .{ "XXH_NAMESPACE", "ZSTD_" },
         .{ "ZSTD_DISABLE_ASM", "1" },
     }, &.{});
@@ -570,9 +575,9 @@ pub const hdr_histogram_sources = [_][]const u8{
 // fprintf and snprintf, as node never calls them. The C library functions it does call are
 // calloc, free, log, ceil, sqrt and pow; node-histogram.zig supplies pow to the image.
 //
-pub fn link_hdr_histogram(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) void {
+pub fn link_hdr_histogram(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) *std.Build.Step.Compile {
     const release = b.dependency("hdr_histogram", .{}).path("");
-    link_c_library(b, artifact, image, "hdr-histogram", release, &hdr_histogram_sources, &.{release.path(b, "include")}, &.{
+    return link_c_library(b, artifact, image, "hdr-histogram", release, &hdr_histogram_sources, &.{release.path(b, "include")}, &.{
         .{ "HDR_DISABLE_AVX2", "1" },
     }, &.{ "-ffunction-sections", "-fdata-sections" });
 }
@@ -598,7 +603,7 @@ pub fn link_c_library(
     includes: []const std.Build.LazyPath,
     macros: []const [2][]const u8,
     extra_flags: []const []const u8,
-) void {
+) *std.Build.Step.Compile {
     const resolved = artifact.root_module.resolved_target.?;
     const target = resolved.result;
     const module = b.createModule(.{
@@ -620,6 +625,9 @@ pub fn link_c_library(
     flags.append(b.allocator, "-std=c11") catch @panic("out of memory");
     flags.appendSlice(b.allocator, extra_flags) catch @panic("out of memory");
     if (image) {
+        // Each function and each piece of data in a section of its own, so the linker keeps only
+        // those a program reaches (docs/tree-shaking.md).
+        flags.appendSlice(b.allocator, &.{ "-ffunction-sections", "-fdata-sections" }) catch @panic("out of memory");
         // The image's target is freestanding, which has no C library headers, so the
         // declarations come from the musl headers Zig bundles for the processor, the processor's
         // own directory first, as Zig orders them for a musl target.
@@ -642,22 +650,26 @@ pub fn link_c_library(
     });
     artifact.root_module.linkLibrary(library);
     for (includes) |include| artifact.root_module.addIncludePath(include);
+    return library;
 }
 
 //
-// Compiles the runtime in src/runtime/ into the two runtime images and returns their paths. Each
-// image is a freestanding, position-independent static ELF executable with every jsn_ function
-// exported in its dynamic symbol table (.dynsym) and debug info and .symtab stripped, so jsn's linker can place it in an executable for any
-// operating system and find the functions by name. The images are always optimized, whatever
-// -Doptimize says, because every compiled program runs them. The options keep the code free of
-// anything an operating system would have to supply: no thread-local storage (single-threaded),
-// no stack protector (it reads a canary from thread-local storage), stack checking on
-// x86_64, so a large frame touches each of its pages in order and the guard page of a
-// Windows stack grows it instead of being jumped over (see stack_check_of), no red zone
-// (the runtime switches stacks), x18 left alone on aarch64 (macOS owns it) and the
-// baseline x86_64 processor.
-// The image's entry address is jsn_runtime_start, the function the executable's startup code
-// calls.
+// Compiles the runtime in src/runtime/ into the two runtime packages and returns their paths. Each
+// package (src/lib/runtime-pack.zig) is the runtime for one processor cut into nodes, one per
+// function, piece of data and string, with the links and relocations between them, so jsn's
+// linker can keep only what a program reaches (docs/tree-shaking.md). It is made in three steps:
+// the runtime is compiled to a static library with compiler-rt bundled in, every function and
+// every piece of data in a section of its own; `zig ld.lld -r` joins it and the C libraries it
+// uses into one relocatable object, taking from each C library only the files the runtime calls
+// into, as a static link does; and pack-runtime (src/pack-runtime.zig) turns that object into the
+// package. The runtime is always optimized, whatever -Doptimize says, because every compiled
+// program runs it. The options keep the code free of anything an operating system would have to
+// supply: no thread-local storage (single-threaded), no stack protector (it reads a canary from
+// thread-local storage), stack checking on x86_64, so a large frame touches each of its pages in
+// order and the guard page of a Windows stack grows it instead of being jumped over (see
+// stack_check_of), no red zone (the runtime switches stacks), x18 left alone on aarch64 (macOS
+// owns it) and the baseline x86_64 processor. Its code is position-independent, as the linker
+// places it at any address.
 //
 pub fn add_runtime_images(b: *std.Build) RuntimeImages {
     return .{
@@ -687,7 +699,7 @@ pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch) 
             @panic("The runtime images are built for x86_64 and aarch64.");
         },
     }
-    const image = b.addExecutable(.{
+    const image = b.addLibrary(.{
         .name = b.fmt("jsn-runtime-{s}", .{@tagName(cpu_arch)}),
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/runtime/runtime.zig"),
@@ -704,14 +716,47 @@ pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch) 
         .linkage = .static,
         .use_llvm = true,
     });
-    link_zlib(b, image, true);
-    link_brotli(b, image, true);
-    link_zstd(b, image, true);
-    link_hdr_histogram(b, image, true);
-    discard_unused_sections(image);
-    image.pie = true;
-    image.entry = .{ .symbol_name = "jsn_runtime_start" };
-    image.rdynamic = true;
-    return image.getEmittedBin();
+    image.bundle_compiler_rt = true;
+    image.link_function_sections = true;
+    image.link_data_sections = true;
+    const libraries = [_]*std.Build.Step.Compile{
+        link_zlib(b, image, true),
+        link_brotli(b, image, true),
+        link_zstd(b, image, true),
+        link_hdr_histogram(b, image, true),
+    };
+    const join = b.addSystemCommand(&.{ b.graph.zig_exe, "ld.lld", "-r", "-o" });
+    const object = join.addOutputFileArg(b.fmt("jsn-runtime-{s}.o", .{@tagName(cpu_arch)}));
+    join.addArg("--whole-archive");
+    join.addArtifactArg(image);
+    join.addArg("--no-whole-archive");
+    for (libraries) |library| join.addArtifactArg(library);
+    const pack = b.addRunArtifact(runtime_packer(b));
+    pack.addFileArg(object);
+    return pack.addOutputFileArg(b.fmt("jsn-runtime-{s}", .{@tagName(cpu_arch)}));
 }
+
+//
+// Returns pack-runtime (src/pack-runtime.zig) built for the machine that runs the build, made once
+// and shared by both processors' packages.
+//
+pub fn runtime_packer(b: *std.Build) *std.Build.Step.Compile {
+    if (packer_cache) |packer| return packer;
+    const packer = b.addExecutable(.{
+        .name = "pack-runtime",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/pack-runtime.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseFast,
+        }),
+        .use_llvm = true,
+    });
+    packer_cache = packer;
+    return packer;
+}
+
+//
+// pack-runtime once runtime_packer has made it.
+//
+var packer_cache: ?*std.Build.Step.Compile = null;
 

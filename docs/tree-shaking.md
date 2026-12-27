@@ -1,6 +1,40 @@
 # Tree shaking the runtime
 
-This is the plan for leaving unused parts of the runtime out of an executable. None of it is built yet: hello world is 12.9 MB to 14.5 MB, depending on the target (27 December 2026), because every executable holds the whole runtime.
+This is the plan for leaving unused parts of the runtime out of an executable, and how far it is built. The linker now keeps only the runtime code and data a program reaches through the runtime's own references: hello world went from 14.4 MB to 16.2 MB, depending on the target, to 3.3 MB to 3.5 MB (27 December 2026), as an ES module and as CommonJS. What is still in it comes mostly from startup, which creates every ECMAScript built-in whatever the program uses; the stages below take that out. [How it works now](#how-it-works-now) describes what is built.
+
+## How it works now
+
+```mermaid
+flowchart LR
+    runtime["src/runtime, compiled with each function and piece of data in a section of its own"] --> join["zig ld.lld -r, with compiler-rt and the C libraries"]
+    join --> packer["pack-runtime (src/pack-runtime.zig)"]
+    packer --> package["runtime package, built into jsn"]
+    package --> shake["link_program shakes it (runtime-shake.zig)"]
+    shake --> exe["executable: the kept nodes, patched as they are written"]
+```
+
+- **The runtime package.** `build.zig` compiles the runtime for each processor into a static library with compiler-rt bundled in (`bundle_compiler_rt`), every function and every piece of data in a section of its own, and the C libraries (zlib, brotli, zstd, HdrHistogram_c) with `-ffunction-sections -fdata-sections`. `zig ld.lld -r` joins them into one relocatable object, taking from each C library only the files the runtime calls into. `src/pack-runtime.zig`, a build tool that never goes into `jsn`, turns that object into the runtime package (`src/lib/runtime-pack.zig` gives the format): each allocated section becomes a node, each string of a section of mergeable strings a node of its own, each relocation a 16-byte record aimed at the node that holds its target, and each node lists the nodes it refers to. A reference through a global offset table gets an 8-byte node that holds the address, so the linker needs no table of its own. The exported symbols are sorted by name for a binary search. `jsn` carries both packages, so it is still one self-contained file.
+- **Shaking.** `link_program` in `src/lib/linker.zig` takes the roots: `jsn_runtime_start` and every runtime function the program's code calls, whose code relocations hold the index of the symbol in the package. `shake_runtime` in `src/lib/runtime-shake.zig` follows the nodes' references from them, then lays the kept nodes out in package order, which is read-only data, code, then writable data and bss, each segment on its own page. Nodes that follow each other in the package and are both kept stay as far apart as there, so a run of them is one slice of the package; the packer pads each node's bytes to its alignment so that this holds.
+- **Writing.** Each run of kept nodes becomes one part of the executable that borrows the package's bytes and carries its patches (`Patch` in `src/lib/executable.zig`), which `part_bytes` applies as the part is read, so the compile holds no copy of the runtime. The pages it reads are released, as the whole runtime image's were. An absolute address in writable data is also listed for the loader, as before. A call to an undefined weak symbol, which zstd makes only after finding the symbol's address zero, goes to the next instruction, as the ELF ABIs have a linker do.
+- **Node.js modules.** Each native built-in module has its own runtime function, `jsn_native_module_evaluate:` and its module path, which `exports.zig` exports for each entry of `native_evaluators` in `node-modules.zig` and which the module's body calls (`NativeModule.entry`). So an executable holds the implementations of the modules its program loads and no others. `jsn_native_module_evaluate`, which finds the implementation by path, is still exported, for nothing in a compiled program to call.
+- **The listing.** `jsn --runtime-parts <source.js> <executable>` compiles as usual and prints, on standard output, each part of the runtime the executable holds, the largest first, with its size and the chain of references that reached it, back to the runtime function the program's code calls and the module that calls it, or to `jsn_runtime_start` (`src/lib/runtime-report.zig`).
+- **Measured.** Hello world, `console.log("Hello, world!")`, on 27 December 2026:
+
+  | Target | ES module, before | ES module, after | CommonJS, before | CommonJS, after |
+  | --- | --- | --- | --- | --- |
+  | x86_64-linux | 15,888,624 | 3,387,632 | 15,890,192 | 3,548,944 |
+  | aarch64-linux | 14,352,624 | 3,277,040 | 14,354,192 | 3,409,680 |
+  | x86_64-macos | 16,232,544 | 3,493,536 | 16,236,672 | 3,658,656 |
+  | aarch64-macos | 14,734,080 | 3,439,872 | 14,734,080 | 3,571,968 |
+  | x86_64-windows | 15,898,112 | 3,397,120 | 15,899,648 | 3,558,400 |
+
+  The sizes are in bytes.   `jsn` grew from 39.5 MB to 54.0 MB, because a package holds the relocations and the links an image did not need.
+
+What stage 1 found, which differs from the plan as first written:
+
+- The runtime's code reaches itself only through relocations, so the links between functions, data and strings come from the object file itself, and the graph file is needed only for what relocations cannot show: the built-ins and names runtime code finds by number or text, which stage 5 on needs.
+- An unoptimized build of the runtime fails to compile, because the collector's register spill in `gc.zig` uses an operand only an optimized build accepts. An optimized build with each function in its own section gives the links instead.
+- Zig leaves the helper's empty relocation, `R_X86_64_NONE` or `R_AARCH64_NONE`, in the calling function on both processors, as clang did.
 
 ## The rule
 
@@ -78,10 +112,10 @@ Today runtime code finds built-ins by number (`intrinsic(rt, .map_prototype)`) a
 
 Each stage ships on its own with every test passing.
 
-- [ ] **1. Measure, then decide.** Build the runtime with its relocations kept. List what hello world reaches, by size and by chain, and what programs with `value[name]`, `globalThis[name]` and `require(name)` reach. Measure what the graph and the relocations add to `jsn`. Prove the helper's relocation and the unoptimized check build in Zig on both processors. End with a yes or no on 1 MB. On a no, stop and report the numbers.
+- [x] **1. Measure, then decide.** Done: 1 MB is reachable, at about 0.5 MB of runtime once startup creates only the built-ins a program uses, by the relocations of an optimized build with startup's built-ins cut. Build the runtime with its relocations kept. List what hello world reaches, by size and by chain, and what programs with `value[name]`, `globalThis[name]` and `require(name)` reach. Measure what the graph and the relocations add to `jsn`. Prove the helper's relocation and the unoptimized check build in Zig on both processors. End with a yes or no on 1 MB. On a no, stop and report the numbers.
 - [ ] **2. Record the references.** Move every fixed lookup to the helper.
 - [ ] **3. Make the graph.** Generate the file once, with a throwaway script that is not committed. Add the check, the commit hook and a user guide, linked from the README, on reading the graph, changing it and what each error means.
-- [ ] **4. Shake in the linker.** `src/lib/linker.zig` follows the graph and writes only what is reached, one platform layer and its system imports included. Add the compiler command that lists the included runtime parts with their sizes and why each is there, document it in the README, and add a test that every part in an executable has a chain. Each Node.js module gets its own entry in place of `evaluate_native_module`, which refers to all of them, and `require(name)` works as in node. The compile time and memory targets do not change.
+- [ ] **4. Shake in the linker.** Built: the package, the shake, writing the kept nodes, an entry per Node.js module and `--runtime-parts`. Still to do: one platform layer and its imports per target, `require(name)` with a computed name, and the chain back to the file and line in the program. `src/lib/linker.zig` follows the graph and writes only what is reached, one platform layer and its system imports included. Add the compiler command that lists the included runtime parts with their sizes and why each is there, document it in the README, and add a test that every part in an executable has a chain. Each Node.js module gets its own entry in place of `evaluate_native_module`, which refers to all of them, and `require(name)` works as in node. The compile time and memory targets do not change.
 - [ ] **5. Drop unused built-ins.** The compiler records each module's names, syntax and wildcards, and the linker joins them. Replace `install_builtins`, which creates every built-in at startup, with an entry per built-in.
 - [ ] **6. Cut links.** Printing, the garbage collector and the event loop name built-ins directly, and `console.log` reads `process`. Each kept built-in registers its own part instead. Promises, the event loop and the printing of every other kind of value leave startup.
 - [ ] **7. Drop unused members,** one by one, by name. `node:internal/primordials`, which copies every built-in for `node:buffer`, is shaken the same way.

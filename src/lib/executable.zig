@@ -36,6 +36,41 @@ pub const Part = struct {
     // how much memory the compile holds.
     //
     releasable: bool = false,
+
+    //
+    // The changes to make to the bytes as they are read, in offset order: the relocations of the
+    // runtime's code and data that the linker works out for where the runtime lands, so a part
+    // can borrow the runtime package's bytes unchanged. Borrowed.
+    //
+    patches: []const Patch = &.{},
+
+    //
+    // For a releasable part, the read-only bytes of the compiler's own file the part's bytes lie
+    // in, which may all be released: the reader lets go of every page wholly inside them that it
+    // has read, even one that holds bytes of other parts, which the system reads again from the
+    // file when they are needed. Empty to release only pages wholly inside the part's own bytes.
+    //
+    release_bounds: []const u8 = &.{},
+};
+
+//
+// One change to a part's bytes, made as they are read.
+//
+pub const Patch = struct {
+    //
+    // The offset in the part of the first byte it changes.
+    //
+    offset: u32,
+
+    //
+    // How many bytes it changes, at most 8.
+    //
+    size: u8,
+
+    //
+    // The new bytes, little-endian, in the low `size` bytes.
+    //
+    value: u64,
 };
 
 //
@@ -94,6 +129,11 @@ pub const Executable = struct {
     owned: std.ArrayList([]u8) = .empty,
 
     //
+    // The patch lists the executable owns, which parts point into.
+    //
+    owned_patches: std.ArrayList([]Patch) = .empty,
+
+    //
     // The size of the file, at least the end of the last part.
     //
     size: u64 = 0,
@@ -109,6 +149,10 @@ pub fn free_executable(gpa: Allocator, executable: *Executable) void {
         gpa.free(buffer);
     }
     executable.owned.deinit(gpa);
+    for (executable.owned_patches.items) |patches| {
+        gpa.free(patches);
+    }
+    executable.owned_patches.deinit(gpa);
     executable.parts.deinit(gpa);
     executable.* = undefined;
 }
@@ -154,6 +198,29 @@ pub fn add_releasable_part(
 }
 
 //
+// Adds a releasable part, as add_releasable_part does, whose bytes `patches` change as they are
+// read and whose reads release pages anywhere in `release_bounds`, which holds `bytes`.
+//
+pub fn add_patched_part(
+    gpa: Allocator,
+    executable: *Executable,
+    offset: u64,
+    bytes: []const u8,
+    patches: []const Patch,
+    release_bounds: []const u8,
+) Allocator.Error!void {
+    assert(@intFromPtr(bytes.ptr) >= @intFromPtr(release_bounds.ptr));
+    assert(@intFromPtr(bytes.ptr) + bytes.len <= @intFromPtr(release_bounds.ptr) + release_bounds.len);
+
+    try add_releasable_part(gpa, executable, offset, bytes);
+    if (bytes.len > 0) {
+        const part = &executable.parts.items[executable.parts.items.len - 1];
+        part.patches = patches;
+        part.release_bounds = release_bounds;
+    }
+}
+
+//
 // Is the most bytes of a releasable part that write_executable and the other readers take at
 // once, so a compile holds no more than this much of the runtime image in memory at a time.
 //
@@ -169,12 +236,48 @@ pub fn part_bytes(part: *const Part, start: usize, buffer: []u8) []const u8 {
     assert(start + buffer.len <= part.bytes.len);
 
     const bytes = part.bytes[start..][0..buffer.len];
-    if (!part.releasable) {
+    if (!part.releasable and part.patches.len == 0) {
         return bytes;
     }
-    copy_built_in(bytes, buffer);
-    release_read_bytes(part, start, start + buffer.len);
+    if (part.releasable) {
+        copy_built_in(bytes, buffer);
+        release_read_bytes(part, start, start + buffer.len);
+    } else {
+        @memcpy(buffer, bytes);
+    }
+    apply_patches(part.patches, start, buffer);
     return buffer;
+}
+
+//
+// Makes the changes of `patches`, sorted by offset, that fall in the bytes `buffer` holds, which
+// start at `start` in their part. A patch that only partly falls in them changes the bytes that
+// do.
+//
+pub fn apply_patches(patches: []const Patch, start: usize, buffer: []u8) void {
+    if (patches.len == 0) return;
+    const end = start + buffer.len;
+    // The first patch that could reach `start`: one that starts at most 7 bytes before it.
+    var low: usize = 0;
+    var high: usize = patches.len;
+    while (low < high) {
+        const middle = low + (high - low) / 2;
+        if (@as(usize, patches[middle].offset) + 8 <= start) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    var index = low;
+    while (index < patches.len and patches[index].offset < end) : (index += 1) {
+        const patch = patches[index];
+        var byte: usize = 0;
+        while (byte < patch.size) : (byte += 1) {
+            const at = @as(usize, patch.offset) + byte;
+            if (at < start or at >= end) continue;
+            buffer[at - start] = @truncate(patch.value >> @intCast(8 * byte));
+        }
+    }
 }
 
 //
@@ -222,13 +325,27 @@ pub fn release_read_bytes(part: *const Part, start: usize, stop: usize) void {
     if (!part.releasable) {
         return;
     }
+    const area = if (part.release_bounds.len > 0) part.release_bounds else part.bytes;
+    const into = @intFromPtr(part.bytes.ptr) - @intFromPtr(area.ptr);
     const range = released_range(
-        @intFromPtr(part.bytes.ptr),
-        part.bytes.len,
-        start,
-        stop,
+        @intFromPtr(area.ptr),
+        area.len,
+        into + start,
+        into + stop,
         std.heap.pageSize(),
     );
+    if (range.length > 0) {
+        release_pages(range.address, range.length);
+    }
+}
+
+//
+// Releases every page wholly inside `bytes`, read-only memory of the compiler's own file, such as
+// the runtime package's tables the linker has finished reading, so they no longer count in the
+// compile's memory. The system reads them again from the file if they are needed.
+//
+pub fn release_built_in(bytes: []const u8) void {
+    const range = released_range(@intFromPtr(bytes.ptr), bytes.len, 0, bytes.len, std.heap.pageSize());
     if (range.length > 0) {
         release_pages(range.address, range.length);
     }
@@ -313,6 +430,17 @@ extern "kernel32" fn VirtualUnlock(
     address: ?*anyopaque,
     size: usize,
 ) callconv(.winapi) std.os.windows.BOOL;
+
+//
+// Hands `patches`, allocated with `gpa`, to the executable, which frees it with the executable.
+// It frees `patches` at once when it cannot keep it.
+//
+pub fn own_patches(gpa: Allocator, executable: *Executable, patches: []Patch) Allocator.Error!void {
+    executable.owned_patches.append(gpa, patches) catch |err| {
+        gpa.free(patches);
+        return err;
+    };
+}
 
 //
 // Hands `buffer`, allocated with `gpa`, to the executable, which frees it with the executable.
@@ -409,11 +537,12 @@ pub fn write_executable(
     for (executable.parts.items) |*part| {
         assert(part.offset >= offset);
         try writer.splatByteAll(0, @intCast(part.offset - offset));
-        const chunk_length = if (part.releasable) release_chunk_length else write_chunk_length;
+        const is_copied = part.releasable or part.patches.len > 0;
+        const chunk_length = if (is_copied) release_chunk_length else write_chunk_length;
         var written: usize = 0;
         while (written < part.bytes.len) {
             const chunk_end = @min(written + chunk_length, part.bytes.len);
-            if (part.releasable) {
+            if (is_copied) {
                 try writer.writeAll(part_bytes(part, written, buffer[0 .. chunk_end - written]));
             } else {
                 try writer.writeAll(part.bytes[written..chunk_end]);

@@ -11,6 +11,7 @@ const main_module = @import("main.zig");
 const compiler = @import("lib/compiler.zig");
 const executable_module = @import("lib/executable.zig");
 const runtime_image = @import("lib/runtime-image.zig");
+const runtime_pack = @import("lib/runtime-pack.zig");
 const target_module = @import("lib/target.zig");
 
 const expect = std.testing.expect;
@@ -145,13 +146,13 @@ test "run writes the executable" {
         .io = std.testing.io,
         .directory = temporary.dir,
     };
-    var image: runtime_image.RuntimeImage = undefined;
     var image_bytes: []const u8 = runtime_libraries.x86_64;
     if (target_module.target_processor(target_module.host_target) == .aarch64) {
         image_bytes = runtime_libraries.aarch64;
     }
-    try runtime_image.read_runtime_image(std.testing.allocator, image_bytes, &image);
-    defer runtime_image.free_runtime_image(std.testing.allocator, &image);
+    var pack: runtime_pack.RuntimePack = undefined;
+    try runtime_pack.read_runtime_pack(image_bytes, &pack);
+    const image = runtime_image.from_pack(&pack);
     var expected: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer expected.deinit();
     var base_buffer: [std.fs.max_path_bytes]u8 = undefined;
@@ -374,8 +375,8 @@ test "run prints the usage for the wrong arguments" {
     const too_few = try run_in(temporary.dir, &.{"jsn"});
     try expectEqual(2, too_few.exit_code);
     try expectEqualStrings(
-        "Usage: jsn [--parallel <count>] [--target <target>] [--timings] <source.js> " ++
-            "<executable>\n" ++
+        "Usage: jsn [--parallel <count>] [--target <target>] [--timings] [--runtime-parts] " ++
+            "<source.js> <executable>\n" ++
             "       jsn --parse <source.js>\n" ++
             "Compiles the JavaScript program whose entry module is <source.js> into the " ++
             "executable\n<executable>, or with --parse prints the syntax tree of " ++
@@ -383,7 +384,9 @@ test "run prints the usage for the wrong arguments" {
             "<target> is the platform to write it for: x86_64-linux, aarch64-linux, " ++
             "x86_64-macos,\naarch64-macos or x86_64-windows. The default is " ++
             "the platform jsn runs on.\n" ++
-            "--timings prints how long each stage of the compile took on standard error.\n",
+            "--timings prints how long each stage of the compile took on standard error.\n" ++
+            "--runtime-parts prints each part of the runtime the executable holds, with its " ++
+            "size and\nwhy it is there, on standard output.\n",
         stderr_text(&too_few),
     );
     try expectEqualStrings("", stdout_text(&too_few));
@@ -739,16 +742,17 @@ test "__run_runtime_library_of gives each processor's library" {
 }
 
 //
-// Checks the runtime libraries built into the compiler are the images of their processors:
-// ELF files read_runtime_image accepts, each for its own processor.
+// Checks the runtime libraries built into the compiler are the packages of their processors:
+// runtime packages read_runtime_pack accepts, each for its own processor, that export
+// jsn_runtime_start.
 //
-test "the built-in runtime libraries are each processor's runtime image" {
+test "the built-in runtime libraries are each processor's runtime package" {
     inline for (.{ .{ runtime_libraries.x86_64, target_module.Processor.x86_64 }, .{ runtime_libraries.aarch64, target_module.Processor.aarch64 } }) |entry| {
-        try expectEqualSlices(u8, std.elf.MAGIC, entry[0][0..4]);
-        var image: runtime_image.RuntimeImage = undefined;
-        try runtime_image.read_runtime_image(std.testing.allocator, entry[0], &image);
-        defer runtime_image.free_runtime_image(std.testing.allocator, &image);
-        try expectEqual(entry[1], image.processor);
+        try expectEqualSlices(u8, &runtime_pack.magic, entry[0][0..8]);
+        var pack: runtime_pack.RuntimePack = undefined;
+        try runtime_pack.read_runtime_pack(entry[0], &pack);
+        try expectEqual(entry[1], pack.processor);
+        try std.testing.expect(runtime_pack.find_symbol(&pack, "jsn_runtime_start") != null);
     }
     try expectEqual(runtime_libraries.x86_64.ptr, main_module.built_in_runtime_libraries.x86_64.ptr);
     try expectEqual(runtime_libraries.aarch64.ptr, main_module.built_in_runtime_libraries.aarch64.ptr);
@@ -1094,4 +1098,35 @@ test "base_directory_of gives the absolute path of a directory" {
     var current_buffer: [std.fs.max_path_bytes]u8 = undefined;
     const current = main_module.base_directory_of(std.testing.io, std.Io.Dir.cwd(), &current_buffer);
     try std.testing.expect(std.mem.startsWith(u8, current.?, "/"));
+}
+
+//
+// Checks `--runtime-parts` is read once, in any place among the options, and that run then
+// lists the runtime parts of the executable it writes, each with its size and why it is there.
+//
+test "run lists the runtime parts with --runtime-parts" {
+    const parts = try parse_arguments(&.{ "jsn", "--runtime-parts", "--timings", "a.js", "a" });
+    try std.testing.expect(parts.runtime_parts);
+    try std.testing.expect(parts.timings);
+    try std.testing.expect(!(try parse_arguments(&.{ "jsn", "a.js", "a" })).runtime_parts);
+    try std.testing.expectError(
+        error.WrongArgumentCount,
+        parse_arguments(&.{ "jsn", "--runtime-parts", "--runtime-parts", "a.js", "a" }),
+    );
+
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "hello.js",
+        .data = hello_source,
+    });
+    const result = try run_in(temporary.dir, &.{ "jsn", "--runtime-parts", "hello.js", "hello" });
+    try expectEqual(0, result.exit_code);
+    // The test's standard output holds only the start of the listing: its heading, then the
+    // largest part, which startup reaches.
+    const listing = stdout_text(&result);
+    const heading_end = std.mem.indexOfScalar(u8, listing, '\n').?;
+    try std.testing.expect(std.mem.endsWith(u8, listing[0..heading_end], " bytes, in the executable for " ++ comptime target_module.target_name(target_module.host_target) ++ "."));
+    try std.testing.expect(std.mem.indexOf(u8, listing[0..heading_end], " runtime parts, ") != null);
+    try std.testing.expect(std.ascii.isDigit(listing[heading_end + 1]));
 }

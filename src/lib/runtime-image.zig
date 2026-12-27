@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const runtime_pack = @import("runtime-pack.zig");
 const target_module = @import("target.zig");
 
 const assert = std.debug.assert;
@@ -141,7 +142,98 @@ pub const RuntimeImage = struct {
     // The address of each defined global symbol, by name. The names borrow `bytes`.
     //
     symbols: std.StringHashMapUnmanaged(u64),
+
+    //
+    // The runtime package the image is made from, when it is one: before the linker shakes it,
+    // an image from_pack makes, which holds only the package, and after it, the image
+    // runtime-shake.zig makes, which holds the nodes the program reaches. Null for an image read
+    // from an ELF executable.
+    //
+    pack: ?*const runtime_pack.RuntimePack = null,
+
+    //
+    // For a shaken image, the address of each node of the package, counted from the image's base
+    // address, or not_kept for a node the program does not reach. Owned.
+    //
+    node_addresses: []u32 = &.{},
+
+    //
+    // For a shaken image, the nodes it keeps, in address order. Owned.
+    //
+    live_nodes: []u32 = &.{},
+
+    //
+    // For a shaken image, the runs of kept nodes that sit side by side as they do in the package,
+    // each written as one part of the executable. Owned.
+    //
+    runs: []Run = &.{},
+
+    //
+    // For a shaken image, how many relocations its kept nodes have together, so the linker
+    // allocates their patches at once.
+    //
+    relocation_total: u64 = 0,
 };
+
+//
+// A run of kept nodes of a shaken image that are next to each other in the package and in the
+// image, so their bytes are one slice of the package.
+//
+pub const Run = struct {
+    //
+    // The index in live_nodes of its first node.
+    //
+    first: u32,
+
+    //
+    // How many nodes it holds.
+    //
+    node_count: u32,
+
+    //
+    // Its address, counted from the image's base address.
+    //
+    address: u32,
+
+    //
+    // Where its bytes start in the package's content.
+    //
+    content_offset: u32,
+
+    //
+    // How many bytes it takes.
+    //
+    size: u32,
+};
+
+//
+// The node_addresses entry of a node a shaken image leaves out.
+//
+pub const not_kept: u32 = std.math.maxInt(u32);
+
+//
+// Returns an image that holds only `pack`, which the workers find runtime functions in and the
+// linker shakes into the image it places (runtime-shake.zig).
+//
+pub fn from_pack(pack: *const runtime_pack.RuntimePack) RuntimeImage {
+    return .{
+        .bytes = pack.bytes,
+        .processor = pack.processor,
+        .segments = &.{},
+        .page_size = pack.page_size,
+        .end_address = 0,
+        .relocations = &.{},
+        .symbols = .empty,
+        .pack = pack,
+    };
+}
+
+//
+// Whether `image` holds only a package, not yet shaken.
+//
+pub fn is_unshaken_pack(image: *const RuntimeImage) bool {
+    return image.pack != null and image.live_nodes.len == 0 and image.segments.len == 0;
+}
 
 //
 // Reads the ELF file `bytes` into `image`, so the linker can place its segments and find its
@@ -197,7 +289,7 @@ pub fn read_runtime_image(
 // Frees what read_runtime_image allocated for `image`. The bytes stay the caller's.
 //
 pub fn free_runtime_image(gpa: Allocator, image: *RuntimeImage) void {
-    assert(image.segments.len > 0);
+    assert(image.segments.len > 0 or is_unshaken_pack(image));
 
     gpa.free(image.segments);
     gpa.free(image.relocations);

@@ -248,6 +248,12 @@ pub const CompileOptions = struct {
     stage_clock: ?*stage_clock_module.StageClock = null,
 
     //
+    // Where the linker writes the listing of the runtime parts the executable holds and why each
+    // is there, for `jsn --runtime-parts`, or null for none.
+    //
+    runtime_parts: ?*std.Io.Writer = null,
+
+    //
     // Whether compile gives back the memory of the loaded modules, their code and data, once the
     // executable is written. main.zig turns it off, because the process exits right after and the
     // operating system takes the memory back at once, while giving it back first costs thousands
@@ -693,6 +699,7 @@ pub fn __compile_link(
             .io = io,
             .stage_clock = options.stage_clock,
             .failures = failures,
+            .runtime_parts = options.runtime_parts,
         },
         executable,
         module_diagnostic,

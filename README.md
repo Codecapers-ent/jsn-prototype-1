@@ -36,7 +36,7 @@ The target names are the ones Zig's own `-target` option uses. [docs/executables
 zig build
 ```
 
-This builds the runtime image for each processor, then writes the compiler, with both images inside it, to `zig-out/bin/jsn`, and `zig-out/bin/measure`, which the large-file smoke test and the performance tests run each compile under to measure its time and peak memory on every platform.
+This builds the runtime package for each processor, then writes the compiler, with both packages inside it, to `zig-out/bin/jsn`, and `zig-out/bin/measure`, which the large-file smoke test and the performance tests run each compile under to measure its time and peak memory on every platform.
 
 ## Install
 
@@ -83,7 +83,7 @@ zig-out/bin/jsn --parse examples/syntax/classes.js
 ```
 
 ```
-jsn [--parallel <count>] [--target <target>] [--timings] <source.js> <executable>
+jsn [--parallel <count>] [--target <target>] [--timings] [--runtime-parts] <source.js> <executable>
 jsn --parse <source.js>
 ```
 
@@ -92,6 +92,7 @@ jsn --parse <source.js>
 | `--parallel <count>` | No | The most files to load at once, a whole number from 1 to 256. The default is 10. The executable is the same whatever the count. |
 | `--target <target>` | No | The platform to write the executable for, one of the targets in [Platforms](#platforms). The default is the platform jsn runs on. |
 | `--timings` | No | Prints how long each stage of the compile took on standard error once the executable is written: loading (reading, parsing, lowering and making the machine code of every module), resolving, laying out, generating, freeing and writing, then the total. |
+| `--runtime-parts` | No | Prints, on standard output, each part of the runtime the executable holds, the largest first: its size in bytes, its name and why it is there, the chain of references back to the runtime function the program's code calls and the module that calls it, or to `jsn_runtime_start`, which starts every program. A part is a function, a piece of data or a string of the runtime; the linker leaves out every part the program cannot reach ([docs/tree-shaking.md](docs/tree-shaking.md)). |
 | `--parse` | No | Parses `<source.js>` alone and prints its syntax tree to standard output, instead of compiling. It takes no other option and no `<executable>`. |
 | `<source.js>` | Yes | The entry module of the jsn program to compile, or the file to parse with `--parse`. |
 | `<executable>` | Yes, without `--parse` | The file to write the executable to. jsn sets its executable permission on Linux and macOS. On Windows, give the name an `.exe` ending to run it from the Command Prompt or PowerShell. Git Bash runs it without one. |
@@ -122,7 +123,7 @@ flowchart LR
     executable -- "./hello" --> output(["Hello, world!"])
 ```
 
-The compiler parses each module one top-level item at a time, analyses its scopes, lowers each function to IR and generates machine code from the IR. The linker places the code of every module and the prebuilt runtime image into one executable. [docs/how-it-works.md](docs/how-it-works.md) explains the compiler, and [docs/runtime.md](docs/runtime.md) explains the runtime: NaN-boxed values, the garbage collector, objects, closures, exceptions, coroutines for generators and async functions, the event loop and the built-ins.
+The compiler parses each module one top-level item at a time, analyses its scopes, lowers each function to IR and generates machine code from the IR. The linker places the code of every module and the parts of the prebuilt runtime the program can reach into one executable. [docs/how-it-works.md](docs/how-it-works.md) explains the compiler, and [docs/runtime.md](docs/runtime.md) explains the runtime: NaN-boxed values, the garbage collector, objects, closures, exceptions, coroutines for generators and async functions, the event loop and the built-ins.
 
 ## Test
 

@@ -1,0 +1,367 @@
+//
+// Shakes a runtime package for one program: keeps the nodes the program reaches from the runtime
+// functions its code calls and from jsn_runtime_start, through the links between nodes, lays
+// them out in a read-only data segment, a code segment and a writable segment, and works out the
+// bytes each relocation of a kept node writes once the linker knows where the runtime lands
+// (docs/tree-shaking.md). The result is a RuntimeImage the linker places as it places an image
+// read from an ELF executable, with each kept node written as a part of the executable that
+// borrows the package's bytes and patches its relocations as it is written, so the compile holds
+// no copy of the runtime.
+//
+
+const std = @import("std");
+const executable_module = @import("executable.zig");
+const runtime_image = @import("runtime-image.zig");
+const runtime_pack = @import("runtime-pack.zig");
+const target_module = @import("target.zig");
+
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const RelocationKind = runtime_pack.RelocationKind;
+const RuntimeImage = runtime_image.RuntimeImage;
+const RuntimePack = runtime_pack.RuntimePack;
+
+//
+// The error shake_runtime returns when a kept node has a relocation the layout cannot satisfy: an
+// absolute address in a segment the program cannot write, which the loader could not move.
+//
+pub const ShakeError = error{InvalidRuntimePack} || Allocator.Error;
+
+//
+// One change to the bytes of a run of kept nodes, which the executable applies as it writes them.
+//
+pub const Patch = executable_module.Patch;
+
+//
+// The most a run of kept nodes copied as one may need its first node aligned to: the alignment
+// of every node after it must divide this, or the run ends there.
+//
+pub const run_alignment: u64 = 64;
+
+//
+// Keeps the nodes of `pack` that the nodes `roots` reach and lays them out into `image`, which
+// free_shaken_image frees. When `parents` is not null, it gets, for each node, the node that
+// first reached it, or not_kept for a root or a node left out, so the compiler can say why each
+// part is there.
+//
+pub fn shake_runtime(
+    gpa: Allocator,
+    pack: *const RuntimePack,
+    roots: []const u32,
+    image: *RuntimeImage,
+    parents: ?[]u32,
+) ShakeError!void {
+    const node_count: u32 = @intCast(pack.node_size.len);
+    var reached = try std.DynamicBitSetUnmanaged.initEmpty(gpa, node_count);
+    defer reached.deinit(gpa);
+    if (parents) |list| {
+        assert(list.len == node_count);
+        @memset(list, runtime_image.not_kept);
+    }
+    var queue: std.ArrayList(u32) = .empty;
+    defer queue.deinit(gpa);
+    for (roots) |root| {
+        assert(root < node_count);
+        if (reached.isSet(root)) continue;
+        reached.set(root);
+        try queue.append(gpa, root);
+    }
+    var next: usize = 0;
+    while (next < queue.items.len) : (next += 1) {
+        const node = queue.items[next];
+        for (runtime_pack.node_edges_of(pack, node)) |edge| {
+            if (edge >= node_count) return error.InvalidRuntimePack;
+            if (reached.isSet(edge)) continue;
+            reached.set(edge);
+            if (parents) |list| list[edge] = node;
+            try queue.append(gpa, edge);
+        }
+    }
+
+    const node_addresses = try gpa.alloc(u32, node_count);
+    errdefer gpa.free(node_addresses);
+    @memset(node_addresses, runtime_image.not_kept);
+    const live_nodes = try gpa.alloc(u32, queue.items.len);
+    errdefer gpa.free(live_nodes);
+    var segments: std.ArrayList(runtime_image.Segment) = .empty;
+    errdefer segments.deinit(gpa);
+
+    // Place the kept nodes in package order, which is segment order: read-only data, code, then
+    // writable data followed by bss. Nodes that follow each other in the package and are both
+    // kept stay as far apart as they are in the package, so a run of them is one copy of the
+    // package's bytes.
+    const page_size: u64 = pack.page_size;
+    var address: u64 = 0;
+    var live_count: usize = 0;
+    var relocation_total: u64 = 0;
+    var current: ?runtime_image.Segment = null;
+    var runs: std.ArrayList(runtime_image.Run) = .empty;
+    errdefer runs.deinit(gpa);
+    var previous: u32 = runtime_image.not_kept;
+    var iterator = reached.iterator(.{});
+    while (iterator.next()) |index| {
+        const node: u32 = @intCast(index);
+        const kind = runtime_pack.node_kind_of(pack, node);
+        const is_writable = kind == .data or kind == .bss;
+        const is_executable = kind == .code;
+        var starts_segment = false;
+        if (current == null or current.?.is_writable != is_writable or current.?.is_executable != is_executable) {
+            if (current) |segment| try segments.append(gpa, segment);
+            address = std.mem.alignForward(u64, address, page_size);
+            current = .{
+                .file_offset = address,
+                .file_size = 0,
+                .address = address,
+                .memory_size = 0,
+                .is_writable = is_writable,
+                .is_executable = is_executable,
+                .alignment = page_size,
+            };
+            starts_segment = true;
+        }
+        const alignment = runtime_pack.node_alignment_of(pack, node);
+        const continues = !starts_segment and kind != .bss and previous != runtime_image.not_kept and
+            node == previous + 1 and runtime_pack.node_kind_of(pack, previous) == kind and
+            alignment <= run_alignment and runs.items.len > 0;
+        if (continues) {
+            const run = &runs.items[runs.items.len - 1];
+            address = run.address + (pack.node_content[node] - run.content_offset);
+            run.size = @intCast(address + pack.node_size[node] - run.address);
+            run.node_count += 1;
+        } else {
+            // A new run starts at an address with the same offset from a multiple of
+            // run_alignment as its bytes have in the package, so every later node of the run
+            // keeps its own alignment.
+            const modulus = @max(alignment, run_alignment);
+            const want = pack.node_content[node] % modulus;
+            var start = std.mem.alignForward(u64, address, alignment);
+            if (kind != .bss) {
+                start = std.mem.alignBackward(u64, start, modulus) + want;
+                if (start < address) start += modulus;
+                try runs.append(gpa, .{
+                    .first = @intCast(live_count),
+                    .node_count = 1,
+                    .address = @intCast(start),
+                    .content_offset = pack.node_content[node],
+                    .size = pack.node_size[node],
+                });
+            }
+            address = start;
+        }
+        if (address + pack.node_size[node] > std.math.maxInt(u32)) return error.InvalidRuntimePack;
+        node_addresses[node] = @intCast(address);
+        live_nodes[live_count] = node;
+        live_count += 1;
+        address += pack.node_size[node];
+        previous = node;
+        const segment = &current.?;
+        segment.memory_size = address - segment.address;
+        if (kind != .bss) segment.file_size = segment.memory_size;
+        relocation_total += runtime_pack.node_relocations_of(pack, node).len;
+    }
+    if (current) |segment| try segments.append(gpa, segment);
+    assert(live_count == live_nodes.len);
+
+    // The slots that hold absolute addresses, which the executable lists for its loader. They are
+    // in address order, since the nodes are placed in order and each node's relocations are
+    // sorted by offset.
+    var slots: std.ArrayList(runtime_image.Relocation) = .empty;
+    errdefer slots.deinit(gpa);
+    for (live_nodes) |node| {
+        for (runtime_pack.node_relocations_of(pack, node)) |relocation| {
+            if (relocation.kind != @intFromEnum(RelocationKind.absolute64)) continue;
+            if (relocation.target == runtime_pack.no_node) continue;
+            const kind = runtime_pack.node_kind_of(pack, node);
+            if (kind != .data) return error.InvalidRuntimePack;
+            try slots.append(gpa, .{
+                .address = node_addresses[node] + @as(u64, relocation.offset),
+                .addend = target_address(node_addresses, relocation),
+            });
+        }
+    }
+
+    // The image names only jsn_runtime_start, the one symbol the linker looks up by name: the
+    // others are found by their index in the package (symbol_address), so the names of the
+    // package's thousands of symbols are never read.
+    var symbols: std.StringHashMapUnmanaged(u64) = .empty;
+    errdefer symbols.deinit(gpa);
+    if (runtime_pack.find_symbol(pack, start_symbol)) |index| {
+        const symbol = pack.symbols[index];
+        if (symbol.node >= node_count) return error.InvalidRuntimePack;
+        const base = node_addresses[symbol.node];
+        if (base != runtime_image.not_kept) {
+            try symbols.put(gpa, start_symbol, base + @as(u64, symbol.offset));
+        }
+    }
+
+    const end_address = std.mem.alignForward(u64, address, page_size);
+    const owned_segments = try segments.toOwnedSlice(gpa);
+    errdefer gpa.free(owned_segments);
+    const owned_slots = try slots.toOwnedSlice(gpa);
+    errdefer gpa.free(owned_slots);
+    const owned_runs = try runs.toOwnedSlice(gpa);
+    image.* = .{
+        .bytes = pack.bytes,
+        .processor = pack.processor,
+        .segments = owned_segments,
+        .page_size = page_size,
+        .end_address = end_address,
+        .relocations = owned_slots,
+        .symbols = symbols,
+        .pack = pack,
+        .node_addresses = node_addresses,
+        .live_nodes = live_nodes,
+        .runs = owned_runs,
+        .relocation_total = relocation_total,
+    };
+}
+
+//
+// The runtime function the startup code calls, the one symbol a shaken image names.
+//
+pub const start_symbol = "jsn_runtime_start";
+
+//
+// Frees what shake_runtime allocated for `image`.
+//
+pub fn free_shaken_image(gpa: Allocator, image: *RuntimeImage) void {
+    gpa.free(image.segments);
+    gpa.free(image.relocations);
+    image.symbols.deinit(gpa);
+    gpa.free(image.node_addresses);
+    gpa.free(image.live_nodes);
+    gpa.free(image.runs);
+    image.* = undefined;
+}
+
+//
+// Returns the address, counted from the image's base address, that `relocation` refers to: its
+// target node's address plus its addend, or the addend alone for an undefined weak symbol.
+//
+pub fn target_address(node_addresses: []const u32, relocation: runtime_pack.Relocation) u64 {
+    if (relocation.target == runtime_pack.no_node) {
+        return @bitCast(@as(i64, relocation.addend));
+    }
+    const base = node_addresses[relocation.target];
+    assert(base != runtime_image.not_kept);
+    return @bitCast(@as(i64, base) + relocation.addend);
+}
+
+//
+// Returns the address of the runtime package's exported symbol `symbol` in the shaken `image`,
+// counted from its base address.
+//
+pub fn symbol_address(image: *const RuntimeImage, symbol: u32) u64 {
+    const pack = image.pack.?;
+    const entry = pack.symbols[symbol];
+    const base = image.node_addresses[entry.node];
+    assert(base != runtime_image.not_kept);
+    return base + @as(u64, entry.offset);
+}
+
+//
+// The error relocation_patch returns when a relocation's target is too far from its place for
+// the instruction to reach, which only a runtime over 128 MiB could cause.
+//
+pub const PatchError = error{RelocationOutOfRange};
+
+//
+// Works out the patches of the nodes of `run` into `patches`, which has room for one per
+// relocation of its nodes, for a runtime whose base address is `base`, and returns how many it
+// wrote. Each patch's offset counts from the start of the run.
+//
+pub fn run_patches(
+    image: *const RuntimeImage,
+    run: runtime_image.Run,
+    base: u64,
+    patches: []Patch,
+) PatchError!usize {
+    const pack = image.pack.?;
+    var count: usize = 0;
+    for (image.live_nodes[run.first..][0..run.node_count]) |node| {
+        const node_offset = image.node_addresses[node] - run.address;
+        for (runtime_pack.node_relocations_of(pack, node)) |relocation| {
+            var patch = try relocation_patch(image, node, relocation, base);
+            patch.offset += node_offset;
+            patches[count] = patch;
+            count += 1;
+        }
+    }
+    return count;
+}
+
+//
+// Works out the patch `relocation` of node `node` makes when the runtime's base address is
+// `base`, reading the instruction it changes from the node's bytes.
+//
+pub fn relocation_patch(
+    image: *const RuntimeImage,
+    node: u32,
+    relocation: runtime_pack.Relocation,
+    base: u64,
+) PatchError!Patch {
+    const pack = image.pack.?;
+    const place = base + image.node_addresses[node] + @as(u64, relocation.offset);
+    const kind: RelocationKind = @enumFromInt(relocation.kind);
+    if (relocation.target == runtime_pack.no_node and kind != .absolute64) {
+        // A call to an undefined weak symbol, which its caller only makes after finding the
+        // symbol's address in a global offset table slot, which holds zero: as the ELF ABIs have
+        // a linker do, the call goes to the next instruction instead.
+        switch (kind) {
+            .x86_64_pc32 => return .{ .offset = relocation.offset, .size = 4, .value = 0 },
+            .aarch64_branch26 => {
+                const bytes = runtime_pack.node_bytes(pack, node);
+                const instruction = std.mem.readInt(u32, bytes[relocation.offset..][0..4], .little);
+                return .{ .offset = relocation.offset, .size = 4, .value = (instruction & ~@as(u32, 0x3ffffff)) | 1 };
+            },
+            else => return error.RelocationOutOfRange,
+        }
+    }
+    const relative = target_address(image.node_addresses, relocation);
+    const target = if (relocation.target == runtime_pack.no_node) relative else base +% relative;
+    switch (kind) {
+        .absolute64 => return .{ .offset = relocation.offset, .size = 8, .value = target },
+        .x86_64_pc32, .aarch64_prel32 => {
+            const delta = @as(i64, @bitCast(target)) - @as(i64, @bitCast(place));
+            const value = std.math.cast(i32, delta) orelse return error.RelocationOutOfRange;
+            return .{ .offset = relocation.offset, .size = 4, .value = @as(u32, @bitCast(value)) };
+        },
+        else => {},
+    }
+    const bytes = runtime_pack.node_bytes(pack, node);
+    const instruction = std.mem.readInt(u32, bytes[relocation.offset..][0..4], .little);
+    const patched: u32 = switch (kind) {
+        .aarch64_branch26 => blk: {
+            const delta = @as(i64, @bitCast(target)) - @as(i64, @bitCast(place));
+            if (delta & 3 != 0 or delta < -(1 << 27) or delta >= (1 << 27)) return error.RelocationOutOfRange;
+            const field: u32 = @truncate(@as(u64, @bitCast(delta >> 2)) & 0x3ffffff);
+            break :blk (instruction & ~@as(u32, 0x3ffffff)) | field;
+        },
+        .aarch64_page21 => blk: {
+            const pages = @as(i64, @bitCast(target & ~@as(u64, 0xfff))) - @as(i64, @bitCast(place & ~@as(u64, 0xfff)));
+            const delta = pages >> 12;
+            if (delta < -(1 << 20) or delta >= (1 << 20)) return error.RelocationOutOfRange;
+            const bits: u32 = @truncate(@as(u64, @bitCast(delta)) & 0x1fffff);
+            const low = bits & 0x3;
+            const high = bits >> 2;
+            break :blk (instruction & ~(@as(u32, 0x3) << 29 | @as(u32, 0x7ffff) << 5)) | low << 29 | high << 5;
+        },
+        .aarch64_add_lo12 => (instruction & ~(@as(u32, 0xfff) << 10)) | @as(u32, @truncate(target & 0xfff)) << 10,
+        .aarch64_load_store8_lo12,
+        .aarch64_load_store16_lo12,
+        .aarch64_load_store32_lo12,
+        .aarch64_load_store64_lo12,
+        .aarch64_load_store128_lo12,
+        => blk: {
+            const shift: u6 = @intCast(relocation.kind - @intFromEnum(RelocationKind.aarch64_load_store8_lo12));
+            const field: u32 = @truncate((target & 0xfff) >> shift);
+            break :blk (instruction & ~(@as(u32, 0xfff) << 10)) | field << 10;
+        },
+        .absolute64, .x86_64_pc32, .aarch64_prel32 => unreachable,
+    };
+    return .{ .offset = relocation.offset, .size = 4, .value = patched };
+}
+
+test {
+    _ = @import("runtime-shake.test.zig");
+}

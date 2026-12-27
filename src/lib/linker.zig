@@ -40,6 +40,9 @@ const module_linker = @import("module-linker.zig");
 const os_imports = @import("os-imports.zig");
 const pe_file = @import("pe-file.zig");
 const runtime_image = @import("runtime-image.zig");
+const runtime_pack = @import("runtime-pack.zig");
+const runtime_report = @import("runtime-report.zig");
+const runtime_shake = @import("runtime-shake.zig");
 const startup_stub = @import("startup-stub.zig");
 const stage_clock_module = @import("stage-clock.zig");
 const target_module = @import("target.zig");
@@ -293,7 +296,8 @@ pub const CodeTargetKind = enum(u2) {
     global,
 
     //
-    // A runtime function, by its address in the runtime image, counted from the image's base.
+    // A runtime function: its address in the runtime image, counted from the image's base, or,
+    // when the image is a runtime package, the index of its symbol in the package.
     //
     runtime,
 };
@@ -581,10 +585,19 @@ pub fn __compile_module_code_functions(
             },
             .runtime_symbol => |name| {
                 target_kind = .runtime;
-                target = runtime_image.find_symbol(runtime, name) orelse {
-                    missing_symbol.* = name;
-                    return error.MissingRuntimeSymbol;
-                };
+                if (runtime.pack) |pack| {
+                    // Against a runtime package, the target is the symbol's index, which
+                    // link_program turns into an address once it has shaken the package.
+                    target = runtime_pack.find_symbol(pack, name) orelse {
+                        missing_symbol.* = name;
+                        return error.MissingRuntimeSymbol;
+                    };
+                } else {
+                    target = runtime_image.find_symbol(runtime, name) orelse {
+                        missing_symbol.* = name;
+                        return error.MissingRuntimeSymbol;
+                    };
+                }
             },
         }
         assert(target <= code_target_max);
@@ -713,6 +726,12 @@ pub const LinkOptions = struct {
     // the compile with --timings.
     //
     stage_clock: ?*StageClock = null,
+
+    //
+    // Where to write the listing of the runtime parts the executable holds and why each is there,
+    // for `jsn --runtime-parts`, or null for none (runtime-report.zig).
+    //
+    runtime_parts: ?*std.Io.Writer = null,
 
     //
     // The modules only `import()` or `require` reaches that cannot run, which take the module
@@ -875,12 +894,22 @@ pub const Layout = struct {
 pub fn link_program(
     gpa: Allocator,
     modules: []const LinkModule,
-    options: LinkOptions,
+    given_options: LinkOptions,
     executable: *Executable,
     module_diagnostic: *ModuleDiagnostic,
 ) (Allocator.Error || diagnostic_module.ProgramError)!void {
     assert(modules.len >= 1);
-    assert(options.runtime.processor == target_module.target_processor(options.target));
+    assert(given_options.runtime.processor == target_module.target_processor(given_options.target));
+
+    // A runtime package is shaken to the nodes this program reaches before anything is placed.
+    var options = given_options;
+    var shaken: RuntimeImage = undefined;
+    const is_shaken = runtime_image.is_unshaken_pack(given_options.runtime);
+    if (is_shaken) {
+        try shake_for_program(gpa, modules, given_options, &shaken);
+        options.runtime = &shaken;
+    }
+    defer if (is_shaken) runtime_shake.free_shaken_image(gpa, &shaken);
 
     const inputs = try gpa.alloc(module_linker.ModuleInput, modules.len);
     defer gpa.free(inputs);
@@ -928,6 +957,81 @@ pub fn link_program(
     };
     try write_program(&writer);
     stage_clock_module.mark_stage_done(options.stage_clock, .generate);
+}
+
+//
+// Shakes the runtime package `pack` for `modules` into `image`: it keeps the nodes reached from
+// jsn_runtime_start and from each runtime function the modules' code calls, whose relocations
+// hold the index of its symbol in the package (docs/tree-shaking.md).
+//
+pub fn shake_for_program(
+    gpa: Allocator,
+    modules: []const LinkModule,
+    options: LinkOptions,
+    image: *RuntimeImage,
+) (Allocator.Error || diagnostic_module.ProgramError)!void {
+    const pack = options.runtime.pack.?;
+    // The module whose code first calls each runtime symbol, or none_module for a symbol no
+    // module calls: the index past the last module stands for the startup code.
+    const none_module: u32 = std.math.maxInt(u32);
+    const caller = try gpa.alloc(u32, pack.symbols.len);
+    defer gpa.free(caller);
+    @memset(caller, none_module);
+    const startup_module: u32 = @intCast(modules.len);
+    if (runtime_pack.find_symbol(pack, runtime_start_symbol)) |start| {
+        caller[start] = startup_module;
+    }
+    for (modules, 0..) |module, module_index| {
+        for (module.module_code.code_relocations) |relocation| {
+            if (relocation.target_kind != .runtime) continue;
+            if (caller[relocation.target] == none_module) caller[relocation.target] = @intCast(module_index);
+        }
+    }
+    var roots: std.ArrayList(u32) = .empty;
+    defer roots.deinit(gpa);
+    var report_roots: std.ArrayList(runtime_report.Root) = .empty;
+    defer report_roots.deinit(gpa);
+    for (caller, 0..) |module_index, symbol| {
+        if (module_index == none_module) continue;
+        const node = pack.symbols[symbol].node;
+        try roots.append(gpa, node);
+        try report_roots.append(gpa, .{
+            .node = node,
+            .symbol = runtime_pack.name_at(pack, pack.symbols[symbol].name),
+            .module_path = if (module_index == startup_module) null else modules[module_index].path,
+        });
+    }
+    const parents: ?[]u32 = if (options.runtime_parts != null) try gpa.alloc(u32, pack.node_size.len) else null;
+    defer if (parents) |list| gpa.free(list);
+    runtime_shake.shake_runtime(gpa, pack, roots.items, image, parents) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidRuntimePack => return error.InvalidProgram,
+    };
+    if (options.runtime_parts) |writer| {
+        runtime_report.write_runtime_report(
+            gpa,
+            image,
+            parents.?,
+            report_roots.items,
+            target_module.target_name(options.target),
+            writer,
+        ) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // The listing goes to standard output, where a failed write leaves only the listing
+            // short; the executable is still written.
+            error.WriteFailed => {},
+        };
+    }
+}
+
+//
+// Returns the address in the runtime image, counted from its base, that a code relocation's
+// runtime target names: the target itself for an image read from an ELF executable, or the
+// address of the package symbol it names for a shaken runtime package.
+//
+pub fn runtime_target_address(runtime: *const RuntimeImage, target: u64) u64 {
+    if (runtime.pack == null) return target;
+    return runtime_shake.symbol_address(runtime, @intCast(target));
 }
 
 //
@@ -1372,6 +1476,30 @@ pub fn __write_program_runtime(writer: *LinkWriter) Allocator.Error!void {
     assert(layout.runtime_offset % runtime.page_size == 0);
 
     const runtime_base = layout.base + layout.runtime_offset;
+    if (runtime.pack) |pack| {
+        // A shaken runtime package: each run of kept nodes borrows the package's bytes, patched
+        // for the address the runtime lands at as the executable is written.
+        const patches = try writer.gpa.alloc(runtime_shake.Patch, runtime.relocation_total);
+        try executable_module.own_patches(writer.gpa, writer.executable, patches);
+        var used: usize = 0;
+        for (runtime.runs) |run| {
+            const count = runtime_shake.run_patches(runtime, run, runtime_base, patches[used..]) catch {
+                unreachable;
+            };
+            try executable_module.add_patched_part(
+                writer.gpa,
+                writer.executable,
+                layout.runtime_offset + run.address,
+                pack.content[run.content_offset..][0..run.size],
+                patches[used..][0..count],
+                pack.content,
+            );
+            used += count;
+        }
+        // The package's tables are read: let go of their pages.
+        executable_module.release_built_in(pack.bytes[0 .. @intFromPtr(pack.content.ptr) - @intFromPtr(pack.bytes.ptr)]);
+        return;
+    }
     for (runtime.segments) |*segment| {
         const offset = layout.runtime_offset + segment.address;
         if (runtime_image.segment_relocations(runtime, segment).len == 0) {
@@ -1483,7 +1611,8 @@ pub fn __write_program_module(
                 target = global_address(writer, module_index, relocation.target);
             },
             .runtime => {
-                target = layout.base + layout.runtime_offset + relocation.target;
+                target = layout.base + layout.runtime_offset +
+                    runtime_target_address(writer.options.runtime, relocation.target);
             },
         }
         patch_relocation(

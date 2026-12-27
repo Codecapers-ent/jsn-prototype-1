@@ -29,6 +29,14 @@ pub const NativeModule = struct {
     // every global, so its mask holds every bit.
     //
     global_modules: u64 = 0,
+    //
+    // The runtime function the module's body calls to fill its export cells: its own,
+    // jsn_native_module_evaluate: and its module path, which native_of sets, so an executable
+    // holds only the implementations of the modules its program loads (docs/tree-shaking.md).
+    // The default, the runtime function that finds the implementation by path, is for a
+    // description made in a test.
+    //
+    entry: []const u8 = "jsn_native_module_evaluate",
 };
 
 //
@@ -646,8 +654,27 @@ pub fn native_of(path: []const u8) ?NativeModule {
         return null;
     }
     const index = index_of(path[scheme.len..]) orelse return null;
-    return modules[index].native;
+    var native = modules[index].native;
+    native.entry = entry_symbols[index];
+    return native;
 }
+
+//
+// The start of the name of each native module's runtime function, as src/runtime/exports.zig
+// names them.
+//
+pub const entry_prefix = "jsn_native_module_evaluate:";
+
+//
+// The runtime function of each built-in module, in the order of `modules`.
+//
+pub const entry_symbols = blk: {
+    var result: [modules.len][]const u8 = undefined;
+    for (modules, 0..) |node_module, index| {
+        result[index] = entry_prefix ++ scheme ++ node_module.name;
+    }
+    break :blk result;
+};
 
 //
 // Returns whether `path`, a module path the compiler resolved, would be read as a built-in

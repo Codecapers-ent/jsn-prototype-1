@@ -46,6 +46,7 @@ const parse_statements = @import("lib/parse-statements.zig");
 const parser = @import("lib/parser.zig");
 const pe_file = @import("lib/pe-file.zig");
 const runtime_image = @import("lib/runtime-image.zig");
+const runtime_pack = @import("lib/runtime-pack.zig");
 const runtime_libraries = @import("runtime_libraries");
 const scope_analysis = @import("lib/scope-analysis.zig");
 const stage_clock_module = @import("lib/stage-clock.zig");
@@ -154,13 +155,15 @@ pub fn main(init: std.process.Init) !void {
 // The text run prints when the arguments are wrong.
 //
 pub const usage_text =
-    \\Usage: jsn [--parallel <count>] [--target <target>] [--timings] <source.js> <executable>
+    \\Usage: jsn [--parallel <count>] [--target <target>] [--timings] [--runtime-parts] <source.js> <executable>
     \\       jsn --parse <source.js>
     \\Compiles the JavaScript program whose entry module is <source.js> into the executable
     \\<executable>, or with --parse prints the syntax tree of <source.js>.
     \\<target> is the platform to write it for: x86_64-linux, aarch64-linux, x86_64-macos,
     \\aarch64-macos or x86_64-windows. The default is the platform jsn runs on.
     \\--timings prints how long each stage of the compile took on standard error.
+    \\--runtime-parts prints each part of the runtime the executable holds, with its size and
+    \\why it is there, on standard output.
     \\
 ;
 
@@ -223,24 +226,22 @@ pub fn run(
 
     //
     // Only the target processor's runtime library is read and linked into the generated binary.
-    // The library is in the compiler's own file, so the image borrows its bytes, and the linker
-    // copies the machine code from them as it writes the executable.
+    // The library is a runtime package in the compiler's own file, which the image borrows; the
+    // linker keeps only the parts of it the program reaches and copies their machine code from it
+    // as it writes the executable (docs/tree-shaking.md).
     //
     const processor = target_module.target_processor(run_arguments.target);
     const library_bytes = __run_runtime_library_of(libraries, processor);
-    var image: RuntimeImage = undefined;
-    runtime_image.read_runtime_image(gpa, library_bytes, &image) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidRuntimeImage => {
-            try __run_report_runtime_library_invalid(stderr, processor);
-            return 1;
-        },
+    var pack: runtime_pack.RuntimePack = undefined;
+    runtime_pack.read_runtime_pack(library_bytes, &pack) catch {
+        try __run_report_runtime_library_invalid(stderr, processor);
+        return 1;
     };
-    defer runtime_image.free_runtime_image(gpa, &image);
-    if (image.processor != processor) {
+    if (pack.processor != processor) {
         try __run_report_runtime_library_invalid(stderr, processor);
         return 1;
     }
+    const image = runtime_image.from_pack(&pack);
 
     var base_buffer: [std.fs.max_path_bytes]u8 = undefined;
     const base_directory = base_directory_of(io, directory, &base_buffer);
@@ -267,6 +268,7 @@ pub fn run(
             .target = run_arguments.target,
             .runtime = &image,
             .stage_clock = used_stage_clock,
+            .runtime_parts = if (run_arguments.runtime_parts) stdout else null,
             .module_rules = .node,
             //
             // The process exits once run returns, so it leaves the modules' memory to the
@@ -551,6 +553,11 @@ pub const RunArguments = struct {
     // Whether to print the time of each stage of the compile.
     //
     timings: bool,
+
+    //
+    // Whether to print the runtime parts the executable holds and why each is there.
+    //
+    runtime_parts: bool = false,
 };
 
 //
@@ -598,17 +605,24 @@ pub fn __run_parse_arguments(
     var parallel: ?u32 = null;
     var target: ?target_module.Target = null;
     var timings = false;
+    var runtime_parts = false;
 
     //
-    // There are three options, each at most once, so the loop runs at most three times and stops
-    // with two arguments left for the paths. --timings takes one argument and the others take two.
+    // There are four options, each at most once, so the loop runs at most four times and stops
+    // with two arguments left for the paths. --timings and --runtime-parts take one argument and
+    // the others take two.
     //
     var index: u32 = 1;
     while (arguments.len - index > 2) {
-        assert(index <= 5);
+        assert(index <= 6);
         const option = arguments[index];
         if (std.mem.eql(u8, option, "--timings") and !timings) {
             timings = true;
+            index += 1;
+            continue;
+        }
+        if (std.mem.eql(u8, option, "--runtime-parts") and !runtime_parts) {
+            runtime_parts = true;
             index += 1;
             continue;
         }
@@ -638,6 +652,7 @@ pub fn __run_parse_arguments(
         .target = target orelse target_module.host_target,
         .is_parse = false,
         .timings = timings,
+        .runtime_parts = runtime_parts,
     };
     assert(run_arguments.parallel >= 1);
     assert(run_arguments.parallel <= compiler.parallel_max);
@@ -789,6 +804,10 @@ test {
     _ = parser;
     _ = pe_file;
     _ = runtime_image;
+    _ = runtime_pack;
+    _ = @import("lib/runtime-shake.zig");
+    _ = @import("lib/runtime-report.zig");
+    _ = @import("pack-runtime.zig");
     _ = scope_analysis;
     _ = stage_clock_module;
     _ = startup_stub;

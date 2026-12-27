@@ -870,6 +870,28 @@ pub export fn jsn_native_module_evaluate(rt: *Runtime, module_index: u64) callco
     return result_of(node_modules.evaluate_native_module(rt, module_index));
 }
 
+//
+// One runtime function per native built-in module, jsn_native_module_evaluate: and the module
+// path, which evaluates that module alone, so the linker keeps only the implementations of the
+// modules a program loads (docs/tree-shaking.md).
+//
+comptime {
+    for (node_modules.native_evaluators) |entry| {
+        const Entry = struct {
+            fn evaluate(rt: *Runtime, module_index: u64) callconv(.c) Value {
+                return result_of(node_modules.evaluate_native_entry(rt, module_index, entry.evaluate));
+            }
+        };
+        @export(&Entry.evaluate, .{ .name = native_module_entry_prefix ++ entry.path });
+    }
+}
+
+//
+// The start of the name of each native built-in module's runtime function, which
+// src/lib/node-modules.zig names the same way.
+//
+pub const native_module_entry_prefix = "jsn_native_module_evaluate:";
+
 pub export fn jsn_import_meta(rt: *Runtime, module_index: u64) callconv(.c) Value {
     return module_records.import_meta_of(rt, module_index);
 }

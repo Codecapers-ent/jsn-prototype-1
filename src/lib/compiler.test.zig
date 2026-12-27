@@ -15,6 +15,7 @@ const diagnostic_module = @import("diagnostic.zig");
 const executable_module = @import("executable.zig");
 const linker = @import("linker.zig");
 const runtime_image_module = @import("runtime-image.zig");
+const runtime_pack = @import("runtime-pack.zig");
 const stage_clock_module = @import("stage-clock.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const target_module = @import("target.zig");
@@ -302,7 +303,12 @@ const TestRuntime = struct {
     bytes: []const u8,
 
     //
-    // The image read from `bytes`.
+    // The runtime package read from `bytes`.
+    //
+    pack: runtime_pack.RuntimePack,
+
+    //
+    // The image that holds the package, as the compiler makes it.
     //
     image: runtime_image_module.RuntimeImage,
 };
@@ -322,7 +328,8 @@ fn open_test_runtime(holder: *TestRuntime) !void {
     if (target_module.target_processor(target_module.host_target) == .aarch64) {
         holder.bytes = runtime_libraries.aarch64;
     }
-    try runtime_image_module.read_runtime_image(std.testing.allocator, holder.bytes, &holder.image);
+    try runtime_pack.read_runtime_pack(holder.bytes, &holder.pack);
+    holder.image = runtime_image_module.from_pack(&holder.pack);
     open_runtime = holder;
 }
 
