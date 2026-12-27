@@ -1,0 +1,8 @@
+{
+  // The lockfile that ../lockfile.js imports.
+  "lockfileVersion": 1,
+  "workspaces": { "": { "name": "data" } },
+  "packages": {
+    "left": ["left@1.0.0", "", {}, "sha512-x"],
+  },
+}

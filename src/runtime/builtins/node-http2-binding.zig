@@ -83,6 +83,7 @@ const http2_util = @import("node-http2-util.zig");
 const net = @import("node-net.zig");
 const nghttp2 = @import("node-nghttp2.zig");
 const node_buffer = @import("node-buffer.zig");
+const node_string_bytes = @import("node-string-bytes.zig");
 const native_resource = @import("../native-resource.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
@@ -722,7 +723,7 @@ fn latin1_bytes(rt: *Runtime, value: Value) std.ArrayList(u8) {
     const length = string.units_length(units);
     var bytes: std.ArrayList(u8) = .empty;
     bytes.resize(gpa, length) catch net.out_of_memory(rt);
-    const written = node_buffer.encode(units, .latin1, bytes.items);
+    const written = node_string_bytes.write(rt, bytes.items, units, .latin1);
     assert(written == length);
     return bytes;
 }
@@ -4112,52 +4113,26 @@ fn finish_write(rt: *Runtime, state: Value, result: StreamWriteResult, lazy: boo
 }
 
 //
-// ParseEncoding: the encoding a writev chunk names, Latin-1 when it names none jsn knows.
+// ParseEncoding(isolate, encoding_v): the encoding a writev chunk names, LATIN1 by
+// default, as src/node.h defaults it.
 //
 fn parse_encoding(rt: *Runtime, value: Value) node_buffer.Encoding {
-    if (!value_module.is_string(value)) {
-        return .latin1;
-    }
-    var bytes = latin1_bytes(rt, value);
-    defer bytes.deinit(runtime_state.system_allocator(rt));
-    const lowered = bytes.items;
-    for (lowered) |*byte| {
-        byte.* = std.ascii.toLower(byte.*);
-    }
-    const table = [_]struct { name: []const u8, encoding: node_buffer.Encoding }{
-        .{ .name = "utf8", .encoding = .utf8 },       .{ .name = "utf-8", .encoding = .utf8 },
-        .{ .name = "buffer", .encoding = .utf8 },     .{ .name = "ucs2", .encoding = .ucs2 },
-        .{ .name = "ucs-2", .encoding = .ucs2 },      .{ .name = "utf16le", .encoding = .ucs2 },
-        .{ .name = "utf-16le", .encoding = .ucs2 },   .{ .name = "latin1", .encoding = .latin1 },
-        .{ .name = "binary", .encoding = .latin1 },   .{ .name = "ascii", .encoding = .ascii },
-        .{ .name = "base64", .encoding = .base64 },   .{ .name = "base64url", .encoding = .base64url },
-        .{ .name = "hex", .encoding = .hex },
-    };
-    for (table) |entry| {
-        if (std.mem.eql(u8, lowered, entry.name)) {
-            return entry.encoding;
-        }
-    }
-    return .latin1;
+    return node_string_bytes.parse_encoding(rt, value, .latin1);
 }
 
 //
-// StringBytes::Write: the bytes of a string in an encoding, appended to `out`.
+// The storage StreamBase::Writev and WriteString size for a string, then
+// StringBytes::Write into it, appended to `out`. node's test computes StringBytes::Size for
+// a long UTF-8 string and then always StringBytes::StorageSize, whose value it keeps, so
+// the storage is StorageSize's.
 //
 fn append_encoded(rt: *Runtime, out: *std.ArrayList(u8), value: Value, encoding: node_buffer.Encoding) void {
     const gpa = runtime_state.system_allocator(rt);
     const units = string.units_of(rt, value);
-    const length = string.units_length(units);
-    const capacity: usize = switch (encoding) {
-        .latin1, .ascii => length,
-        .ucs2 => length * 2,
-        .utf8 => @intCast(node_buffer.utf8_byte_length(units)),
-        .hex => length / 2,
-        .base64, .base64url => (length * 3) / 4 + 3,
-    };
+    const capacity = node_string_bytes.storage_size(units, encoding);
     const start = out.items.len;
     out.resize(gpa, start + capacity) catch net.out_of_memory(rt);
-    const written = node_buffer.encode(units, encoding, out.items[start..]);
+    const written = node_string_bytes.write(rt, out.items[start..][0..capacity], units, encoding);
     out.shrinkRetainingCapacity(start + written);
 }
 

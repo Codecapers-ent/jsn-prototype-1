@@ -1,6 +1,6 @@
 # Scope of jsn
 
-This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ marks a feature that is complete: its examples in `examples/` behave exactly like node v26 in the smoke tests, on every platform in the [README](../README.md#platforms). Every feature in scope is complete.
+This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ marks a feature that is complete: its examples in `examples/` behave exactly like node v26 in the smoke tests, on every platform in the [README](../README.md#platforms). Every feature in scope is complete but [Bun's standard library](#buns-standard-library), a goal set on 27 December 2026.
 
 ## In scope
 
@@ -113,6 +113,10 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
   - `getCallSites` validates its arguments as node validates them and gives an empty array, because jsn keeps no source positions for its frames, and `setTraceSigInt` records the flag and writes no trace when SIGINT arrives, because there is no call stack to print. `_errnoException` and `_exceptionWithHostPort` make node's system error objects.
   - `getSystemErrorName`, `getSystemErrorMap` and `getSystemErrorMessage` read libuv's error table from node v26.15.0, with each code as libuv gives it on Linux, macOS or Windows.
 
+## Bun's standard library
+
+jsn is to give all of Bun's standard library too, as Bun 1.4.5 has it: the `Bun` global, the `bun:sqlite`, `bun:test`, `bun:jsc` and `bun:bundle` modules, what Bun adds to the global object, `process` and `import.meta`, and importing the kinds of file Bun imports. None of it is built yet. [bun.md](bun.md) says what the goal covers and where to start, and the [Bun compatibility check](../scripts/check-compat-bun.md) gives the count.
+
 ## Left out because Node.js deprecates them
 
 jsn leaves out every Node.js API and behaviour that Node.js v26 deprecates, as [CLAUDE.md](../CLAUDE.md) says. The source is [Node.js's list of deprecations](https://nodejs.org/docs/latest-v26.x/api/deprecations.html), with the stability 0 marks in node's API documentation. The [Node.js compatibility check](../scripts/check-compat-node.md) leaves them out too. These are left out of what jsn gives so far:
@@ -142,6 +146,24 @@ jsn leaves out every Node.js API and behaviour that Node.js v26 deprecates, as [
 | `url.parse()`, `url.resolve()`, `url.resolveObject()` and the `url.Url` class | DEP0169, DEP0156 | Not there. The `URL` class does the same, as [url.md](url.md) explains. |
 | The DeprecationWarning for an ES module found by the main field's extension or index lookup | DEP0151 | `module.findPackageJSON`, the one place jsn resolves a package's main entry at run time, finds the file and emits no warning, as [node-modules.md](node-modules.md#modulefindpackagejson) explains. |
 
+## Left out because Bun deprecates them
+
+jsn leaves out what Bun's own type definitions mark `@deprecated`, as [CLAUDE.md](../CLAUDE.md) says, and the [Bun compatibility check](../scripts/check-compat-bun.md) leaves the same names out by reading those marks. These are the ones in Bun 1.4.5:
+
+| Left out | What Bun gives in its place |
+| --- | --- |
+| `Bun.readableStreamToBlob`, `Bun.readableStreamToBytes`, `Bun.readableStreamToJSON` and `Bun.readableStreamToText` | The stream's own `blob()`, `bytes()`, `json()` and `text()`. |
+| `Bun.postgres` | `Bun.sql`. |
+| `Bun.shrink` | Nothing. |
+| `hmset` and `substr` of `Bun.RedisClient` | `hset` and `getrange`. |
+| `scriptSrc` of a `Bun.FileSystemRouter` match | `src`. |
+| `exec` of a `bun:sqlite` `Database` | `run`. |
+| `import.meta.resolveSync` | `Bun.resolveSync`. |
+| `import.meta.hot.decline` | Nothing. `import.meta.hot` is there only in Bun's development server. |
+| `URL`, `CONNECTING`, `OPEN`, `CLOSING` and `CLOSED` on a `WebSocket` instance, where Bun's definitions mark them | `url`, and the constants of the `WebSocket` class. jsn's `WebSocket` is node's, which keeps the instance constants. |
+| `BuildError` and `ResolveError` | `BuildMessage` and `ResolveMessage`. |
+| `process.assert`, `CustomEvent.prototype.initCustomEvent` and `DOMException.prototype.code`, where Bun's definitions mark them | `node:assert`, the event's constructor and `DOMException.prototype.name`. jsn does what node does for these names. |
+
 ## Left out because they are legacy
 
 New work on jsn adds no feature that its own language or platform calls legacy or deprecated, as [CLAUDE.md](../CLAUDE.md) says, and the compatibility checks leave such features out rather than count them as failures. These are left out so far:
@@ -166,6 +188,7 @@ Each compatibility check counts only what jsn means to give, as [compatibility.m
 | [ECMAScript](../scripts/check-compat-esm.md) | The tests of the compatibility table that run source text with `eval` or a `Function` constructor, which jsn bans, and its tests past ES2025. Tests that need non-strict mode fail in node too, since every program is a module. |
 | [JavaScript standard library](../scripts/check-compat-stdlib.md) | Every entry of MDN's browser compatibility data that is not on the standards track, and every member node v26 does not have, such as one of a proposal node does not ship yet. |
 | [Node.js](../scripts/check-compat-node.md) | Every name node itself cannot reach from an ES module, such as `require` and `__dirname`, every API node deprecates, as [Left out because Node.js deprecates them](#left-out-because-nodejs-deprecates-them) lists, and the names of `node:vm`, `node:repl`, `WebAssembly`, `node:wasi` and `module.stripTypeScriptTypes`, which need code made while a program runs, and of `node:ffi`, which is banned; all are [skipped on purpose](#skipped-on-purpose). The run page's completion table counts the checks taken out. |
+| [Bun standard library](../scripts/check-compat-bun.md) | Every name node has too, which the other checklists count, every name Bun does not give a running program, every name [Bun deprecates](#left-out-because-bun-deprecates-them), and the names of `bun:ffi`, `Database.setCustomSQLite`, `Database.prototype.loadExtension`, `Bun.build`, `Bun.Transpiler` and `ShadowRealm`, which are banned and [skipped on purpose](#skipped-on-purpose). |
 | [TypeScript](../scripts/check-compat-typescript.md) | The conformance tests in which TypeScript's compiler finds a syntax error, that are more than one file, that test JavaScript files, helper libraries or output files, that are plain JavaScript, which measure nothing of TypeScript, and that turn on the experimental decorators, as [Left out because they are legacy](#left-out-because-they-are-legacy) lists, and `additionOperatorWithAnyAndEveryType`, which prints a function's source text, [skipped on purpose](#skipped-on-purpose). |
 
 ## What comes next for Node.js
@@ -196,6 +219,9 @@ Parts of a module that jsn has otherwise, not done yet but planned, unlike the f
 | `WebAssembly` and `node:wasi` | They compile WebAssembly code while a program runs, which would need an interpreter or code written into memory at run time, both banned. |
 | `module.stripTypeScriptTypes` | It needs a parser for source text in the runtime, which CLAUDE.md bans along with the features that would use one. |
 | `node:ffi` and `process.dlopen` | Loading native libraries and calling into them is banned, as CLAUDE.md says: jsn has no `node:ffi` module, no `process.dlopen`, no dynamic library loading and no native call or callback layer. |
+| `bun:ffi`, and `Database.setCustomSQLite` and `Database.prototype.loadExtension` of `bun:sqlite` | They load native libraries and call into them, which is FFI, banned as for `node:ffi`. |
+| `Bun.build` and `Bun.Transpiler` | They parse source text and print it again while a program runs, which needs a parser for source text in the runtime, banned by CLAUDE.md. |
+| `ShadowRealm` | `evaluate` compiles and runs source text, as `eval` does. Only Bun has it, not node. |
 | The rest of the Node.js standard library | Not done yet. jsn gives the ECMAScript built-ins above, the Node globals that programs use most and the Node modules listed above. There is no Node module such as `fs` yet. |
 | `require` of a file the compiler cannot see | jsn compiles every module ahead of time, so `require` with a specifier computed at run time finds only a module the program also names with a literal, and never reads a file from disk, as [module-formats.md](module-formats.md) explains. |
 | Locale data for languages other than English | It would put large data in every executable. `Intl` and the `toLocaleString` family give node's English (`en-US`) output for every locale, as [intl.md](intl.md) explains. `Intl.Locale`, which only describes tags, knows every locale. |

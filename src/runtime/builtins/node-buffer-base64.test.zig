@@ -32,9 +32,8 @@ test "_btoa and _atob give the result or node's negative codes" {
     try testing.expectEqual(@as(i32, -2), base64.binding_atob(rt, text(rt, "ab=")).code);
     try testing.expectEqual(@as(i32, -2), base64.binding_atob(rt, text(rt, "a===")).code);
     try testing.expectEqual(@as(i32, -2), base64.binding_atob(rt, text(rt, "ab==c")).code);
-    try testing.expect(base64.is_ascii_whitespace(0x0c));
-    try testing.expect(base64.base64_value('/').? == 63);
-    try testing.expect(base64.base64_value(0x100) == null);
+    try testing.expect(string.equals_latin1(rt, base64.binding_btoa(rt, string.string_from_utf16(rt, &.{ 'a', 0xe9 })).text, "Yek="));
+    try testing.expectEqual(@as(i32, -2), base64.binding_atob(rt, string.string_from_utf16(rt, &.{ 'Y', 'Q', 0x100 })).code);
 }
 
 test "atob and btoa check for an argument and throw DOMExceptions, as node:buffer gives them" {

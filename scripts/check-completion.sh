@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
-# Prints the project's completion percentage with one command: builds the compiler, runs the five
+# Prints the project's completion percentage with one command: builds the compiler, runs the six
 # compatibility checklists one after another, check-compat-esm.sh, check-compat-stdlib.sh,
-# check-compat-node.sh, check-conformance.sh (the JavaScript conformance checklist) and
+# check-compat-node.sh, check-compat-bun.sh, check-conformance.sh (the JavaScript conformance
+# checklist) and
 # check-compat-typescript.sh, then has write-compat-completion.sh add them up. The Test Compiler
 # workflow runs the same scripts, so the percentage is worked out the way CI's is.
 #
@@ -17,7 +18,7 @@ set -euo pipefail
 
 if [ "$#" -ne 0 ]; then
   echo "Usage: scripts/check-completion.sh" >&2
-  echo "Builds jsn, runs the five compatibility checklists and prints the project's completion" >&2
+  echo "Builds jsn, runs the six compatibility checklists and prints the project's completion" >&2
   echo "percentage. It takes no arguments." >&2
   exit 2
 fi
@@ -85,7 +86,7 @@ for tool in git curl tar; do
     report_missing "$tool, which is not on the PATH" "Install it with your system's package manager."
   fi
 done
-for tool in timeout sha1sum sha256sum; do
+for tool in timeout sha1sum sha256sum sha512sum; do
   if ! command -v "$tool" > /dev/null; then
     report_missing "$tool, which is not on the PATH" \
       "It is part of GNU coreutils. On macOS, run 'brew install coreutils'."
@@ -117,7 +118,7 @@ run_step() {
   local log_file="$log_directory/$2.log"
   shift 2
   step=$((step + 1))
-  echo "[$step of 6] $name"
+  echo "[$step of 7] $name"
   if ! "$@" > "$log_file" 2>&1; then
     echo "FAIL: This step could not run. The end of its log, $log_file:" >&2
     tail -n 20 "$log_file" | sed 's/^/  /' >&2
@@ -135,6 +136,8 @@ run_step "JavaScript standard library" compat-stdlib \
   scripts/check-compat-stdlib.sh zig-out/bin/jsn tmp/compat-stdlib
 run_step "Node.js" compat-node \
   scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node
+run_step "Bun standard library" compat-bun \
+  scripts/check-compat-bun.sh zig-out/bin/jsn tmp/compat-bun
 run_step "JavaScript conformance" compat-conformance \
   scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance
 run_step "TypeScript" compat-typescript \
@@ -142,7 +145,7 @@ run_step "TypeScript" compat-typescript \
 
 completion_file="$log_directory/completion.md"
 scripts/write-compat-completion.sh tmp/compat-esm tmp/compat-stdlib tmp/compat-node \
-  tmp/compat-conformance tmp/compat-typescript > "$completion_file"
+  tmp/compat-bun tmp/compat-conformance tmp/compat-typescript > "$completion_file"
 echo
 cat "$completion_file"
 percentage=$(sed -n 's/.*so the project is \*\*\([0-9.]*%\)\*\* complete\.$/\1/p' "$completion_file")

@@ -72,12 +72,13 @@ printf '{\n  "type": "module"\n}\n' > "$programs_directory/package.json"
 # anything an ES module can reach, `<n>.js`, with its category in `<n>.category`.
 #
 echo "Listing the API that node's documentation names..."
-node --input-type=module - "$documentation_file" "$programs_directory" <<'EOF'
+node --input-type=module - "$documentation_file" "$programs_directory" \
+  "$repository_root/scripts/stub-probe.js" <<'EOF'
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { basename, join } from "node:path";
 
-const [documentationFile, programsDirectory] = process.argv.slice(2);
+const [documentationFile, programsDirectory, probeFile] = process.argv.slice(2);
 const documentation = JSON.parse(readFileSync(documentationFile, "utf8"));
 
 const builtins = new Set(builtinModules.map(name => name.replace(/^node:/, ""))
@@ -314,45 +315,9 @@ const typeofLoop = `for (const [name, kind, id, path, how] of items) {
 globalThis.process?.exit?.(0);
 `;
 
-// The loop of a stub probe. A name that exists with node's type can still be a stub: a function
-// jsn defines with node's name and length that throws ERR_NOT_IMPLEMENTED whenever it is called,
-// such as crypto.generateKeyPair until jsn has asymmetric keys. Such a name must not pass, so
-// jsn runs this probe too, and never node. It calls each item that is a function with no
-// arguments, and constructs it with none, and prints `STUB <tab> <name>` when either throws an
-// error whose code is ERR_NOT_IMPLEMENTED, or gives a promise that rejects with one within a
-// moment. A member of a class is called on the class's prototype. jsn's stubs throw before they
-// look at their arguments, so a call with none reaches them, and a function that works throws an
-// argument error or returns, whatever its arguments. Before each call it prints `TRY <tab>
-// <name>`, and it prints `DONE` at the end, so a probe that ends early shows where. It skips the
-// few functions that end or copy the program when called with no arguments. It writes through
-// the standard output's own write method, kept before any call, since a call such as
-// console.group changes what console.log writes.
-const probeLoop = `const skip = new Set(["process.exit", "process.abort", "process.reallyExit",
-  "cluster.fork"]);
-const write = process.stdout.write.bind(process.stdout);
-const say = line => write(line + "\\n");
-process.on("unhandledRejection", () => {});
-process.on("uncaughtException", () => {});
-const notImplemented = error => error !== null && typeof error === "object" &&
-  error.code === "ERR_NOT_IMPLEMENTED";
-async function stubbed(run) {
-  try {
-    const result = run();
-    if (result !== null && typeof result === "object" && typeof result.then === "function") {
-      let reason;
-      await Promise.race([Promise.resolve(result).then(() => {}, error => { reason = error; }),
-        new Promise(resolve => setTimeout(resolve, 20))]);
-      return notImplemented(reason);
-    }
-  } catch (error) {
-    return notImplemented(error);
-  }
-  return false;
-}
-for (const [name, kind, id, path] of items) {
-  if (skip.has(name)) {
-    continue;
-  }
+// The loop of a stub probe, which calls each item that is a function with the functions of
+// scripts/stub-probe.js, the code every probe starts with. compat-lib.sh explains the probe.
+const probeLoop = `for (const [name, kind, id, path] of items) {
   let holder;
   let value;
   try {
@@ -364,18 +329,11 @@ for (const [name, kind, id, path] of items) {
   } catch {
     continue;
   }
-  if (typeof value !== "function") {
-    continue;
-  }
-  say("TRY\\t" + name);
-  if (await stubbed(() => Reflect.apply(value, holder, [])) ||
-    await stubbed(() => Reflect.construct(value, []))) {
-    say("STUB\\t" + name);
-  }
+  await probe(name, holder, value);
 }
-say("DONE");
-process.exit(0);
+finishProbe();
 `;
+const probePrelude = readFileSync(probeFile, "utf8");
 
 // Takes the banned features' items out of their programs and writes them to one program per
 // feature in removed/, which node runs below only to count the names it gives, as for the rest.
@@ -415,7 +373,7 @@ for (const [category, { items }] of [...programs].sort(([a], [b]) => {
   writeFileSync(file + ".js", programSource(items));
   writeFileSync(file + ".category", category + "\n");
   writeFileSync(join(programsDirectory, "probes", basename(file) + ".js"),
-    programSource(items, true));
+    probePrelude + programSource(items, true));
 }
 writeFileSync(join(programsDirectory, "deprecated.count"), deprecated.size + "\n");
 console.log("Listed " + programs.size + " docs pages in " + count + " programs, leaving out " +
@@ -472,68 +430,8 @@ done
 
 compat_run_jobs "$compiler" "$jobs_file" "$results_file" "$result_directory/work"
 
-#
-# Runs the stub probe of each program with jsn, never node, and fails every name it finds that
-# throws ERR_NOT_IMPLEMENTED, which otherwise passes for having node's name and type. A probe that
-# does not reach its end is run again without the name it stopped at, which is listed as left
-# unprobed, so one bad call does not hide the rest of its module.
-#
-echo "Probing the API for stubs that throw ERR_NOT_IMPLEMENTED..."
-probes_directory="$programs_directory/probes"
-cp "$programs_directory/package.json" "$probes_directory/package.json"
-stubs_file="$result_directory/stubs.tsv"
-unprobed_file="$result_directory/unprobed.tsv"
-: > "$stubs_file"
-: > "$unprobed_file"
-run_probe() {
-  local probe=$1 category skips="" attempt output stopped
-  category=$(cat "${probe%/probes/*}/$(basename "${probe%.js}").category")
-  output="${probe%.js}.out"
-  for attempt in 1 2 3 4 5; do
-    (cd "$(dirname "$probe")" &&
-      timeout "$compat_time_limit" "$compat_compiler" "$(basename "$probe")" "${probe%.js}.bin" \
-      > /dev/null 2>&1 &&
-      timeout "$compat_time_limit" "${probe%.js}.bin" > "$output" 2> /dev/null < /dev/null) || true
-    if grep -qx 'DONE' "$output" 2> /dev/null || [ ! -s "$output" ]; then
-      break
-    fi
-    stopped=$(grep '^TRY' "$output" | tail -n 1 | cut -f 2)
-    printf '%s\t%s\n' "$category" "$stopped"
-    # Written to a new file, since the `sed -i` of macOS and that of GNU take different arguments.
-    sed "s|^const skip = new Set(\[|const skip = new Set([\"$stopped\", |" "$probe" > "$probe.part"
-    mv "$probe.part" "$probe"
-    if [ "$attempt" -eq 5 ]; then
-      : > "$output"
-    fi
-  done > "${probe%.js}.unprobed"
-  if ! grep -qx 'DONE' "$output" 2> /dev/null; then
-    printf '%s\t%s\n' "$category" "the whole module: its probe did not run" >> \
-      "${probe%.js}.unprobed"
-  fi
-  grep '^STUB' "$output" 2> /dev/null | cut -f 2 | sed "s|^|$category\t|" > "${probe%.js}.stubs" ||
-    true
-  rm -f "${probe%.js}.bin"
-}
-export -f run_probe
-export compat_compiler="$compiler" compat_time_limit
-find "$probes_directory" -maxdepth 1 -name '[0-9]*.js' -print0 |
-  xargs -0 -n 1 -P "$(getconf _NPROCESSORS_ONLN)" bash -c 'run_probe "$1"' _
-cat "$probes_directory"/*.stubs > "$stubs_file" 2> /dev/null || true
-cat "$probes_directory"/*.unprobed > "$unprobed_file" 2> /dev/null || true
-awk -F '\t' -v OFS='\t' '
-  NR == FNR { stub[$1 "\t" $2] = 1; next }
-  $3 == "PASS" && ($5 "\t" $6) in stub {
-    $3 = "FAIL"
-    $7 = "a stub: jsn gives it with node'"'"'s name and type, but it throws ERR_NOT_IMPLEMENTED"
-  }
-  { print }' "$stubs_file" "$results_file" > "$results_file.part"
-mv "$results_file.part" "$results_file"
-stub_count=$(wc -l < "$stubs_file" | tr -d ' ')
-echo "Found $stub_count stubs that throw ERR_NOT_IMPLEMENTED, now counted as failures."
-if [ -s "$unprobed_file" ]; then
-  echo "These names stopped their probe, so they were not probed:"
-  sed 's/^/  /' "$unprobed_file"
-fi
+compat_probe_stubs "$programs_directory" "$results_file" "$result_directory"
+stub_count=$compat_stub_count
 
 docs_url="https://nodejs.org/docs/$node_version/api/"
 repository_url=$(compat_repository_url compat/node)

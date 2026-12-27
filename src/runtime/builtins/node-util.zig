@@ -1849,8 +1849,13 @@ pub fn callbackify_on_rejected(
     assert(callback != value_module.empty_value);
     var given = reason;
     if (!conversions.to_boolean(reason)) {
-        const error_value = try make_node_error(rt, state, "ERR_FALSY_VALUE_REJECTION", &.{});
-        try assign_named(rt, error_value, "reason", reason);
+        // reason = new ERR_FALSY_VALUE_REJECTION.HideStackFramesError(reason);
+        // ErrorCaptureStackTrace(reason, callbackifyOnRejected);
+        const code = try module_value(rt, state, "ERR_FALSY_VALUE_REJECTION");
+        const hidden = try node_shared.property(rt, code, "HideStackFramesError");
+        const error_value = try function.construct(rt, hidden, &.{reason}, hidden);
+        const error_builtins = @import("error.zig");
+        _ = try node_shared.call_primordial(rt, &error_builtins.capture_stack_trace, runtime_state.intrinsic(rt, .error_constructor), &.{error_value});
         given = error_value;
     }
     const called = try function.call(rt, callback, undefined_value, &.{given});

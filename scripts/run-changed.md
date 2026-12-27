@@ -22,6 +22,7 @@ It asks `what-changed targets` which targets to run, makes what they share one s
 | `performance-tests` | a ReleaseFast build into `tmp/release`, then [test-performance.sh](test-performance.md) with every performance test, `perf-parallel-scaling` included, held to the targets CI uses (`PERF_TIME_FACTOR=20`, `PERF_MEMORY_FACTOR=1.5`), which allow for a shared machine |
 | `parser-check` | [check-test262-parser.sh](check-test262-parser.md), after installing acorn and test262-parser-tests in `/tmp/acorncheck` and fetching Test262 at the conformance checklist's pinned commit into `/tmp/test262` when they are missing |
 | `compat-esm`, `compat-stdlib`, `compat-node`, `compat-typescript` | [check-compat-esm.sh](check-compat-esm.md), [check-compat-stdlib.sh](check-compat-stdlib.md), [check-compat-node.sh](check-compat-node.md), [check-compat-typescript.sh](check-compat-typescript.md) |
+| `compat-bun` | [check-compat-bun.sh](check-compat-bun.md) |
 | `conformance` | [check-conformance.sh](check-conformance.md) |
 
 Each command ends with `&& what-changed baseline capture <target>`, so a target's baseline moves forward only when it passed, and a failed target runs again on the next run. The first target that fails stops every other target still running, with all it started, and the script exits with that target's exit code; it exits with code 0 when every target it ran passed, or when no target had changes. A target `what-changed.yaml` lists that the script does not know fails with a message to add it here.

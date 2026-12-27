@@ -1,6 +1,6 @@
 # install-typescript.sh
 
-Installs TypeScript, whose compiler [check-compat-typescript.sh](check-compat-typescript.md) uses to turn each TypeScript check into the JavaScript node runs as the reference, into a directory with npm. The version is pinned to 6.0.3: it is the last release with the compiler's JavaScript API, since TypeScript 7 is a native compiler that ships none yet, and its conformance tests are the ones the check takes, so every run makes the same JavaScript.
+Installs TypeScript, whose compiler [check-compat-typescript.sh](check-compat-typescript.md) uses to turn each TypeScript check into the JavaScript node runs as the reference, into a directory with npm. [bun-api.mjs](bun-api.md) reads Bun's type definitions with its parser. The version is pinned to 6.0.3: it is the last release with the compiler's JavaScript API, since TypeScript 7 is a native compiler that ships none yet, and its conformance tests are the ones the check takes, so every run makes the same JavaScript.
 
 ```sh
 scripts/install-typescript.sh

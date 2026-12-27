@@ -6,18 +6,19 @@
 // wrappers, node:buffer re-exports them and node:internal/globals/buffer defines the
 // globals.
 //
-// _atob and _btoa call simdutf's base64_to_binary and binary_to_base64. They are written
-// here to give what simdutf gives, the WHATWG forgiving-base64 decode and the standard
-// encode, and porting simdutf's own code is still to do, as docs/faithful-port-audit.md
-// lists.
+// _atob and _btoa are ports of node's Atob and Btoa in src/node_buffer.cc, over the
+// simdutf port in simdutf.zig: maximal_binary_length_from_base64 and base64_to_binary for
+// atob, convert_utf16_to_latin1, base64_length_from_binary and binary_to_base64 for btoa.
 //
 // docs/node-modules.md explains how native modules work.
 //
 
 const std = @import("std");
 const define = @import("define.zig");
+const node_i18n = @import("node-i18n.zig");
 const node_shared = @import("node-shared.zig");
 const runtime_state = @import("../runtime-state.zig");
+const simdutf = @import("simdutf.zig");
 const string = @import("../string.zig");
 const value_module = @import("../value.zig");
 
@@ -27,11 +28,6 @@ const Runtime = runtime_state.Runtime;
 const Thrown = runtime_state.Thrown;
 const Value = value_module.Value;
 const argument = define.argument;
-
-//
-// The base64 alphabet btoa writes and atob reads.
-//
-pub const base64_alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 //
 // What _atob and _btoa return: the string, or one of node's negative codes, -1 for a
@@ -44,160 +40,76 @@ pub const BindingResult = union(enum) {
 };
 
 //
-// _btoa(input): the base64 of the string `input`, whose units are bytes, or -1 when a unit
-// is above U+00FF, as convert_utf16_to_latin1 then fails.
+// Btoa(input): the base64 of the string `input`, a one-byte string's bytes as they are and
+// a two-byte string's by simdutf's convert_utf16_to_latin1, which gives 0, and so -1 here,
+// when a unit is above 0xFF. node's first branch, for an external one-byte string, reads
+// the bytes where the string keeps them; jsn has no external strings, and the second
+// branch gives the same.
 //
 pub fn binding_btoa(rt: *Runtime, input: Value) BindingResult {
     assert(value_module.is_string(input));
     const units = string.units_of(rt, input);
-    const length = string.units_length(units);
     const gpa = runtime_state.system_allocator(rt);
-    var bytes = gpa.alloc(u8, length) catch {
-        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-    };
-    defer gpa.free(bytes);
-    for (0..length) |at| {
-        const unit = string.unit_at(units, at);
-        if (unit > 0xff) {
+    var stack_buf: []u8 = undefined;
+    if (units.latin1) |narrow| {
+        stack_buf = gpa.dupe(u8, narrow) catch out_of_memory(rt);
+    } else {
+        const value = units.utf16.?;
+        stack_buf = gpa.alloc(u8, value.len) catch out_of_memory(rt);
+        const out_len = simdutf.utf16_to_latin1_convert(value, stack_buf);
+        if (out_len == 0) {
+            gpa.free(stack_buf);
             return .{ .code = -1 };
         }
-        bytes[at] = @intCast(unit);
+        stack_buf = stack_buf[0..out_len];
     }
-    var result: std.ArrayList(u8) = .empty;
-    defer result.deinit(gpa);
-    var index: usize = 0;
-    while (index < length) : (index += 3) {
-        const count = @min(@as(usize, 3), length - index);
-        var word: u32 = @as(u32, bytes[index]) << 16;
-        if (count > 1) {
-            word |= @as(u32, bytes[index + 1]) << 8;
-        }
-        if (count > 2) {
-            word |= bytes[index + 2];
-        }
-        append_base64_group(&result, gpa, word, count) catch {
-            runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-        };
-    }
-    return .{ .text = string.string_from_latin1(rt, result.items) };
+    defer gpa.free(stack_buf);
+    const expected_length = simdutf.base64_length_from_binary(stack_buf.len, simdutf.base64_default);
+    const buffer = gpa.alloc(u8, expected_length) catch out_of_memory(rt);
+    defer gpa.free(buffer);
+    const written = simdutf.binary_to_base64(stack_buf, buffer, simdutf.base64_default);
+    return .{ .text = string.string_from_latin1(rt, buffer[0..written]) };
 }
 
 //
-// Appends one group of four base64 characters for `word` to `result`, padding with `=`
-// for the bytes a final short group of `count` bytes does not hold.
-//
-pub fn append_base64_group(result: *std.ArrayList(u8), gpa: std.mem.Allocator, word: u32, count: usize) std.mem.Allocator.Error!void {
-    assert(count >= 1 and count <= 3);
-    assert(word <= 0xffffff);
-    try result.append(gpa, base64_alphabet[(word >> 18) & 63]);
-    try result.append(gpa, base64_alphabet[(word >> 12) & 63]);
-    try result.append(gpa, if (count > 1) base64_alphabet[(word >> 6) & 63] else '=');
-    try result.append(gpa, if (count > 2) base64_alphabet[word & 63] else '=');
-}
-
-//
-// Returns whether `unit` is ASCII whitespace, which a forgiving-base64 string may hold
-// besides the alphabet.
-//
-pub fn is_ascii_whitespace(unit: u16) bool {
-    return switch (unit) {
-        0x09, 0x0a, 0x0c, 0x0d, 0x20 => true,
-        else => false,
-    };
-}
-
-//
-// Returns the value of a base64 character, or null when `unit` is outside the alphabet.
-//
-pub fn base64_value(unit: u16) ?u32 {
-    if (unit > 0x7f) {
-        return null;
-    }
-    const byte: u8 = @intCast(unit);
-    if (std.mem.indexOfScalar(u8, base64_alphabet, byte)) |at| {
-        return @intCast(at);
-    }
-    return null;
-}
-
-//
-// _atob(input): the string of bytes the forgiving-base64 string `input` holds, leaving out
-// ASCII whitespace, or -2 for a character outside the alphabet or padding in the wrong
-// place, and -1 for a single character left over at the end.
+// Atob(input): the bytes the forgiving-base64 string `input` holds, as a one-byte string,
+// or -2 for an invalid character, -1 for a single character left over and -3 for any other
+// simdutf error. As for btoa, an external one-byte string takes the same path as any other.
 //
 pub fn binding_atob(rt: *Runtime, input: Value) BindingResult {
     assert(value_module.is_string(input));
     const units = string.units_of(rt, input);
-    const length = string.units_length(units);
     const gpa = runtime_state.system_allocator(rt);
-    var values: std.ArrayList(u32) = .empty;
-    defer values.deinit(gpa);
-    var count: usize = 0;
-    var equals: usize = 0;
-    for (0..length) |index| {
-        const unit = string.unit_at(units, index);
-        if (is_ascii_whitespace(unit)) {
-            continue;
-        }
-        count += 1;
-        if (unit == '=') {
-            equals += 1;
-            if (equals > 2) {
-                return .{ .code = -2 };
-            }
-            continue;
-        }
-        const value = base64_value(unit);
-        if (value == null or equals > 0) {
-            return .{ .code = -2 };
-        }
-        values.append(gpa, value.?) catch {
-            runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-        };
+    var buffer: []u8 = undefined;
+    var result: simdutf.Result = undefined;
+    if (units.latin1) |data| {
+        const expected_length = simdutf.maximal_binary_length_from_base64(u8, data);
+        buffer = gpa.alloc(u8, expected_length) catch out_of_memory(rt);
+        result = simdutf.base64_to_binary(u8, data, buffer, simdutf.base64_default, .loose);
+    } else {
+        const data = units.utf16.?;
+        const expected_length = simdutf.maximal_binary_length_from_base64(u16, data);
+        buffer = gpa.alloc(u8, expected_length) catch out_of_memory(rt);
+        result = simdutf.base64_to_binary(u16, data, buffer, simdutf.base64_default, .loose);
     }
-    var remainder = count % 4;
-    if (remainder == 0) {
-        remainder = (count - equals) % 4;
-    } else if (equals > 0) {
-        return .{ .code = -2 };
+    defer gpa.free(buffer);
+    if (result.error_code == .success) {
+        return .{ .text = string.string_from_latin1(rt, buffer[0..result.count]) };
     }
-    if (remainder == 1) {
-        return .{ .code = -1 };
+    var error_code: i32 = -3;
+    if (result.error_code == .invalid_base64_character) {
+        error_code = -2;
+    } else if (result.error_code == .base64_input_remainder) {
+        error_code = -1;
     }
-    var result: std.ArrayList(u8) = .empty;
-    defer result.deinit(gpa);
-    var index: usize = 0;
-    while (index < values.items.len) : (index += 4) {
-        const group = @min(@as(usize, 4), values.items.len - index);
-        append_decoded_group(&result, gpa, values.items, index, group) catch {
-            runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-        };
-    }
-    return .{ .text = string.string_from_latin1(rt, result.items) };
+    return .{ .code = error_code };
 }
 
 //
-// Appends the bytes one group of `count` base64 values at `index` of `values` holds to
-// `result`: three bytes for four values, fewer for a final short group.
+// A MaybeStackBuffer that cannot grow ends node; so does running out of memory here.
 //
-pub fn append_decoded_group(result: *std.ArrayList(u8), gpa: std.mem.Allocator, values: []const u32, index: usize, count: usize) std.mem.Allocator.Error!void {
-    assert(count >= 2 and count <= 4);
-    assert(index + count <= values.len);
-    var word: u32 = values[index] << 18;
-    word |= values[index + 1] << 12;
-    if (count > 2) {
-        word |= values[index + 2] << 6;
-    }
-    if (count > 3) {
-        word |= values[index + 3];
-    }
-    try result.append(gpa, @intCast((word >> 16) & 0xff));
-    if (count > 2) {
-        try result.append(gpa, @intCast((word >> 8) & 0xff));
-    }
-    if (count > 3) {
-        try result.append(gpa, @intCast(word & 0xff));
-    }
+fn out_of_memory(rt: *Runtime) noreturn {
+    runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
 }
 
 //
@@ -244,7 +156,7 @@ pub fn btoa_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 //
 // atob(input): ERR_MISSING_ARGS with no argument, and otherwise _atob(`${input}`), with an
 // InvalidCharacterError for -2, 'Invalid character', and for -1, 'The string to be decoded
-// is not correctly encoded.'.
+// is not correctly encoded.', and assert.fail for -3.
 //
 pub fn atob_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const made = try node_shared.begin_construct(rt, call);
@@ -259,8 +171,14 @@ pub fn atob_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             if (code == -2) {
                 return throw_invalid_character(rt, state, "Invalid character");
             }
-            assert(code == -1);
-            return throw_invalid_character(rt, state, "The string to be decoded is not correctly encoded.");
+            if (code == -1) {
+                return throw_invalid_character(rt, state, "The string to be decoded is not correctly encoded.");
+            }
+            assert(code == -3);
+            // assert.fail('Unrecognized simdutf error') of internal/assert, which throws
+            // ERR_INTERNAL_ASSERTION; node-errors.zig does not have that error yet, so it is
+            // made here with errors.js's message.
+            return node_i18n.throw_coded(rt, .@"error", "ERR_INTERNAL_ASSERTION", "Unrecognized simdutf error\nThis is caused by either a bug in Node.js or incorrect usage of Node.js internals.\nPlease open an issue with this stack trace at https://github.com/nodejs/node/issues\n");
         },
     }
 }

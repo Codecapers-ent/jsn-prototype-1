@@ -1,0 +1,6 @@
+# The data that ../toml.js imports.
+title = "table"
+
+[row]
+values = [1, 2.5]
+day = "one"

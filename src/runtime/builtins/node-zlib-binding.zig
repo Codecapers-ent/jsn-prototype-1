@@ -9,15 +9,28 @@
 // kept before each block, as node's AllocForZlib keeps it. docs/zlib.md explains it.
 //
 const std = @import("std");
+const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const function = @import("../function.zig");
 const native_resource = @import("../native-resource.zig");
 const node_buffer = @import("node-buffer.zig");
+const node_buffer_binding = @import("node-buffer-binding.zig");
+const node_i18n = @import("node-i18n.zig");
 const node_shared = @import("node-shared.zig");
+const node_string_bytes = @import("node-string-bytes.zig");
+const object = @import("../object.zig");
+const object_layout = @import("../object-layout.zig");
 const platform_module = @import("../platform.zig");
 const runtime_state = @import("../runtime-state.zig");
+const string = @import("../string.zig");
+const typed_array = @import("../typed-array-object.zig");
 const u = @import("node-undici-shared.zig");
 const value_module = @import("../value.zig");
+
+comptime {
+    // brotli and zstd name these C functions; a runtime image gets them from the runtime.
+    _ = @import("../libc.zig");
+}
 
 const NativeCall = define.NativeCall;
 const Runtime = runtime_state.Runtime;
@@ -77,6 +90,10 @@ pub const mode = struct {
     pub const deflateraw: i32 = 5;
     pub const inflateraw: i32 = 6;
     pub const unzip: i32 = 7;
+    pub const brotli_decode: i32 = 8;
+    pub const brotli_encode: i32 = 9;
+    pub const zstd_compress: i32 = 10;
+    pub const zstd_decompress: i32 = 11;
 };
 
 //
@@ -164,21 +181,16 @@ pub const reserve_size_and_align: usize = @max(@sizeOf(usize), 16);
 pub fn alloc_for_zlib(data: ?*anyopaque, items: c_uint, size: c_uint) callconv(.c) ?*anyopaque {
     const context: *ZlibContext = @ptrCast(@alignCast(data.?));
     const real_size = std.math.mul(usize, items, size) catch return null;
-    const total = std.math.add(usize, real_size, reserve_size_and_align) catch return null;
-    const memory = runtime_state.system_allocator(context.rt).alignedAlloc(u8, .@"16", total) catch return null;
-    std.mem.writeInt(usize, memory[0..@sizeOf(usize)], total, .little);
-    return memory.ptr + reserve_size_and_align;
+    return alloc_block(context.rt, real_size);
 }
 
 //
 // FreeForZlib: gives a block back, reading its size from before it.
 //
 pub fn free_for_zlib(data: ?*anyopaque, pointer: ?*anyopaque) callconv(.c) void {
-    const block = pointer orelse return;
+    if (pointer == null) return;
     const context: *ZlibContext = @ptrCast(@alignCast(data.?));
-    const real: [*]align(16) u8 = @alignCast(@as([*]u8, @ptrCast(block)) - reserve_size_and_align);
-    const total = std.mem.readInt(usize, real[0..@sizeOf(usize)], .little);
-    runtime_state.system_allocator(context.rt).free(real[0..total]);
+    free_block(context.rt, pointer);
 }
 
 //
@@ -186,11 +198,11 @@ pub fn free_for_zlib(data: ?*anyopaque, pointer: ?*anyopaque) callconv(.c) void 
 //
 pub const CompressionError = struct {
     message: ?[]const u8 = null,
-    code: []const u8 = "",
+    code: ?[]const u8 = null,
     err: c_int = 0,
 
     pub fn is_error(self: CompressionError) bool {
-        return self.message != null;
+        return self.code != null;
     }
 };
 
@@ -284,10 +296,7 @@ pub const ZlibContext = struct {
     //
     // CompressionStream's init_done_, write_in_progress_, pending_close_ and closed_.
     //
-    init_done: bool = false,
-    write_in_progress: bool = false,
-    pending_close: bool = false,
-    closed: bool = false,
+    stream: StreamFlags = .{},
 
     //
     // Called when the native resource is released: closes zlib's stream.
@@ -475,6 +484,20 @@ pub const ZlibContext = struct {
     }
 
     //
+    // ZlibContext::SetFlush.
+    //
+    pub fn set_flush(self: *ZlibContext, flush: c_int) void {
+        self.flush = flush;
+    }
+
+    //
+    // ZlibContext::GetAfterWriteOffsets: avail_in and avail_out.
+    //
+    pub fn get_after_write_offsets(self: *const ZlibContext) [2]u32 {
+        return .{ self.strm.avail_in, self.strm.avail_out };
+    }
+
+    //
     // ZlibContext::SetBuffers.
     //
     pub fn set_buffers(self: *ZlibContext, in: ?[*]const u8, in_len: u32, out: [*]u8, out_len: u32) void {
@@ -585,272 +608,1643 @@ pub const ZlibContext = struct {
 };
 
 //
-// Makes the binding's Zlib class and keeps it in the zlib module's state.
+// The bytes CompressionStreamMemoryOwner::AllocForBrotli gives: a block of `size` bytes with
+// its whole length kept before it, from the runtime's allocator.
 //
-pub fn create_zlib_binding_class(rt: *Runtime, state: Value) Thrown!Value {
+pub fn alloc_block(rt: *Runtime, size: usize) ?*anyopaque {
+    const total = std.math.add(usize, size, reserve_size_and_align) catch return null;
+    const memory = runtime_state.system_allocator(rt).alignedAlloc(u8, .@"16", total) catch return null;
+    std.mem.writeInt(usize, memory[0..@sizeOf(usize)], total, .little);
+    return memory.ptr + reserve_size_and_align;
+}
+
+//
+// FreeForZlib's body: gives a block alloc_block gave back, reading its length from before it.
+//
+pub fn free_block(rt: *Runtime, pointer: ?*anyopaque) void {
+    const block = pointer orelse return;
+    const real: [*]align(16) u8 = @alignCast(@as([*]u8, @ptrCast(block)) - reserve_size_and_align);
+    const total = std.mem.readInt(usize, real[0..@sizeOf(usize)], .little);
+    runtime_state.system_allocator(rt).free(real[0..total]);
+}
+
+//
+// AllocForBrotli and FreeForZlib for a context of type `Context`, whose `rt` field gives the
+// runtime: the functions brotli's and zstd's allocators call, with the context as `opaque`, as
+// AllocatorOpaquePointerForContext gives node's stream.
+//
+pub fn MemoryFunctions(comptime Context: type) type {
+    return struct {
+        pub fn alloc_for_brotli(data: ?*anyopaque, size: usize) callconv(.c) ?*anyopaque {
+            const context: *Context = @ptrCast(@alignCast(data.?));
+            return alloc_block(context.rt, size);
+        }
+
+        pub fn free_for_zlib(data: ?*anyopaque, pointer: ?*anyopaque) callconv(.c) void {
+            if (pointer == null) return;
+            const context: *Context = @ptrCast(@alignCast(data.?));
+            free_block(context.rt, pointer);
+        }
+    };
+}
+
+//
+// brotli's encoder and decoder, linked unmodified from deps/brotli's release (build.zig).
+//
+pub const brotli = struct {
+    pub const AllocFunc = *const fn (?*anyopaque, usize) callconv(.c) ?*anyopaque;
+    pub const FreeFunc = *const fn (?*anyopaque, ?*anyopaque) callconv(.c) void;
+    pub const EncoderState = opaque {};
+    pub const DecoderState = opaque {};
+    pub const EncoderPreparedDictionary = opaque {};
+
+    //
+    // BrotliEncoderOperation, which node passes as the flush value.
+    //
+    pub const operation_process: c_int = 0;
+    pub const operation_flush: c_int = 1;
+    pub const operation_finish: c_int = 2;
+    pub const operation_emit_metadata: c_int = 3;
+
+    //
+    // BrotliDecoderResult.
+    //
+    pub const decoder_result_error: c_int = 0;
+    pub const decoder_result_success: c_int = 1;
+    pub const decoder_result_needs_more_input: c_int = 2;
+    pub const decoder_result_needs_more_output: c_int = 3;
+
+    //
+    // BROTLI_DECODER_NO_ERROR, BROTLI_SHARED_DICTIONARY_RAW and BROTLI_MAX_QUALITY.
+    //
+    pub const decoder_no_error: c_int = 0;
+    pub const shared_dictionary_raw: c_int = 0;
+    pub const max_quality: c_int = 11;
+
+    pub extern fn BrotliEncoderCreateInstance(alloc_func: ?AllocFunc, free_func: ?FreeFunc, opaque_value: ?*anyopaque) ?*EncoderState;
+    pub extern fn BrotliEncoderDestroyInstance(state: ?*EncoderState) void;
+    pub extern fn BrotliEncoderSetParameter(state: ?*EncoderState, param: c_int, value: u32) c_int;
+    pub extern fn BrotliEncoderCompressStream(state: ?*EncoderState, op: c_int, available_in: *usize, next_in: *?[*]const u8, available_out: *usize, next_out: *?[*]u8, total_out: ?*usize) c_int;
+    pub extern fn BrotliEncoderPrepareDictionary(dictionary_type: c_int, data_size: usize, data: [*]const u8, quality: c_int, alloc_func: ?AllocFunc, free_func: ?FreeFunc, opaque_value: ?*anyopaque) ?*EncoderPreparedDictionary;
+    pub extern fn BrotliEncoderDestroyPreparedDictionary(dictionary: ?*EncoderPreparedDictionary) void;
+    pub extern fn BrotliEncoderAttachPreparedDictionary(state: ?*EncoderState, dictionary: ?*const EncoderPreparedDictionary) c_int;
+    pub extern fn BrotliDecoderCreateInstance(alloc_func: ?AllocFunc, free_func: ?FreeFunc, opaque_value: ?*anyopaque) ?*DecoderState;
+    pub extern fn BrotliDecoderDestroyInstance(state: ?*DecoderState) void;
+    pub extern fn BrotliDecoderSetParameter(state: ?*DecoderState, param: c_int, value: u32) c_int;
+    pub extern fn BrotliDecoderDecompressStream(state: ?*DecoderState, available_in: *usize, next_in: *?[*]const u8, available_out: *usize, next_out: *?[*]u8, total_out: ?*usize) c_int;
+    pub extern fn BrotliDecoderGetErrorCode(state: ?*const DecoderState) c_int;
+    pub extern fn BrotliDecoderErrorString(code: c_int) [*:0]const u8;
+    pub extern fn BrotliDecoderAttachDictionary(state: ?*DecoderState, dictionary_type: c_int, data_size: usize, data: [*]const u8) c_int;
+};
+
+//
+// zstd's streaming compression and decompression, linked unmodified from deps/zstd's release
+// (build.zig).
+//
+pub const zstd = struct {
+    pub const CCtx = opaque {};
+    pub const DCtx = opaque {};
+
+    //
+    // ZSTD_customMem, which node gives zstd as NODE_BUNDLED_ZSTD builds do.
+    //
+    pub const CustomMem = extern struct {
+        custom_alloc: ?*const fn (?*anyopaque, usize) callconv(.c) ?*anyopaque,
+        custom_free: ?*const fn (?*anyopaque, ?*anyopaque) callconv(.c) void,
+        opaque_value: ?*anyopaque,
+    };
+
+    //
+    // ZSTD_inBuffer and ZSTD_outBuffer.
+    //
+    pub const InBuffer = extern struct { src: ?[*]const u8, size: usize, pos: usize };
+    pub const OutBuffer = extern struct { dst: ?[*]u8, size: usize, pos: usize };
+
+    //
+    // ZSTD_EndDirective, which node passes as the flush value, ZSTD_reset_session_only and
+    // ZSTD_CONTENTSIZE_UNKNOWN.
+    //
+    pub const e_continue: c_int = 0;
+    pub const e_flush: c_int = 1;
+    pub const e_end: c_int = 2;
+    pub const reset_session_only: c_int = 1;
+    pub const contentsize_unknown: u64 = std.math.maxInt(u64);
+
+    pub extern fn ZSTD_createCCtx_advanced(custom_mem: CustomMem) ?*CCtx;
+    pub extern fn ZSTD_freeCCtx(cctx: ?*CCtx) usize;
+    pub extern fn ZSTD_CCtx_loadDictionary(cctx: ?*CCtx, dict: [*]const u8, dict_size: usize) usize;
+    pub extern fn ZSTD_CCtx_setPledgedSrcSize(cctx: ?*CCtx, pledged_src_size: c_ulonglong) usize;
+    pub extern fn ZSTD_CCtx_setParameter(cctx: ?*CCtx, param: c_int, value: c_int) usize;
+    pub extern fn ZSTD_CCtx_reset(cctx: ?*CCtx, reset: c_int) usize;
+    pub extern fn ZSTD_compressStream2(cctx: ?*CCtx, output: *OutBuffer, input: *InBuffer, end_op: c_int) usize;
+    pub extern fn ZSTD_createDCtx_advanced(custom_mem: CustomMem) ?*DCtx;
+    pub extern fn ZSTD_freeDCtx(dctx: ?*DCtx) usize;
+    pub extern fn ZSTD_DCtx_loadDictionary(dctx: ?*DCtx, dict: [*]const u8, dict_size: usize) usize;
+    pub extern fn ZSTD_DCtx_setParameter(dctx: ?*DCtx, param: c_int, value: c_int) usize;
+    pub extern fn ZSTD_DCtx_reset(dctx: ?*DCtx, reset: c_int) usize;
+    pub extern fn ZSTD_decompressStream(dctx: ?*DCtx, output: *OutBuffer, input: *InBuffer) usize;
+    pub extern fn ZSTD_isError(code: usize) c_uint;
+    pub extern fn ZSTD_getErrorCode(function_result: usize) c_int;
+    pub extern fn ZSTD_getErrorString(code: c_int) [*:0]const u8;
+
+    //
+    // The ZSTD_ErrorCode values node's ZSTD_ERROR_CODES names.
+    //
+    pub const error_no_error: c_int = 0;
+    pub const error_generic: c_int = 1;
+    pub const error_stage_wrong: c_int = 60;
+    pub const error_src_size_wrong: c_int = 72;
+};
+
+//
+// ZSTD_ERROR_CODES: the codes ZstdStrerror names, with their values.
+//
+pub const zstd_error_codes = [_]struct { name: []const u8, code: c_int }{
+    .{ .name = "ZSTD_error_no_error", .code = 0 },
+    .{ .name = "ZSTD_error_GENERIC", .code = 1 },
+    .{ .name = "ZSTD_error_prefix_unknown", .code = 10 },
+    .{ .name = "ZSTD_error_version_unsupported", .code = 12 },
+    .{ .name = "ZSTD_error_frameParameter_unsupported", .code = 14 },
+    .{ .name = "ZSTD_error_frameParameter_windowTooLarge", .code = 16 },
+    .{ .name = "ZSTD_error_corruption_detected", .code = 20 },
+    .{ .name = "ZSTD_error_checksum_wrong", .code = 22 },
+    .{ .name = "ZSTD_error_literals_headerWrong", .code = 24 },
+    .{ .name = "ZSTD_error_dictionary_corrupted", .code = 30 },
+    .{ .name = "ZSTD_error_dictionary_wrong", .code = 32 },
+    .{ .name = "ZSTD_error_dictionaryCreation_failed", .code = 34 },
+    .{ .name = "ZSTD_error_parameter_unsupported", .code = 40 },
+    .{ .name = "ZSTD_error_parameter_combination_unsupported", .code = 41 },
+    .{ .name = "ZSTD_error_parameter_outOfBound", .code = 42 },
+    .{ .name = "ZSTD_error_tableLog_tooLarge", .code = 44 },
+    .{ .name = "ZSTD_error_maxSymbolValue_tooLarge", .code = 46 },
+    .{ .name = "ZSTD_error_maxSymbolValue_tooSmall", .code = 48 },
+    .{ .name = "ZSTD_error_stabilityCondition_notRespected", .code = 50 },
+    .{ .name = "ZSTD_error_stage_wrong", .code = 60 },
+    .{ .name = "ZSTD_error_init_missing", .code = 62 },
+    .{ .name = "ZSTD_error_memory_allocation", .code = 64 },
+    .{ .name = "ZSTD_error_workSpace_tooSmall", .code = 66 },
+    .{ .name = "ZSTD_error_dstSize_tooSmall", .code = 70 },
+    .{ .name = "ZSTD_error_srcSize_wrong", .code = 72 },
+    .{ .name = "ZSTD_error_dstBuffer_null", .code = 74 },
+    .{ .name = "ZSTD_error_noForwardProgress_destFull", .code = 80 },
+    .{ .name = "ZSTD_error_noForwardProgress_inputEmpty", .code = 82 },
+};
+
+//
+// ZstdStrerror: the name of a zstd error code, ZSTD_error_GENERIC for one node does not list.
+//
+pub fn zstd_strerror(err: c_int) []const u8 {
+    for (zstd_error_codes) |entry| {
+        if (entry.code == err) return entry.name;
+    }
+    return "ZSTD_error_GENERIC";
+}
+
+//
+// The longest message brotli's BrotliDecoderErrorString gives, with node's "ERR_" before it,
+// and the longest zstd's ZSTD_getErrorString gives: the room each context keeps for the code
+// and message it reports, as node keeps them in a std::string.
+//
+pub const error_text_capacity: usize = 96;
+
+//
+// A fixed-capacity copy of an error text a context reports, as node's std::string members.
+//
+pub const ErrorText = struct {
+    bytes: [error_text_capacity]u8 = undefined,
+    len: usize = 0,
+
+    pub fn set(self: *ErrorText, parts: []const []const u8) void {
+        self.len = 0;
+        for (parts) |part| {
+            const room = error_text_capacity - self.len;
+            const taken = @min(room, part.len);
+            @memcpy(self.bytes[self.len..][0..taken], part[0..taken]);
+            self.len += taken;
+        }
+    }
+
+    pub fn clear(self: *ErrorText) void {
+        self.len = 0;
+    }
+
+    pub fn slice(self: *const ErrorText) []const u8 {
+        return self.bytes[0..self.len];
+    }
+};
+
+//
+// RecordBrotliParam: keeps a parameter's latest value, replacing an earlier one with its key,
+// for ResetStream to set again.
+//
+pub fn record_brotli_param(rt: *Runtime, params: *std.ArrayList([2]u32), key: u32, value: u32) void {
+    for (params.items) |*entry| {
+        if (entry[0] == key) {
+            entry[1] = value;
+            return;
+        }
+    }
+    params.append(runtime_state.system_allocator(rt), .{ key, value }) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+}
+
+//
+// The fields every context has for CompressionStream: init_done_, write_in_progress_,
+// pending_close_ and closed_.
+//
+pub const StreamFlags = struct {
+    init_done: bool = false,
+    write_in_progress: bool = false,
+    pending_close: bool = false,
+    closed: bool = false,
+};
+
+//
+// BrotliContext's fields with BrotliEncoderContext's, and CompressionStream's around them.
+//
+pub const BrotliEncoderContext = struct {
+    //
+    // The runtime, for the allocator brotli's blocks come from.
+    //
+    rt: *Runtime,
+
+    //
+    // BrotliContext's mode_, next_in_, next_out_, avail_in_, avail_out_ and flush_.
+    //
+    mode: i32 = mode.none,
+    next_in: ?[*]const u8 = null,
+    next_out: ?[*]u8 = null,
+    avail_in: usize = 0,
+    avail_out: usize = 0,
+    flush: c_int = brotli.operation_process,
+
+    //
+    // last_result_, state_, prepared_dictionary_, dictionary_ and params_.
+    //
+    last_result: bool = false,
+    state: ?*brotli.EncoderState = null,
+    prepared_dictionary: ?*brotli.EncoderPreparedDictionary = null,
+    dictionary: std.ArrayList(u8) = .empty,
+    params: std.ArrayList([2]u32) = .empty,
+
+    //
+    // CompressionStream's flags.
+    //
+    stream: StreamFlags = .{},
+
+    const memory = MemoryFunctions(BrotliEncoderContext);
+
+    pub fn release_native(self: *BrotliEncoderContext, rt: *Runtime) void {
+        self.close();
+        self.dictionary.deinit(runtime_state.system_allocator(rt));
+        self.params.deinit(runtime_state.system_allocator(rt));
+    }
+
+    pub fn set_mode(self: *BrotliEncoderContext, given: i32) void {
+        self.mode = given;
+    }
+
+    //
+    // BrotliContext::SetBuffers, SetFlush and GetAfterWriteOffsets.
+    //
+    pub fn set_buffers(self: *BrotliEncoderContext, in: ?[*]const u8, in_len: u32, out: [*]u8, out_len: u32) void {
+        self.next_in = in;
+        self.next_out = out;
+        self.avail_in = in_len;
+        self.avail_out = out_len;
+    }
+
+    pub fn set_flush(self: *BrotliEncoderContext, flush: c_int) void {
+        self.flush = flush;
+    }
+
+    pub fn get_after_write_offsets(self: *const BrotliEncoderContext) [2]u32 {
+        return .{ @intCast(self.avail_in), @intCast(self.avail_out) };
+    }
+
+    //
+    // BrotliEncoderContext::DoThreadPoolWork.
+    //
+    pub fn do_thread_pool_work(self: *BrotliEncoderContext) void {
+        check_context(self.rt, self.mode == mode.brotli_encode, "mode_ == BROTLI_ENCODE");
+        check_context(self.rt, self.state != null, "state_");
+        var next_in = self.next_in;
+        self.last_result = brotli.BrotliEncoderCompressStream(self.state, self.flush, &self.avail_in, &next_in, &self.avail_out, &self.next_out, null) != 0;
+        self.next_in = next_in;
+    }
+
+    //
+    // BrotliEncoderContext::Close.
+    //
+    pub fn close(self: *BrotliEncoderContext) void {
+        self.reset_state();
+        self.dictionary.clearRetainingCapacity();
+        self.params.clearRetainingCapacity();
+        self.mode = mode.none;
+    }
+
+    //
+    // state_.reset() and prepared_dictionary_.reset().
+    //
+    fn reset_state(self: *BrotliEncoderContext) void {
+        if (self.state) |state| brotli.BrotliEncoderDestroyInstance(state);
+        self.state = null;
+        if (self.prepared_dictionary) |dictionary| brotli.BrotliEncoderDestroyPreparedDictionary(dictionary);
+        self.prepared_dictionary = null;
+    }
+
+    //
+    // BrotliEncoderContext::Init: a new encoder, with the dictionary prepared and attached.
+    // `dictionary` is taken over.
+    //
+    pub fn init(self: *BrotliEncoderContext, dictionary: std.ArrayList(u8)) CompressionError {
+        const gpa = runtime_state.system_allocator(self.rt);
+        if (self.prepared_dictionary) |prepared| brotli.BrotliEncoderDestroyPreparedDictionary(prepared);
+        self.prepared_dictionary = null;
+        self.dictionary.clearRetainingCapacity();
+        self.params.clearRetainingCapacity();
+        if (self.state) |state| brotli.BrotliEncoderDestroyInstance(state);
+        self.state = brotli.BrotliEncoderCreateInstance(memory.alloc_for_brotli, memory.free_for_zlib, self);
+        if (self.state == null) {
+            var given = dictionary;
+            given.deinit(gpa);
+            return .{ .message = "Could not initialize Brotli instance", .code = "ERR_ZLIB_INITIALIZATION_FAILED", .err = -1 };
+        }
+        if (dictionary.items.len > 0) {
+            self.dictionary.deinit(gpa);
+            self.dictionary = dictionary;
+            self.prepared_dictionary = brotli.BrotliEncoderPrepareDictionary(brotli.shared_dictionary_raw, self.dictionary.items.len, self.dictionary.items.ptr, brotli.max_quality, memory.alloc_for_brotli, memory.free_for_zlib, self);
+            if (self.prepared_dictionary == null) {
+                return .{ .message = "Failed to prepare brotli dictionary", .code = "ERR_ZLIB_DICTIONARY_LOAD_FAILED", .err = -1 };
+            }
+            if (brotli.BrotliEncoderAttachPreparedDictionary(self.state, self.prepared_dictionary) == 0) {
+                return .{ .message = "Failed to attach brotli dictionary", .code = "ERR_ZLIB_DICTIONARY_LOAD_FAILED", .err = -1 };
+            }
+        } else {
+            var given = dictionary;
+            given.deinit(gpa);
+        }
+        return .{};
+    }
+
+    //
+    // BrotliEncoderContext::ResetStream: Init again with the dictionary, then the parameters
+    // set before.
+    //
+    pub fn reset_stream(self: *BrotliEncoderContext) CompressionError {
+        const gpa = runtime_state.system_allocator(self.rt);
+        var dictionary: std.ArrayList(u8) = .empty;
+        dictionary.appendSlice(gpa, self.dictionary.items) catch runtime_state.fatal(self.rt, "Fatal: the runtime ran out of memory.");
+        const params = gpa.dupe([2]u32, self.params.items) catch runtime_state.fatal(self.rt, "Fatal: the runtime ran out of memory.");
+        defer gpa.free(params);
+        var err = self.init(dictionary);
+        if (err.is_error()) return err;
+        for (params) |entry| {
+            err = self.set_params(entry[0], entry[1]);
+            if (err.is_error()) return err;
+        }
+        return .{};
+    }
+
+    //
+    // BrotliEncoderContext::SetParams.
+    //
+    pub fn set_params(self: *BrotliEncoderContext, key: u32, value: u32) CompressionError {
+        if (brotli.BrotliEncoderSetParameter(self.state, @bitCast(key), value) == 0) {
+            return .{ .message = "Setting parameter failed", .code = "ERR_BROTLI_PARAM_SET_FAILED", .err = -1 };
+        }
+        record_brotli_param(self.rt, &self.params, key, value);
+        return .{};
+    }
+
+    //
+    // BrotliEncoderContext::GetErrorInfo.
+    //
+    pub fn get_error_info(self: *const BrotliEncoderContext) CompressionError {
+        if (!self.last_result) {
+            return .{ .message = "Compression failed", .code = "ERR_BROTLI_COMPRESSION_FAILED", .err = -1 };
+        }
+        return .{};
+    }
+};
+
+//
+// BrotliContext's fields with BrotliDecoderContext's, and CompressionStream's around them.
+//
+pub const BrotliDecoderContext = struct {
+    //
+    // The runtime, for the allocator brotli's blocks come from.
+    //
+    rt: *Runtime,
+
+    //
+    // BrotliContext's mode_, next_in_, next_out_, avail_in_, avail_out_ and flush_.
+    //
+    mode: i32 = mode.none,
+    next_in: ?[*]const u8 = null,
+    next_out: ?[*]u8 = null,
+    avail_in: usize = 0,
+    avail_out: usize = 0,
+    flush: c_int = brotli.operation_process,
+
+    //
+    // last_result_, error_, error_string_, state_, dictionary_ and params_.
+    //
+    last_result: c_int = brotli.decoder_result_success,
+    @"error": c_int = brotli.decoder_no_error,
+    error_string: ErrorText = .{},
+    state: ?*brotli.DecoderState = null,
+    dictionary: std.ArrayList(u8) = .empty,
+    params: std.ArrayList([2]u32) = .empty,
+
+    //
+    // CompressionStream's flags.
+    //
+    stream: StreamFlags = .{},
+
+    const memory = MemoryFunctions(BrotliDecoderContext);
+
+    pub fn release_native(self: *BrotliDecoderContext, rt: *Runtime) void {
+        self.close();
+        self.dictionary.deinit(runtime_state.system_allocator(rt));
+        self.params.deinit(runtime_state.system_allocator(rt));
+    }
+
+    pub fn set_mode(self: *BrotliDecoderContext, given: i32) void {
+        self.mode = given;
+    }
+
+    pub fn set_buffers(self: *BrotliDecoderContext, in: ?[*]const u8, in_len: u32, out: [*]u8, out_len: u32) void {
+        self.next_in = in;
+        self.next_out = out;
+        self.avail_in = in_len;
+        self.avail_out = out_len;
+    }
+
+    pub fn set_flush(self: *BrotliDecoderContext, flush: c_int) void {
+        self.flush = flush;
+    }
+
+    pub fn get_after_write_offsets(self: *const BrotliDecoderContext) [2]u32 {
+        return .{ @intCast(self.avail_in), @intCast(self.avail_out) };
+    }
+
+    //
+    // BrotliDecoderContext::Close.
+    //
+    pub fn close(self: *BrotliDecoderContext) void {
+        if (self.state) |state| brotli.BrotliDecoderDestroyInstance(state);
+        self.state = null;
+        self.dictionary.clearRetainingCapacity();
+        self.params.clearRetainingCapacity();
+        self.mode = mode.none;
+    }
+
+    //
+    // BrotliDecoderContext::DoThreadPoolWork.
+    //
+    pub fn do_thread_pool_work(self: *BrotliDecoderContext) void {
+        check_context(self.rt, self.mode == mode.brotli_decode, "mode_ == BROTLI_DECODE");
+        check_context(self.rt, self.state != null, "state_");
+        var next_in = self.next_in;
+        self.last_result = brotli.BrotliDecoderDecompressStream(self.state, &self.avail_in, &next_in, &self.avail_out, &self.next_out, null);
+        self.next_in = next_in;
+        if (self.last_result == brotli.decoder_result_error) {
+            self.@"error" = brotli.BrotliDecoderGetErrorCode(self.state);
+            self.error_string.set(&.{ "ERR_", std.mem.span(brotli.BrotliDecoderErrorString(self.@"error")) });
+        }
+    }
+
+    //
+    // BrotliDecoderContext::Init: a new decoder with the dictionary attached. `dictionary` is
+    // taken over.
+    //
+    pub fn init(self: *BrotliDecoderContext, dictionary: std.ArrayList(u8)) CompressionError {
+        const gpa = runtime_state.system_allocator(self.rt);
+        self.dictionary.clearRetainingCapacity();
+        self.params.clearRetainingCapacity();
+        if (self.state) |state| brotli.BrotliDecoderDestroyInstance(state);
+        self.state = brotli.BrotliDecoderCreateInstance(memory.alloc_for_brotli, memory.free_for_zlib, self);
+        if (self.state == null) {
+            var given = dictionary;
+            given.deinit(gpa);
+            return .{ .message = "Could not initialize Brotli instance", .code = "ERR_ZLIB_INITIALIZATION_FAILED", .err = -1 };
+        }
+        if (dictionary.items.len > 0) {
+            self.dictionary.deinit(gpa);
+            self.dictionary = dictionary;
+            if (brotli.BrotliDecoderAttachDictionary(self.state, brotli.shared_dictionary_raw, self.dictionary.items.len, self.dictionary.items.ptr) == 0) {
+                return .{ .message = "Failed to attach brotli dictionary", .code = "ERR_ZLIB_DICTIONARY_LOAD_FAILED", .err = -1 };
+            }
+        } else {
+            var given = dictionary;
+            given.deinit(gpa);
+        }
+        return .{};
+    }
+
+    //
+    // BrotliDecoderContext::ResetStream.
+    //
+    pub fn reset_stream(self: *BrotliDecoderContext) CompressionError {
+        const gpa = runtime_state.system_allocator(self.rt);
+        var dictionary: std.ArrayList(u8) = .empty;
+        dictionary.appendSlice(gpa, self.dictionary.items) catch runtime_state.fatal(self.rt, "Fatal: the runtime ran out of memory.");
+        const params = gpa.dupe([2]u32, self.params.items) catch runtime_state.fatal(self.rt, "Fatal: the runtime ran out of memory.");
+        defer gpa.free(params);
+        var err = self.init(dictionary);
+        if (err.is_error()) return err;
+        for (params) |entry| {
+            err = self.set_params(entry[0], entry[1]);
+            if (err.is_error()) return err;
+        }
+        return .{};
+    }
+
+    //
+    // BrotliDecoderContext::SetParams.
+    //
+    pub fn set_params(self: *BrotliDecoderContext, key: u32, value: u32) CompressionError {
+        if (brotli.BrotliDecoderSetParameter(self.state, @bitCast(key), value) == 0) {
+            return .{ .message = "Setting parameter failed", .code = "ERR_BROTLI_PARAM_SET_FAILED", .err = -1 };
+        }
+        record_brotli_param(self.rt, &self.params, key, value);
+        return .{};
+    }
+
+    //
+    // BrotliDecoderContext::GetErrorInfo: brotli's error, or zlib's "unexpected end of file"
+    // when the input ended with the stream unfinished.
+    //
+    pub fn get_error_info(self: *const BrotliDecoderContext) CompressionError {
+        if (self.@"error" != brotli.decoder_no_error) {
+            return .{ .message = "Decompression failed", .code = self.error_string.slice(), .err = self.@"error" };
+        } else if (self.flush == brotli.operation_finish and self.last_result == brotli.decoder_result_needs_more_input) {
+            return .{ .message = "unexpected end of file", .code = "Z_BUF_ERROR", .err = z.buf_error };
+        }
+        return .{};
+    }
+};
+
+//
+// ZstdContext's fields: flush_, input_, output_, error_, error_string_ and error_code_string_.
+//
+pub const ZstdFields = struct {
+    flush: c_int = zstd.e_continue,
+    input: zstd.InBuffer = .{ .src = null, .size = 0, .pos = 0 },
+    output: zstd.OutBuffer = .{ .dst = null, .size = 0, .pos = 0 },
+    @"error": c_int = zstd.error_no_error,
+    error_string: ErrorText = .{},
+    error_code_string: ErrorText = .{},
+
+    //
+    // ZstdContext::SetBuffers.
+    //
+    pub fn set_buffers(self: *ZstdFields, in: ?[*]const u8, in_len: u32, out: [*]u8, out_len: u32) void {
+        self.input = .{ .src = in, .size = in_len, .pos = 0 };
+        self.output = .{ .dst = out, .size = out_len, .pos = 0 };
+    }
+
+    //
+    // ZstdContext::GetAfterWriteOffsets.
+    //
+    pub fn get_after_write_offsets(self: *const ZstdFields) [2]u32 {
+        return .{ @intCast(self.input.size - self.input.pos), @intCast(self.output.size - self.output.pos) };
+    }
+
+    //
+    // ZstdContext::GetErrorInfo.
+    //
+    pub fn get_error_info(self: *const ZstdFields) CompressionError {
+        if (self.@"error" != zstd.error_no_error) {
+            return .{ .message = self.error_string.slice(), .code = self.error_code_string.slice(), .err = self.@"error" };
+        }
+        return .{};
+    }
+
+    //
+    // error_ = code, with its name and zstd's message.
+    //
+    pub fn set_error(self: *ZstdFields, code: c_int) void {
+        self.@"error" = code;
+        self.error_code_string.set(&.{zstd_strerror(code)});
+        self.error_string.set(&.{std.mem.span(zstd.ZSTD_getErrorString(code))});
+    }
+
+    //
+    // error_ = ZSTD_error_no_error, with both strings cleared.
+    //
+    pub fn clear_error(self: *ZstdFields) void {
+        self.@"error" = zstd.error_no_error;
+        self.error_string.clear();
+        self.error_code_string.clear();
+    }
+};
+
+//
+// The CompressionError of a zstd result that is an error: zstd's message and the code's name.
+//
+pub fn zstd_result_error(result: usize) CompressionError {
+    const code = zstd.ZSTD_getErrorCode(result);
+    return .{ .message = std.mem.span(zstd.ZSTD_getErrorString(code)), .code = zstd_strerror(code), .err = code };
+}
+
+//
+// ZstdCompressContext, with CompressionStream's fields around it.
+//
+pub const ZstdCompressContext = struct {
+    rt: *Runtime,
+    fields: ZstdFields = .{},
+
+    //
+    // cctx_, pledged_src_size_, consumed_src_size_, frame_ended_, frame_complete_ and
+    // frame_output_emitted_.
+    //
+    cctx: ?*zstd.CCtx = null,
+    pledged_src_size: u64 = zstd.contentsize_unknown,
+    consumed_src_size: ?u64 = null,
+    frame_ended: bool = false,
+    frame_complete: bool = true,
+    frame_output_emitted: bool = false,
+
+    stream: StreamFlags = .{},
+
+    const memory = MemoryFunctions(ZstdCompressContext);
+
+    pub fn release_native(self: *ZstdCompressContext, rt: *Runtime) void {
+        _ = rt;
+        self.close();
+    }
+
+    pub fn set_buffers(self: *ZstdCompressContext, in: ?[*]const u8, in_len: u32, out: [*]u8, out_len: u32) void {
+        self.fields.set_buffers(in, in_len, out, out_len);
+    }
+
+    pub fn set_flush(self: *ZstdCompressContext, flush: c_int) void {
+        self.fields.flush = flush;
+    }
+
+    pub fn get_after_write_offsets(self: *const ZstdCompressContext) [2]u32 {
+        return self.fields.get_after_write_offsets();
+    }
+
+    pub fn get_error_info(self: *const ZstdCompressContext) CompressionError {
+        return self.fields.get_error_info();
+    }
+
+    //
+    // ZstdCompressContext::SetParameter.
+    //
+    pub fn set_parameter(self: *ZstdCompressContext, key: c_int, value: c_int) CompressionError {
+        // Open departure, listed in docs/faithful-port-audit.md and docs/zlib.md: node builds zstd
+        // with ZSTD_MULTITHREAD, and jsn does not yet, so zstd here refuses ZSTD_c_nbWorkers,
+        // ZSTD_c_jobSize and ZSTD_c_overlapLog (400 to 402) above 0. jsn keeps the behaviour it
+        // had before zstd became a library: it accepts them and compresses on the calling thread.
+        if (key >= 400 and key <= 402) {
+            return .{};
+        }
+        const result = zstd.ZSTD_CCtx_setParameter(self.cctx, key, value);
+        if (zstd.ZSTD_isError(result) != 0) {
+            return .{ .message = "Setting parameter failed", .code = "ERR_ZSTD_PARAM_SET_FAILED", .err = -1 };
+        }
+        return .{};
+    }
+
+    //
+    // ZstdCompressContext::Close.
+    //
+    pub fn close(self: *ZstdCompressContext) void {
+        if (self.cctx) |cctx| _ = zstd.ZSTD_freeCCtx(cctx);
+        self.cctx = null;
+    }
+
+    //
+    // ZstdCompressContext::Init.
+    //
+    pub fn init(self: *ZstdCompressContext, pledged_src_size: u64, dictionary: []const u8, reject_garbage_after_end: bool) CompressionError {
+        _ = reject_garbage_after_end;
+        self.pledged_src_size = pledged_src_size;
+        self.frame_ended = false;
+        self.frame_complete = true;
+        self.frame_output_emitted = false;
+        if (pledged_src_size == zstd.contentsize_unknown) {
+            self.consumed_src_size = null;
+        } else {
+            self.consumed_src_size = 0;
+        }
+        const custom_mem: zstd.CustomMem = .{ .custom_alloc = memory.alloc_for_brotli, .custom_free = memory.free_for_zlib, .opaque_value = self };
+        if (self.cctx) |cctx| _ = zstd.ZSTD_freeCCtx(cctx);
+        self.cctx = zstd.ZSTD_createCCtx_advanced(custom_mem);
+        if (self.cctx == null) {
+            return .{ .message = "Could not initialize zstd instance", .code = "ERR_ZLIB_INITIALIZATION_FAILED", .err = -1 };
+        }
+        if (dictionary.len > 0) {
+            const ret = zstd.ZSTD_CCtx_loadDictionary(self.cctx, dictionary.ptr, dictionary.len);
+            if (zstd.ZSTD_isError(ret) != 0) {
+                return .{ .message = "Failed to load zstd dictionary", .code = "ERR_ZLIB_DICTIONARY_LOAD_FAILED", .err = -1 };
+            }
+        }
+        const result = zstd.ZSTD_CCtx_setPledgedSrcSize(self.cctx, pledged_src_size);
+        if (zstd.ZSTD_isError(result) != 0) {
+            return .{ .message = "Could not set pledged src size", .code = "ERR_ZLIB_INITIALIZATION_FAILED", .err = -1 };
+        }
+        return .{};
+    }
+
+    //
+    // ZstdCompressContext::ResetStream: refuses an incomplete frame that has given output, as
+    // its bytes cannot be taken back, else starts a new frame with the same pledge.
+    //
+    pub fn reset_stream(self: *ZstdCompressContext) CompressionError {
+        if (!self.frame_complete and self.frame_output_emitted) {
+            return .{
+                .message = "Cannot reset a zstd stream with an incomplete frame; end the frame or discard the output produced so far",
+                .code = "ERR_ZLIB_INCOMPLETE_FRAME",
+                .err = zstd.error_stage_wrong,
+            };
+        }
+        var result = zstd.ZSTD_CCtx_reset(self.cctx, zstd.reset_session_only);
+        if (zstd.ZSTD_isError(result) != 0) return zstd_result_error(result);
+        result = zstd.ZSTD_CCtx_setPledgedSrcSize(self.cctx, self.pledged_src_size);
+        if (zstd.ZSTD_isError(result) != 0) return zstd_result_error(result);
+        if (self.pledged_src_size == zstd.contentsize_unknown) {
+            self.consumed_src_size = null;
+        } else {
+            self.consumed_src_size = 0;
+        }
+        self.frame_ended = false;
+        self.frame_complete = true;
+        self.frame_output_emitted = false;
+        self.fields.clear_error();
+        return .{};
+    }
+
+    //
+    // ZstdCompressContext::DoThreadPoolWork: compresses, keeping track of the frame and of the
+    // bytes taken against the pledged size.
+    //
+    pub fn do_thread_pool_work(self: *ZstdCompressContext) void {
+        if (self.frame_ended and self.fields.input.size == 0) return;
+        const input_pos = self.fields.input.pos;
+        const remaining = zstd.ZSTD_compressStream2(self.cctx, &self.fields.output, &self.fields.input, self.fields.flush);
+        if (self.consumed_src_size) |consumed| {
+            self.consumed_src_size = consumed + (self.fields.input.pos - input_pos);
+        }
+        self.frame_ended = remaining == 0 and self.fields.flush == zstd.e_end;
+        if (self.fields.output.pos > 0) self.frame_output_emitted = true;
+        if (zstd.ZSTD_isError(remaining) != 0) {
+            self.fields.set_error(zstd.ZSTD_getErrorCode(remaining));
+            self.frame_complete = false;
+        } else if (remaining == 0 and self.fields.flush == zstd.e_end) {
+            self.frame_complete = true;
+            self.frame_output_emitted = false;
+            if (self.consumed_src_size) |consumed| {
+                self.consumed_src_size = null;
+                if (consumed != self.pledged_src_size) self.fields.set_error(zstd.error_src_size_wrong);
+            }
+        } else {
+            self.frame_complete = false;
+        }
+    }
+};
+
+//
+// ZstdDecompressContext, with CompressionStream's fields around it.
+//
+pub const ZstdDecompressContext = struct {
+    rt: *Runtime,
+    fields: ZstdFields = .{},
+
+    //
+    // dctx_, frame_complete_, decoding_frame_after_complete_, reject_garbage_after_end_,
+    // ignoring_trailing_input_, frame_prefix_size_ and possible_frame_types_.
+    //
+    dctx: ?*zstd.DCtx = null,
+    frame_complete: bool = false,
+    decoding_frame_after_complete: bool = false,
+    reject_garbage_after_end: bool = false,
+    ignoring_trailing_input: bool = false,
+    frame_prefix_size: usize = 0,
+    possible_frame_types: u8 = 0,
+
+    stream: StreamFlags = .{},
+
+    const memory = MemoryFunctions(ZstdDecompressContext);
+
+    //
+    // The first bytes of a zstd frame and of a skippable frame, whose first byte's low nibble
+    // may be anything.
+    //
+    pub const zstd_magic = [4]u8{ 0x28, 0xb5, 0x2f, 0xfd };
+    pub const skippable_magic = [4]u8{ 0x50, 0x2a, 0x4d, 0x18 };
+
+    pub fn release_native(self: *ZstdDecompressContext, rt: *Runtime) void {
+        _ = rt;
+        self.close();
+    }
+
+    pub fn set_buffers(self: *ZstdDecompressContext, in: ?[*]const u8, in_len: u32, out: [*]u8, out_len: u32) void {
+        self.fields.set_buffers(in, in_len, out, out_len);
+    }
+
+    pub fn set_flush(self: *ZstdDecompressContext, flush: c_int) void {
+        self.fields.flush = flush;
+    }
+
+    pub fn get_after_write_offsets(self: *const ZstdDecompressContext) [2]u32 {
+        return self.fields.get_after_write_offsets();
+    }
+
+    //
+    // ZstdDecompressContext::SetParameter.
+    //
+    pub fn set_parameter(self: *ZstdDecompressContext, key: c_int, value: c_int) CompressionError {
+        const result = zstd.ZSTD_DCtx_setParameter(self.dctx, key, value);
+        if (zstd.ZSTD_isError(result) != 0) {
+            return .{ .message = "Setting parameter failed", .code = "ERR_ZSTD_PARAM_SET_FAILED", .err = -1 };
+        }
+        return .{};
+    }
+
+    //
+    // ZstdDecompressContext::Close.
+    //
+    pub fn close(self: *ZstdDecompressContext) void {
+        if (self.dctx) |dctx| _ = zstd.ZSTD_freeDCtx(dctx);
+        self.dctx = null;
+    }
+
+    //
+    // ZstdDecompressContext::Init.
+    //
+    pub fn init(self: *ZstdDecompressContext, pledged_src_size: u64, dictionary: []const u8, reject_garbage_after_end: bool) CompressionError {
+        _ = pledged_src_size;
+        self.frame_complete = false;
+        self.decoding_frame_after_complete = false;
+        self.reject_garbage_after_end = reject_garbage_after_end;
+        self.ignoring_trailing_input = false;
+        self.frame_prefix_size = 0;
+        self.possible_frame_types = 0;
+        const custom_mem: zstd.CustomMem = .{ .custom_alloc = memory.alloc_for_brotli, .custom_free = memory.free_for_zlib, .opaque_value = self };
+        if (self.dctx) |dctx| _ = zstd.ZSTD_freeDCtx(dctx);
+        self.dctx = zstd.ZSTD_createDCtx_advanced(custom_mem);
+        if (self.dctx == null) {
+            return .{ .message = "Could not initialize zstd instance", .code = "ERR_ZLIB_INITIALIZATION_FAILED", .err = -1 };
+        }
+        if (dictionary.len > 0) {
+            const ret = zstd.ZSTD_DCtx_loadDictionary(self.dctx, dictionary.ptr, dictionary.len);
+            if (zstd.ZSTD_isError(ret) != 0) {
+                return .{ .message = "Failed to load zstd dictionary", .code = "ERR_ZLIB_DICTIONARY_LOAD_FAILED", .err = -1 };
+            }
+        }
+        return .{};
+    }
+
+    //
+    // ZstdDecompressContext::ResetStream.
+    //
+    pub fn reset_stream(self: *ZstdDecompressContext) CompressionError {
+        const result = zstd.ZSTD_DCtx_reset(self.dctx, zstd.reset_session_only);
+        if (zstd.ZSTD_isError(result) != 0) return zstd_result_error(result);
+        self.frame_complete = false;
+        self.decoding_frame_after_complete = false;
+        self.ignoring_trailing_input = false;
+        self.frame_prefix_size = 0;
+        self.possible_frame_types = 0;
+        self.fields.clear_error();
+        return .{};
+    }
+
+    //
+    // ZstdDecompressContext::DoThreadPoolWork: decompresses frame after frame while the input
+    // and output last, telling another frame apart from trailing input by its first four
+    // bytes.
+    //
+    pub fn do_thread_pool_work(self: *ZstdDecompressContext) void {
+        if (self.ignoring_trailing_input) return;
+        if (self.frame_complete and self.fields.input.size == 0) return;
+        while (true) {
+            if (self.frame_complete) {
+                self.decoding_frame_after_complete = true;
+                self.frame_prefix_size = 0;
+                self.possible_frame_types = 0b11;
+            }
+            if (self.decoding_frame_after_complete and self.frame_prefix_size < 4) {
+                const data = self.fields.input.src;
+                var input_prefix_offset: usize = 0;
+                while (self.frame_prefix_size < 4 and self.fields.input.pos + input_prefix_offset < self.fields.input.size) {
+                    const index = self.frame_prefix_size;
+                    const byte = data.?[self.fields.input.pos + input_prefix_offset];
+                    if (byte != zstd_magic[index]) self.possible_frame_types &= ~@as(u8, 0b01);
+                    if ((index == 0 and (byte & 0xf0) != skippable_magic[0]) or (index != 0 and byte != skippable_magic[index])) {
+                        self.possible_frame_types &= ~@as(u8, 0b10);
+                    }
+                    self.frame_prefix_size += 1;
+                    input_prefix_offset += 1;
+                }
+                if (self.possible_frame_types == 0) {
+                    self.frame_complete = true;
+                    self.decoding_frame_after_complete = false;
+                    if (self.reject_garbage_after_end) {
+                        self.fields.@"error" = zstd.error_generic;
+                        self.fields.error_code_string.set(&.{"ERR_TRAILING_JUNK_AFTER_STREAM_END"});
+                        self.fields.error_string.set(&.{"Trailing junk found after the end of the compressed stream"});
+                    } else {
+                        self.ignoring_trailing_input = true;
+                    }
+                    return;
+                }
+            }
+            const ret = zstd.ZSTD_decompressStream(self.dctx, &self.fields.output, &self.fields.input);
+            if (zstd.ZSTD_isError(ret) != 0) {
+                self.frame_complete = false;
+                self.fields.set_error(zstd.ZSTD_getErrorCode(ret));
+                return;
+            }
+            self.frame_complete = ret == 0;
+            if (self.frame_complete) self.decoding_frame_after_complete = false;
+            if (!(self.frame_complete and self.fields.input.pos < self.fields.input.size and self.fields.output.pos < self.fields.output.size)) break;
+        }
+    }
+
+    //
+    // ZstdDecompressContext::GetErrorInfo: zstd's error, else trailing input after the last
+    // frame or "unexpected end of file" when the input ended inside a frame.
+    //
+    pub fn get_error_info(self: *const ZstdDecompressContext) CompressionError {
+        const err = self.fields.get_error_info();
+        if (err.is_error()) return err;
+        if (self.fields.flush == zstd.e_end and !self.frame_complete and self.fields.input.pos == self.fields.input.size and
+            self.fields.output.pos < self.fields.output.size)
+        {
+            if (self.decoding_frame_after_complete) {
+                if (self.frame_prefix_size < 4) {
+                    if (self.reject_garbage_after_end) {
+                        return .{ .message = "Trailing junk found after the end of the compressed stream", .code = "ERR_TRAILING_JUNK_AFTER_STREAM_END", .err = -1 };
+                    }
+                    return .{};
+                }
+            }
+            return .{ .message = "unexpected end of file", .code = "Z_BUF_ERROR", .err = z.buf_error };
+        }
+        return .{};
+    }
+};
+
+//
+// node's CHECK inside a context: a failed one ends the process, as node's does.
+//
+pub fn check_context(rt: *Runtime, condition: bool, comptime expression: []const u8) void {
+    if (!condition) runtime_state.fatal(rt, "node_zlib.cc: Assertion failed: " ++ expression);
+}
+
+//
+// The CHECKs of the handles' own functions.
+//
+pub fn check(rt: *Runtime, condition: bool, comptime expression: []const u8) void {
+    check_context(rt, condition, expression);
+}
+
+//
+// The CompressionStream fields of a context: ZlibContext keeps them as its own fields, the
+// others in `stream`.
+//
+fn flags_of(context: anytype) *StreamFlags {
+    return &context.stream;
+}
+
+//
+// Makes the binding's Zlib, BrotliEncoder, BrotliDecoder, ZstdCompress and ZstdDecompress
+// classes, as node_zlib.cc's Initialize does with MakeClass, keeps each in the zlib module's
+// state, and puts them, crc32, crc32c and ZLIB_VERSION on `target`, the binding object.
+//
+pub fn create_zlib_binding(rt: *Runtime, state: Value, target: Value) Thrown!void {
     node_shared.state_set(rt, state, "zlibHandles", try node_shared.make_weak_map(rt));
     const object_class = try u.global(rt, "Object");
-    const class = try u.make_class(rt, state, construct_handle, "Zlib", 1, object_class);
-    try u.method(rt, state, class, "write", handle_write, 7);
-    try u.method(rt, state, class, "writeSync", handle_write_sync, 7);
-    try u.method(rt, state, class, "close", handle_close, 0);
-    try u.method(rt, state, class, "init", handle_init, 7);
-    try u.method(rt, state, class, "params", handle_params, 2);
-    try u.method(rt, state, class, "reset", handle_reset, 0);
-    node_shared.state_set(rt, state, "ZlibHandle", class);
-    return class;
+    inline for (.{
+        .{ "Zlib", "ZlibHandle", ZlibContext, construct_zlib },
+        .{ "BrotliEncoder", "BrotliEncoderHandle", BrotliEncoderContext, construct_brotli(BrotliEncoderContext) },
+        .{ "BrotliDecoder", "BrotliDecoderHandle", BrotliDecoderContext, construct_brotli(BrotliDecoderContext) },
+        .{ "ZstdCompress", "ZstdCompressHandle", ZstdCompressContext, construct_zstd(ZstdCompressContext) },
+        .{ "ZstdDecompress", "ZstdDecompressHandle", ZstdDecompressContext, construct_zstd(ZstdDecompressContext) },
+    }) |entry| {
+        const S = Stream(entry[2]);
+        const class = try u.make_class(rt, state, entry[3], entry[0], 0, object_class);
+        try u.method(rt, state, class, "write", S.write_async, 0);
+        try u.method(rt, state, class, "writeSync", S.write_sync, 0);
+        try u.method(rt, state, class, "close", S.close_handle, 0);
+        try u.method(rt, state, class, "init", init_of(entry[2]), 0);
+        try u.method(rt, state, class, "params", params_of(entry[2]), 0);
+        try u.method(rt, state, class, "reset", S.reset_handle, 0);
+        node_shared.state_set(rt, state, entry[1], class);
+        try u.put(rt, target, entry[0], class);
+    }
+    try u.put(rt, target, "crc32", node_shared.make_plain_function(rt, crc32_body, "crc32", 0, state));
+    try u.put(rt, target, "crc32c", node_shared.make_plain_function(rt, crc32c_body, "crc32c", 0, state));
+    try u.put(rt, target, "ZLIB_VERSION", u.text(rt, zlib_version));
+}
+
+//
+// Makes the Zlib class alone, for the zlib modes' streams: create_zlib_binding without the
+// rest.
+//
+pub fn create_zlib_binding_class(rt: *Runtime, state: Value) Thrown!Value {
+    const target = u.plain(rt);
+    try create_zlib_binding(rt, state, target);
+    return u.get(rt, target, "Zlib");
+}
+
+//
+// The Init of each class.
+//
+fn init_of(comptime Context: type) define.NativeBody {
+    return switch (Context) {
+        ZlibContext => handle_init,
+        BrotliEncoderContext, BrotliDecoderContext => brotli_init(Context),
+        else => zstd_init(Context),
+    };
+}
+
+//
+// The Params of each class: ZlibStream's, and the no-op of the others.
+//
+fn params_of(comptime Context: type) define.NativeBody {
+    return switch (Context) {
+        ZlibContext => handle_params,
+        else => params_no_op,
+    };
+}
+
+//
+// BrotliCompressionStream::Params and ZstdStream::Params: currently a no-op, and not reached
+// from JavaScript, as node's comment says.
+//
+fn params_no_op(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
+    _ = rt;
+    _ = call_info;
+    return undefined_value;
 }
 
 //
 // The record a handle keeps: its native context, writeResult and write callback.
 //
-fn record_of(rt: *Runtime, state: Value, handle: Value) Thrown!Value {
+fn record_of(rt: *Runtime, state: Value, handle: Value, comptime name: []const u8) Thrown!Value {
     const record = try node_shared.call_weak_map(rt, try node_shared.state_get(rt, state, "zlibHandles"), "get", &.{handle});
-    if (record == undefined_value) return node_shared.throw_invalid_this(rt, state, "Zlib");
+    if (record == undefined_value) return node_shared.throw_invalid_this(rt, state, name);
     return record;
 }
 
 //
-// The handle's context, which must not have been released.
+// The class name a context's handle has.
 //
-fn context_of(rt: *Runtime, record: Value) Thrown!*ZlibContext {
-    return native_resource.get(ZlibContext, try u.get(rt, record, "context")).?;
+fn class_name_of(comptime Context: type) []const u8 {
+    return switch (Context) {
+        ZlibContext => "Zlib",
+        BrotliEncoderContext => "BrotliEncoder",
+        BrotliDecoderContext => "BrotliDecoder",
+        ZstdCompressContext => "ZstdCompress",
+        else => "ZstdDecompress",
+    };
 }
 
 //
-// ZlibStream::New(mode).
+// A handle's context of type `Context`, from its record. ASSIGN_OR_RETURN_UNWRAP refuses a
+// handle of another class.
 //
-fn construct_handle(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
+fn context_of(comptime Context: type, rt: *Runtime, state: Value, handle: Value) Thrown!*Context {
+    const record = try record_of(rt, state, handle, class_name_of(Context));
+    const kind = try u.get(rt, record, "kind");
+    if (!u.is_text(rt, kind, class_name_of(Context))) return node_shared.throw_invalid_this(rt, state, class_name_of(Context));
+    return native_resource.get(Context, try u.get(rt, record, "context")).?;
+}
+
+//
+// Keeps a new handle's record: its context, kind, writeResult and write callback.
+//
+fn keep_record(rt: *Runtime, state: Value, self: Value, comptime Context: type, context: Context) Thrown!void {
+    const record = u.plain(rt);
+    try u.put(rt, record, "context", native_resource.create(rt, Context, context));
+    try u.put(rt, record, "kind", u.text(rt, class_name_of(Context)));
+    try u.put(rt, record, "writeResult", null_value);
+    try u.put(rt, record, "callback", undefined_value);
+    _ = try node_shared.call_weak_map(rt, try node_shared.state_get(rt, state, "zlibHandles"), "set", &.{ self, record });
+}
+
+//
+// ZlibStream::New(mode): CHECK(args[0]->IsInt32()).
+//
+fn construct_zlib(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call_info);
     try node_shared.require_new(rt, call_info, "Zlib");
     const self = try u.super_construct(rt, try u.global(rt, "Object"), &.{}, call_info.new_target);
     const given = argument(call_info, 0);
-    std.debug.assert(value_module.is_number(given));
+    check(rt, is_int32(given), "args[0]->IsInt32()");
     var context: ZlibContext = .{ .rt = rt };
     context.set_mode(@intFromFloat(u.num(given)));
-    const record = u.plain(rt);
-    try u.put(rt, record, "context", native_resource.create(rt, ZlibContext, context));
-    try u.put(rt, record, "writeResult", null_value);
-    try u.put(rt, record, "callback", undefined_value);
-    _ = try node_shared.call_weak_map(rt, try node_shared.state_get(rt, state, "zlibHandles"), "set", &.{ self, record });
+    try keep_record(rt, state, self, ZlibContext, context);
     return self;
 }
 
 //
-// init(windowBits, level, memLevel, strategy, writeResult, writeCallback, dictionary[,
-// rejectGarbageAfterEnd]).
+// Whether a value is a number that is an int32, as V8's IsInt32.
+//
+pub fn is_int32(value: Value) bool {
+    if (!value_module.is_number(value)) return false;
+    const number = value_module.to_number_unchecked(value);
+    if (number != @trunc(number)) return false;
+    if (number == 0 and std.math.signbit(number)) return false;
+    return number >= -2147483648 and number <= 2147483647;
+}
+
+//
+// BrotliCompressionStream::New(mode).
+//
+fn construct_brotli(comptime Context: type) define.NativeBody {
+    return struct {
+        fn body(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
+            const state = node_shared.state_of(call_info);
+            try node_shared.require_new(rt, call_info, class_name_of(Context));
+            const self = try u.super_construct(rt, try u.global(rt, "Object"), &.{}, call_info.new_target);
+            const given = argument(call_info, 0);
+            check(rt, is_int32(given), "args[0]->IsInt32()");
+            var context: Context = .{ .rt = rt };
+            context.set_mode(@intFromFloat(u.num(given)));
+            try keep_record(rt, state, self, Context, context);
+            return self;
+        }
+    }.body;
+}
+
+//
+// ZstdStream::New().
+//
+fn construct_zstd(comptime Context: type) define.NativeBody {
+    return struct {
+        fn body(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
+            const state = node_shared.state_of(call_info);
+            try node_shared.require_new(rt, call_info, class_name_of(Context));
+            const self = try u.super_construct(rt, try u.global(rt, "Object"), &.{}, call_info.new_target);
+            try keep_record(rt, state, self, Context, .{ .rt = rt });
+            return self;
+        }
+    }.body;
+}
+
+//
+// Whether a value is a Uint32Array, as V8's IsUint32Array.
+//
+pub fn is_uint32_array(value: Value) bool {
+    if (!value_module.is_object(value)) return false;
+    if (object_layout.class_of(value) != .typed_array) return false;
+    return typed_array.element_type_of(typed_array.typed_array_of(value)) == .uint32;
+}
+
+//
+// InitStream(write_result, write_js_callback): keeps both and marks the stream initialized.
+//
+fn init_stream(rt: *Runtime, record: Value, flags: *StreamFlags, write_result: Value, callback: Value) Thrown!void {
+    try u.put(rt, record, "writeResult", write_result);
+    try u.put(rt, record, "callback", callback);
+    flags.init_done = true;
+}
+
+//
+// THROW_ERR_ZLIB_INITIALIZATION_FAILED(env, message).
+//
+fn throw_initialization_failed(rt: *Runtime, message: []const u8) Thrown {
+    return node_i18n.throw_coded(rt, .@"error", "ERR_ZLIB_INITIALIZATION_FAILED", message);
+}
+
+//
+// THROW_ERR_INVALID_ARG_TYPE(env, message).
+//
+fn throw_invalid_arg_type(rt: *Runtime, message: []const u8) Thrown {
+    return node_i18n.throw_coded(rt, .type_error, "ERR_INVALID_ARG_TYPE", message);
+}
+
+//
+// The elements of a Uint32Array the handle reads, as Buffer::Data gives them.
+//
+fn uint32_elements(rt: *Runtime, value: Value) []align(1) u32 {
+    const bytes = node_buffer.bytes_argument(rt, value) catch unreachable;
+    return std.mem.bytesAsSlice(u32, bytes);
+}
+
+//
+// BrotliCompressionStream::Init(params, writeResult, writeCallback[, dictionary]).
+//
+fn brotli_init(comptime Context: type) define.NativeBody {
+    return struct {
+        fn body(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
+            const state = node_shared.state_of(call_info);
+            const context = try context_of(Context, rt, state, call_info.this);
+            const record = try record_of(rt, state, call_info.this, class_name_of(Context));
+            const length = call_info.arguments.len;
+            check(rt, length == 3 or length == 4, "(args.Length() == 3 || args.Length() == 4) && \"init(params, writeResult, writeCallback[, dictionary])\"");
+            check(rt, is_uint32_array(argument(call_info, 1)), "args[1]->IsUint32Array()");
+            check(rt, uint32_elements(rt, argument(call_info, 1)).len >= 2, "args[1].As<Uint32Array>()->Length() >= 2");
+            check(rt, object.is_callable(argument(call_info, 2)), "args[2]->IsFunction()");
+            try init_stream(rt, record, flags_of(context), argument(call_info, 1), argument(call_info, 2));
+            var dictionary: std.ArrayList(u8) = .empty;
+            if (length == 4 and argument(call_info, 3) != undefined_value) {
+                const given = argument(call_info, 3);
+                if (!node_buffer_binding.has_instance(given)) {
+                    return throw_invalid_arg_type(rt, "dictionary must be an ArrayBufferView if provided");
+                }
+                dictionary.appendSlice(runtime_state.system_allocator(rt), node_buffer.bytes_argument(rt, given) catch unreachable) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+            }
+            var err = context.init(dictionary);
+            if (err.is_error()) {
+                try emit_error(Context, rt, call_info.this, context, err);
+                return throw_initialization_failed(rt, "Initialization failed");
+            }
+            check(rt, is_uint32_array(argument(call_info, 0)), "args[0]->IsUint32Array()");
+            const data = uint32_elements(rt, argument(call_info, 0));
+            for (data, 0..) |value, index| {
+                if (value == std.math.maxInt(u32)) continue;
+                err = context.set_params(@intCast(index), value);
+                if (err.is_error()) {
+                    try emit_error(Context, rt, call_info.this, context, err);
+                    return throw_initialization_failed(rt, "Initialization failed");
+                }
+            }
+            return undefined_value;
+        }
+    }.body;
+}
+
+//
+// Whether a number is a safe integer, as node's IsSafeJsInt.
+//
+pub fn is_safe_js_int(value: Value) bool {
+    if (!value_module.is_number(value)) return false;
+    const number = value_module.to_number_unchecked(value);
+    if (!std.math.isFinite(number) or number != @trunc(number)) return false;
+    return @abs(number) <= 9007199254740991;
+}
+
+//
+// ZstdStream::Init(params, pledgedSrcSize, writeResult, writeCallback[, dictionary[,
+// rejectGarbageAfterEnd]]).
+//
+fn zstd_init(comptime Context: type) define.NativeBody {
+    return struct {
+        fn body(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
+            const state = node_shared.state_of(call_info);
+            const length = call_info.arguments.len;
+            check(rt, length >= 4 and length <= 6, "(args.Length() >= 4 && args.Length() <= 6) && \"init(params, pledgedSrcSize, writeResult, writeCallback[, dictionary[, rejectGarbageAfterEnd]])\"");
+            const context = try context_of(Context, rt, state, call_info.this);
+            const record = try record_of(rt, state, call_info.this, class_name_of(Context));
+            check(rt, is_uint32_array(argument(call_info, 2)), "args[2]->IsUint32Array()");
+            check(rt, uint32_elements(rt, argument(call_info, 2)).len >= 2, "args[2].As<Uint32Array>()->Length() >= 2");
+            check(rt, object.is_callable(argument(call_info, 3)), "args[3]->IsFunction()");
+            try init_stream(rt, record, flags_of(context), argument(call_info, 2), argument(call_info, 3));
+            var pledged_src_size: u64 = zstd.contentsize_unknown;
+            const pledged = argument(call_info, 1);
+            if (pledged != undefined_value) {
+                if (!value_module.is_number(pledged)) return throw_invalid_arg_type(rt, "pledgedSrcSize must be a number");
+                if (!is_safe_js_int(pledged)) {
+                    return node_i18n.throw_coded(rt, .range_error, "ERR_OUT_OF_RANGE", "pledgedSrcSize must be a safe integer");
+                }
+                const signed_pledged_src_size: i64 = @intFromFloat(value_module.to_number_unchecked(pledged));
+                if (signed_pledged_src_size < 0) {
+                    return node_i18n.throw_coded(rt, .range_error, "ERR_OUT_OF_RANGE", "pledgedSrcSize must be non-negative");
+                }
+                pledged_src_size = @intCast(signed_pledged_src_size);
+            }
+            var dictionary: []const u8 = &.{};
+            if (length >= 5 and argument(call_info, 4) != undefined_value) {
+                const given = argument(call_info, 4);
+                if (!node_buffer_binding.has_instance(given)) {
+                    return throw_invalid_arg_type(rt, "dictionary must be an ArrayBufferView if provided");
+                }
+                dictionary = node_buffer.bytes_argument(rt, given) catch unreachable;
+            }
+            var reject_garbage_after_end = false;
+            if (length == 6) {
+                const given = argument(call_info, 5);
+                check(rt, given == value_module.true_value or given == value_module.false_value, "args[5]->IsBoolean()");
+                reject_garbage_after_end = given == value_module.true_value;
+            }
+            var err = context.init(pledged_src_size, dictionary, reject_garbage_after_end);
+            if (err.is_error()) {
+                try emit_error(Context, rt, call_info.this, context, err);
+                return throw_initialization_failed(rt, err.message.?);
+            }
+            check(rt, is_uint32_array(argument(call_info, 0)), "args[0]->IsUint32Array()");
+            const data = uint32_elements(rt, argument(call_info, 0));
+            for (data, 0..) |value, index| {
+                if (value == std.math.maxInt(u32)) continue;
+                err = context.set_parameter(@intCast(index), @bitCast(value));
+                if (err.is_error()) {
+                    try emit_error(Context, rt, call_info.this, context, err);
+                    return throw_initialization_failed(rt, err.message.?);
+                }
+            }
+            return undefined_value;
+        }
+    }.body;
+}
+
+//
+// ZlibStream::Init(windowBits, level, memLevel, strategy, writeResult, writeCallback,
+// dictionary[, rejectGarbageAfterEnd]).
 //
 fn handle_init(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call_info);
-    std.debug.assert(call_info.arguments.len == 7 or call_info.arguments.len == 8);
-    const record = try record_of(rt, state, call_info.this);
-    const context = try context_of(rt, record);
-    const conversions = @import("../conversions.zig");
+    const length = call_info.arguments.len;
+    check(rt, length == 7 or length == 8, "(args.Length() == 7 || args.Length() == 8) && \"init(windowBits, level, memLevel, strategy, writeResult, writeCallback, dictionary[, rejectGarbageAfterEnd])\"");
+    const context = try context_of(ZlibContext, rt, state, call_info.this);
+    const record = try record_of(rt, state, call_info.this, "Zlib");
     const window_bits: c_int = @intCast(try conversions.to_uint32(rt, argument(call_info, 0)));
     const level: c_int = try conversions.to_int32(rt, argument(call_info, 1));
     const mem_level: c_int = @intCast(try conversions.to_uint32(rt, argument(call_info, 2)));
     const strategy: c_int = @intCast(try conversions.to_uint32(rt, argument(call_info, 3)));
-    try u.put(rt, record, "writeResult", argument(call_info, 4));
-    const callback = argument(call_info, 5);
-    std.debug.assert(@import("../object.zig").is_callable(callback));
+    check(rt, is_uint32_array(argument(call_info, 4)), "args[4]->IsUint32Array()");
+    check(rt, object.is_callable(argument(call_info, 5)), "args[5]->IsFunction()");
+    try init_stream(rt, record, flags_of(context), argument(call_info, 4), argument(call_info, 5));
     var dictionary: []u8 = &.{};
     const given = argument(call_info, 6);
-    const buffer_class = try node_shared.read_global(rt, "Buffer");
-    if (u.truthy(try u.call(rt, buffer_class, "isBuffer", &.{given}))) {
-        const bytes = try node_buffer.bytes_argument(rt, given);
+    if (node_buffer_binding.has_instance(given)) {
+        const bytes = node_buffer.bytes_argument(rt, given) catch unreachable;
         if (bytes.len > 0) {
-            dictionary = runtime_state.system_allocator(rt).dupe(u8, bytes) catch @import("node-crypto.zig").out_of_memory(rt);
+            dictionary = runtime_state.system_allocator(rt).dupe(u8, bytes) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
         }
     }
     var reject_garbage_after_end = false;
-    if (call_info.arguments.len == 8) {
+    if (length == 8) {
+        check(rt, argument(call_info, 7) == value_module.true_value or argument(call_info, 7) == value_module.false_value, "args[7]->IsBoolean()");
         reject_garbage_after_end = argument(call_info, 7) == value_module.true_value;
     }
-    try u.put(rt, record, "callback", callback);
-    context.init_done = true;
     context.init(level, window_bits, mem_level, strategy, reject_garbage_after_end, dictionary);
     return undefined_value;
 }
 
 //
-// params(level, strategy).
+// ZlibStream::Params(level, strategy).
 //
 fn handle_params(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call_info);
-    const record = try record_of(rt, state, call_info.this);
-    const context = try context_of(rt, record);
-    const conversions = @import("../conversions.zig");
+    check(rt, call_info.arguments.len == 2, "args.Length() == 2 && \"params(level, strategy)\"");
+    const context = try context_of(ZlibContext, rt, state, call_info.this);
     const level = try conversions.to_int32(rt, argument(call_info, 0));
     const strategy = try conversions.to_int32(rt, argument(call_info, 1));
     const err = context.set_params(level, strategy);
-    if (err.is_error()) try emit_error(rt, call_info.this, context, err);
+    if (err.is_error()) try emit_error(ZlibContext, rt, call_info.this, context, err);
     return undefined_value;
 }
 
 //
-// reset(): refuses a reset during a write, else resets the stream.
+// CompressionStream's Write, Close and Reset, and what they call, for a context of type
+// `Context`.
 //
-fn handle_reset(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call_info);
-    const record = try record_of(rt, state, call_info.this);
-    const context = try context_of(rt, record);
-    if (context.write_in_progress) {
-        const error_class = runtime_state.intrinsic(rt, .error_constructor);
-        return u.throw_value(rt, try function.construct(rt, error_class, &.{u.text(rt, "Cannot reset zlib stream while a write is in progress")}, error_class));
-    }
-    const err = context.reset_stream();
-    if (err.is_error()) try emit_error(rt, call_info.this, context, err);
-    return undefined_value;
+pub fn Stream(comptime Context: type) type {
+    return struct {
+        //
+        // write(flush, in, in_off, in_len, out, out_off, out_len): runs the library now and
+        // calls back in a later turn, as node's thread pool work does.
+        //
+        pub fn write_async(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
+            return write_common(rt, call_info, true);
+        }
+
+        //
+        // writeSync(...): runs the library and updates writeResult at once.
+        //
+        pub fn write_sync(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
+            return write_common(rt, call_info, false);
+        }
+
+        //
+        // close(): CompressionStream::Close, which waits for a write in progress.
+        //
+        pub fn close_handle(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
+            const state = node_shared.state_of(call_info);
+            stream_close(rt, try context_of(Context, rt, state, call_info.this));
+            return undefined_value;
+        }
+
+        //
+        // reset(): refuses a reset during a write, else ResetStream.
+        //
+        pub fn reset_handle(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
+            const state = node_shared.state_of(call_info);
+            const context = try context_of(Context, rt, state, call_info.this);
+            if (flags_of(context).write_in_progress) {
+                const error_class = runtime_state.intrinsic(rt, .error_constructor);
+                return u.throw_value(rt, try function.construct(rt, error_class, &.{u.text(rt, "Cannot reset zlib stream while a write is in progress")}, error_class));
+            }
+            const err = context.reset_stream();
+            if (err.is_error()) try emit_error(Context, rt, call_info.this, context, err);
+            return undefined_value;
+        }
+
+        //
+        // CompressionStream::Write's argument checks, then the write.
+        //
+        fn write_common(rt: *Runtime, call_info: *const NativeCall, comptime async_write: bool) Thrown!Value {
+            const state = node_shared.state_of(call_info);
+            check(rt, call_info.arguments.len == 7, "args.Length() == 7");
+            check(rt, argument(call_info, 0) != undefined_value, "false == args[0]->IsUndefined() && \"must provide flush value\"");
+            const flush = try conversions.to_uint32(rt, argument(call_info, 0));
+            if (flush != z.no_flush and flush != z.partial_flush and flush != z.sync_flush and flush != z.full_flush and flush != z.finish and flush != z.block) {
+                runtime_state.fatal(rt, "node_zlib.cc: Unreachable code reached: Invalid flush value");
+            }
+            var in: ?[*]const u8 = null;
+            var in_len: u32 = 0;
+            const in_value = argument(call_info, 1);
+            if (in_value != null_value) {
+                check(rt, node_buffer_binding.has_instance(in_value), "Buffer::HasInstance(args[1])");
+                const in_off = try conversions.to_uint32(rt, argument(call_info, 2));
+                in_len = try conversions.to_uint32(rt, argument(call_info, 3));
+                const bytes = node_buffer.bytes_argument(rt, in_value) catch unreachable;
+                if (@as(u64, in_off) + in_len > bytes.len) {
+                    return node_i18n.throw_coded(rt, .range_error, "ERR_OUT_OF_RANGE", "input buffer is out of bounds");
+                }
+                in = bytes.ptr + in_off;
+            }
+            const out_value = argument(call_info, 4);
+            check(rt, node_buffer_binding.has_instance(out_value), "Buffer::HasInstance(args[4])");
+            const out_off = try conversions.to_uint32(rt, argument(call_info, 5));
+            const out_len = try conversions.to_uint32(rt, argument(call_info, 6));
+            const out_bytes = node_buffer.bytes_argument(rt, out_value) catch unreachable;
+            if (@as(u64, out_off) + out_len > out_bytes.len) {
+                return node_i18n.throw_coded(rt, .range_error, "ERR_OUT_OF_RANGE", "output buffer is out of bounds");
+            }
+            const context = try context_of(Context, rt, state, call_info.this);
+            const record = try record_of(rt, state, call_info.this, class_name_of(Context));
+            const flags = flags_of(context);
+            check(rt, flags.init_done, "init_done_ && \"write before init\"");
+            check(rt, !flags.closed, "!closed_ && \"already finalized\"");
+            check(rt, !flags.write_in_progress, "false == write_in_progress_");
+            check(rt, !flags.pending_close, "false == pending_close_");
+            flags.write_in_progress = true;
+            context.set_buffers(in, in_len, out_bytes.ptr + out_off, out_len);
+            context.set_flush(@intCast(flush));
+            if (!async_write) {
+                context.do_thread_pool_work();
+                if (try check_error(Context, rt, call_info.this, context)) {
+                    try update_write_result(rt, record, context);
+                    flags.write_in_progress = false;
+                }
+                return undefined_value;
+            }
+            // ScheduleWork: the work runs now and AfterThreadPoolWork in a later turn, as the
+            // runtime is single-threaded. The input and output stay referenced until the
+            // callback, as the JavaScript side keeps them in handle.buffer and _outBuffer.
+            context.do_thread_pool_work();
+            const set_immediate = try node_shared.read_global(rt, "setImmediate");
+            const after = u.closure(rt, after_thread_pool_work, "", 0, state, call_info.this);
+            _ = try u.invoke(rt, set_immediate, undefined_value, &.{after});
+            return undefined_value;
+        }
+
+        //
+        // AfterThreadPoolWork: the error check, writeResult and the write callback, then a
+        // close that waited for the write.
+        //
+        fn after_thread_pool_work(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
+            const state = node_shared.state_of(call_info);
+            const handle = u.context_of(call_info);
+            const record = try record_of(rt, state, handle, class_name_of(Context));
+            const context = native_resource.get(Context, try u.get(rt, record, "context")) orelse return undefined_value;
+            const flags = flags_of(context);
+            std.debug.assert(flags.init_done);
+            flags.write_in_progress = false;
+            if (!try check_error(Context, rt, handle, context)) return undefined_value;
+            try update_write_result(rt, record, context);
+            _ = try u.invoke(rt, try u.get(rt, record, "callback"), handle, &.{});
+            if (flags.pending_close) stream_close(rt, context);
+            return undefined_value;
+        }
+    };
 }
 
 //
-// close(): CompressionStream::Close, which waits for a write in progress.
+// CompressionStream::Close: waits for a write in progress, else closes the context.
 //
-fn handle_close(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call_info);
-    const record = try record_of(rt, state, call_info.this);
-    stream_close(try context_of(rt, record));
-    return undefined_value;
-}
-
-fn stream_close(context: *ZlibContext) void {
-    if (context.write_in_progress) {
-        context.pending_close = true;
+fn stream_close(rt: *Runtime, context: anytype) void {
+    const flags = flags_of(context);
+    if (flags.write_in_progress) {
+        flags.pending_close = true;
         return;
     }
-    context.pending_close = false;
-    context.closed = true;
-    std.debug.assert(context.init_done);
+    flags.pending_close = false;
+    flags.closed = true;
+    check(rt, flags.init_done, "init_done_ && \"close before init\"");
     context.close();
 }
 
 //
-// write(flush, in, in_off, in_len, out, out_off, out_len): runs zlib now and calls back in a
-// later turn, as node's thread pool work does.
+// UpdateWriteResult: GetAfterWriteOffsets(&write_result_[1], &write_result_[0]), so
+// writeResult[0] is avail_out and writeResult[1] avail_in.
 //
-fn handle_write(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
-    return write_common(rt, call_info, true);
-}
-
-//
-// writeSync(...): runs zlib and updates writeResult at once.
-//
-fn handle_write_sync(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
-    return write_common(rt, call_info, false);
-}
-
-//
-// CompressionStream::Write's argument checks, then the write.
-//
-fn write_common(rt: *Runtime, call_info: *const NativeCall, comptime async_write: bool) Thrown!Value {
-    const state = node_shared.state_of(call_info);
-    const conversions = @import("../conversions.zig");
-    std.debug.assert(call_info.arguments.len == 7);
-    std.debug.assert(argument(call_info, 0) != undefined_value);
-    const flush = try conversions.to_uint32(rt, argument(call_info, 0));
-    if (flush != z.no_flush and flush != z.partial_flush and flush != z.sync_flush and flush != z.full_flush and flush != z.finish and flush != z.block) {
-        @panic("Invalid flush value");
-    }
-    var in: ?[*]const u8 = null;
-    var in_len: u32 = 0;
-    const in_value = argument(call_info, 1);
-    if (in_value != null_value) {
-        const in_off = try conversions.to_uint32(rt, argument(call_info, 2));
-        in_len = try conversions.to_uint32(rt, argument(call_info, 3));
-        const bytes = try node_buffer.bytes_argument(rt, in_value);
-        if (@as(u64, in_off) + in_len > bytes.len) {
-            return throw_out_of_range(rt, "input buffer is out of bounds");
-        }
-        in = bytes.ptr + in_off;
-    }
-    const out_value = argument(call_info, 4);
-    const out_off = try conversions.to_uint32(rt, argument(call_info, 5));
-    const out_len = try conversions.to_uint32(rt, argument(call_info, 6));
-    const out_bytes = try node_buffer.bytes_argument(rt, out_value);
-    if (@as(u64, out_off) + out_len > out_bytes.len) {
-        return throw_out_of_range(rt, "output buffer is out of bounds");
-    }
-    const record = try record_of(rt, state, call_info.this);
-    const context = try context_of(rt, record);
-    std.debug.assert(context.init_done);
-    std.debug.assert(!context.closed);
-    std.debug.assert(!context.write_in_progress);
-    std.debug.assert(!context.pending_close);
-    context.write_in_progress = true;
-    context.set_buffers(in, in_len, out_bytes.ptr + out_off, out_len);
-    context.flush = @intCast(flush);
-    if (!async_write) {
-        context.do_thread_pool_work();
-        if (try check_error(rt, call_info.this, context)) {
-            try update_write_result(rt, record, context);
-            context.write_in_progress = false;
-        }
-        return undefined_value;
-    }
-    context.do_thread_pool_work();
-    // The input and output stay referenced until the callback, as the JavaScript side keeps
-    // them in handle.buffer and _outBuffer.
-    const set_immediate = try node_shared.read_global(rt, "setImmediate");
-    const after = u.closure(rt, after_thread_pool_work, "", 0, state, call_info.this);
-    _ = try u.invoke(rt, set_immediate, undefined_value, &.{after});
-    return undefined_value;
-}
-
-//
-// THROW_ERR_OUT_OF_RANGE(env, message): a RangeError with node's code.
-//
-fn throw_out_of_range(rt: *Runtime, message: []const u8) Thrown {
-    const constructor = runtime_state.intrinsic(rt, .range_error_constructor);
-    const made = try function.construct(rt, constructor, &.{u.text(rt, message)}, constructor);
-    try u.put(rt, made, "code", u.text(rt, "ERR_OUT_OF_RANGE"));
-    return u.throw_value(rt, made);
-}
-
-//
-// AfterThreadPoolWork: the error check, writeResult and the write callback, then a close that
-// waited for the write.
-//
-fn after_thread_pool_work(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call_info);
-    const handle = u.context_of(call_info);
-    const record = try record_of(rt, state, handle);
-    const context = native_resource.get(ZlibContext, try u.get(rt, record, "context")) orelse return undefined_value;
-    std.debug.assert(context.init_done);
-    context.write_in_progress = false;
-    if (!try check_error(rt, handle, context)) return undefined_value;
-    try update_write_result(rt, record, context);
-    _ = try u.invoke(rt, try u.get(rt, record, "callback"), handle, &.{});
-    if (context.pending_close) stream_close(context);
-    return undefined_value;
-}
-
-//
-// UpdateWriteResult: writeResult[0] is avail_out and writeResult[1] avail_in.
-//
-fn update_write_result(rt: *Runtime, record: Value, context: *ZlibContext) Thrown!void {
-    const result = try u.get(rt, record, "writeResult");
-    try u.put(rt, result, "0", u.number(@floatFromInt(context.strm.avail_out)));
-    try u.put(rt, result, "1", u.number(@floatFromInt(context.strm.avail_in)));
+fn update_write_result(rt: *Runtime, record: Value, context: anytype) Thrown!void {
+    const offsets = context.get_after_write_offsets();
+    const result = uint32_elements(rt, try u.get(rt, record, "writeResult"));
+    result[1] = offsets[0];
+    result[0] = offsets[1];
 }
 
 //
 // CheckError: emits the error, if any, and returns whether there was none.
 //
-fn check_error(rt: *Runtime, handle: Value, context: *ZlibContext) Thrown!bool {
+fn check_error(comptime Context: type, rt: *Runtime, handle: Value, context: *Context) Thrown!bool {
     const err = context.get_error_info();
     if (!err.is_error()) return true;
-    try emit_error(rt, handle, context, err);
+    try emit_error(Context, rt, handle, context, err);
     return false;
 }
 
 //
 // EmitError: handle.onerror(message, errno, code), then a close that waited for the write.
 //
-fn emit_error(rt: *Runtime, handle: Value, context: *ZlibContext, err: CompressionError) Thrown!void {
+fn emit_error(comptime Context: type, rt: *Runtime, handle: Value, context: *Context, err: CompressionError) Thrown!void {
+    // MakeCallback(env->onerror_string(), ...): AsyncWrap::MakeCallback calls nothing when the
+    // property is not a function, as when Init fails before ZlibBase has set onerror.
     const onerror = try u.get(rt, handle, "onerror");
-    _ = try u.invoke(rt, onerror, handle, &.{ u.text(rt, err.message.?), u.number(@floatFromInt(err.err)), u.text(rt, err.code) });
-    context.write_in_progress = false;
-    if (context.pending_close) stream_close(context);
+    if (u.is_function(rt, onerror)) {
+        _ = try u.invoke(rt, onerror, handle, &.{ u.text(rt, err.message.?), u.number(@floatFromInt(err.err)), u.text(rt, err.code.?) });
+    }
+    const flags = flags_of(context);
+    flags.write_in_progress = false;
+    if (flags.pending_close) stream_close(rt, context);
+}
+
+//
+// CallOnSequence: a string's UTF-8 bytes, or the bytes an ArrayBufferView sees. The returned
+// slice of a string is owned by the caller.
+//
+fn sequence_bytes(rt: *Runtime, value: Value, owned: *?[]u8) Thrown![]const u8 {
+    if (value_module.is_string(value)) {
+        const gpa = runtime_state.system_allocator(rt);
+        const bytes = node_string_bytes.utf8_value(gpa, string.units_of(rt, value)) catch return node_string_bytes.throw_allocation_failed(rt);
+        owned.* = bytes;
+        return bytes;
+    }
+    return node_buffer.bytes_argument(rt, value) catch unreachable;
+}
+
+//
+// Whether a value is a number that is a uint32, as V8's IsUint32.
+//
+pub fn is_uint32(value: Value) bool {
+    if (!value_module.is_number(value)) return false;
+    const number = value_module.to_number_unchecked(value);
+    if (number != @trunc(number)) return false;
+    if (number == 0 and std.math.signbit(number)) return false;
+    return number >= 0 and number <= 4294967295;
+}
+
+extern fn crc32(crc: c_ulong, buf: ?[*]const u8, len: c_uint) c_ulong;
+
+//
+// zlib's crc32 over any length, in pieces that fit its unsigned length, as crc32_z does.
+//
+pub fn zlib_crc32(value: u32, bytes: []const u8) u32 {
+    var crc: c_ulong = value;
+    var rest = bytes;
+    while (rest.len > 0) {
+        const piece: usize = @min(rest.len, std.math.maxInt(c_uint));
+        crc = crc32(crc, rest.ptr, @intCast(piece));
+        rest = rest[piece..];
+    }
+    return @truncate(crc);
+}
+
+//
+// absl::ExtendCrc32c: the CRC-32C (Castagnoli) of `bytes` continued from `value`, which Zig's
+// standard library computes as std.hash.crc.Crc32Iscsi.
+//
+pub fn extend_crc32c(value: u32, bytes: []const u8) u32 {
+    var hasher: std.hash.crc.Crc32Iscsi = .{ .crc = ~value };
+    hasher.update(bytes);
+    return hasher.final();
+}
+
+//
+// CRC32(data, value): CHECK(args[0]->IsArrayBufferView() || args[0]->IsString()) and
+// CHECK(args[1]->IsUint32()).
+//
+fn crc32_body(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
+    return crc_common(rt, call_info, zlib_crc32);
+}
+
+//
+// CRC32C(data, value), with the same checks.
+//
+fn crc32c_body(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
+    return crc_common(rt, call_info, extend_crc32c);
+}
+
+fn crc_common(rt: *Runtime, call_info: *const NativeCall, comptime crc: fn (u32, []const u8) u32) Thrown!Value {
+    const data = argument(call_info, 0);
+    check(rt, node_buffer_binding.has_instance(data) or value_module.is_string(data), "args[0]->IsArrayBufferView() || args[0]->IsString()");
+    check(rt, is_uint32(argument(call_info, 1)), "args[1]->IsUint32()");
+    const value: u32 = @intFromFloat(value_module.to_number_unchecked(argument(call_info, 1)));
+    var owned: ?[]u8 = null;
+    const bytes = try sequence_bytes(rt, data, &owned);
+    defer if (owned) |given| runtime_state.system_allocator(rt).free(given);
+    return u.number(@floatFromInt(crc(value, bytes)));
 }
 
 test {

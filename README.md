@@ -50,7 +50,7 @@ A symbolic link to `zig-out/bin/jsn` works too, and stays up to date each time y
 
 ## Completion percentage
 
-One script prints how complete jsn is, as a percentage. It builds the compiler, runs the five compatibility checklists and adds them up:
+One script prints how complete jsn is, as a percentage. It builds the compiler, runs the six compatibility checklists and adds them up:
 
 ```sh
 scripts/check-completion.sh
@@ -104,6 +104,7 @@ jsn compiles programs ahead of time and leaves out a few features that would nee
 
 - `eval` is not supported: a direct `eval(...)` is a compile-time error and the global `eval` function throws an `EvalError`.
 - The `Function`, `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction` constructors throw an `EvalError` for source text, since they would compile it at run time. `new Function()` with no arguments still makes an empty function.
+- Bun's standard library is a goal and is not built yet: there is no `Bun` global and there are no `bun:*` modules. [docs/bun.md](docs/bun.md) lists the work.
 - There is no `Intl` and no locale data. The `toLocaleString` family ignores its `locales` argument and always writes node's `en-US` form.
 
 [docs/language.md](docs/language.md) gives the details.
@@ -159,11 +160,12 @@ Node is the only reference: the smoke tests read no stored output, except the tw
 | `scripts/test-examples.sh zig-out/bin/jsn tmp/examples` | Every smoke test, with each one's log and an overview of the results written to `tmp/examples`. Run `zig build` first. |
 | `scripts/test-performance.sh tmp/release/bin/jsn tmp/performance` | Every performance test, against the targets in [docs/performance.md](docs/performance.md). Run `zig build -Doptimize=ReleaseFast --prefix tmp/release` first. |
 | `scripts/check-test262-parser.sh tmp/release/bin/jsn tmp/test262-parser` | Checks the parser against Test262 and acorn, locally. |
-| `scripts/check-completion.sh` | Prints the project's [completion percentage](#completion-percentage): builds the compiler and runs the five checklists below. |
+| `scripts/check-completion.sh` | Prints the project's [completion percentage](#completion-percentage): builds the compiler and runs the six checklists below. |
 | `scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance` | Runs the JavaScript conformance checklist, Test262's tests of the language, under jsn and node. |
 | `scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm` | Checks how much of ECMAScript jsn gives, against the ECMAScript compatibility table and `compat/esm`, as a checklist. A failed check never fails it. |
 | `scripts/check-compat-stdlib.sh zig-out/bin/jsn tmp/compat-stdlib` | Checks how much of the JavaScript standard library jsn gives, against every built-in that MDN's browser compatibility data lists, as a checklist. A failed check never fails it. |
 | `scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node` | Checks how much of Node.js jsn gives, against node's API documentation and `compat/node`, as a checklist. A failed check never fails it. |
+| `scripts/check-compat-bun.sh zig-out/bin/jsn tmp/compat-bun` | Checks how much of [Bun's standard library](docs/bun.md) jsn gives, against Bun 1.4.5's own type definitions and `compat/bun`, as a checklist. A failed check never fails it. |
 | `scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript` | Checks how much of TypeScript jsn gives, against the TypeScript Handbook's chapters in `compat/typescript` and TypeScript's conformance tests, as a checklist. A failed check never fails it. |
 
 [docs/testing.md](docs/testing.md) explains every kind of test and how to add one. Each script has a `.md` file beside it with its arguments. The [Test Compiler workflow](docs/workflows/test-compiler.md) runs the unit, smoke and performance tests on every platform, and the coverage check, on every push to `main` and on pull requests.
@@ -179,7 +181,8 @@ Node is the only reference: the smoke tests read no stored output, except the tw
 │   ├── how-it-works.md         Explains how the compiler turns modules into an executable.
 │   ├── runtime.md              Explains the runtime linked into every executable.
 │   ├── testing.md              Explains the unit, smoke, performance and compatibility tests.
-│   ├── compatibility.md        Explains how the compatibility checks measure jsn against node.
+│   ├── compatibility.md        Explains how the compatibility checks measure jsn against node and Bun.
+│   ├── bun.md                  Explains the goal of giving Bun's standard library.
 │   ├── performance.md          Lists the performance targets the performance tests hold the compiler to.
 │   └── workflows/              Describes each GitHub Actions workflow.
 ├── examples/                   Holds the example programs, each checked against node by a smoke test.

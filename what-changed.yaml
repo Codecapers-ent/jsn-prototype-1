@@ -70,7 +70,7 @@ targets:
       - scripts/acorn-tree.mjs
 
   # The compatibility checklists and the JavaScript conformance checklist, which measure jsn
-  # against node v26 and never fail on a failed check.
+  # against node v26, or Bun for compat-bun, and never fail on a failed check.
   - name: compat-esm
     paths:
       - src
@@ -93,6 +93,20 @@ targets:
       - compat/package.json
       - scripts/check-compat-node.sh
       - scripts/compat-lib.sh
+      - scripts/stub-probe.js
+
+  # Bun's standard library, measured against Bun itself.
+  - name: compat-bun
+    paths:
+      - src
+      - compat/bun
+      - compat/package.json
+      - scripts/check-compat-bun.sh
+      - scripts/compat-lib.sh
+      - scripts/bun-api.mjs
+      - scripts/stub-probe.js
+      - scripts/install-bun.sh
+      - scripts/install-typescript.sh
 
   - name: compat-typescript
     paths:

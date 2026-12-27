@@ -1,28 +1,36 @@
 //
-// Implements node:internal/assert/myers_diff and node:internal/util/diff in Zig: the Myers
-// diff node's util.diff and node:assert's messages use, with the two functions that print a
-// diff for an assertion message. Each module's dependencies are the ones the JavaScript
-// module imported, in the order evaluate_myers_diff and evaluate_util_diff document, and the
-// values taken from them are kept in the slots of the functions made here, as a closure keeps
-// its imports. The colors object is read on every call, so changing its properties changes
-// later messages, as it does in node. docs/node-modules.md explains how native modules work.
+// Implements node:internal/assert/myers_diff and node:internal/util/diff in Zig, translated
+// function by function from node v26.15.0's lib/internal/assert/myers_diff.js and
+// lib/internal/util/diff.js: myersDiff with its areLinesEqual and backtrack, printMyersDiff
+// and printSimpleMyersDiff, and util.diff with its validateInput. The JavaScript works on
+// JavaScript values throughout, so the translation does too: lengths, offsets and positions
+// are values combined with the runtime's operators, the value array and its per-level
+// copies are real Int32Arrays made as the primordial Int32Array constructor makes them, and
+// elements are read and written through property access, so every conversion, getter and
+// comparison happens where and as often as node's code makes it. Each module's
+// dependencies are the ones the JavaScript module imported, in the order evaluate_myers_diff
+// and evaluate_util_diff document, and the values taken from them are kept in the slots of
+// the functions made here, as a closure keeps its imports. The colors object is read on
+// every call, so changing its properties changes later messages, as it does in node.
+// docs/node-modules.md explains how native modules work.
 //
 
 const std = @import("std");
 const array = @import("../array.zig");
+const array_methods = @import("array.zig");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
+const node_errors = @import("node-errors.zig");
+const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
-const object_layout = @import("../object-layout.zig");
 const operators = @import("../operators.zig");
 const property_table = @import("../property-table.zig");
-const proxy = @import("../proxy.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
 const string_methods = @import("string-methods.zig");
-const typed_array_buffer = @import("../typed-array-buffer.zig");
+const typed_arrays = @import("typed-arrays.zig");
 const value_module = @import("../value.zig");
 
 const assert = std.debug.assert;
@@ -42,13 +50,8 @@ const undefined_value = value_module.undefined_value;
 const myers_slot_colors: usize = 0;
 
 //
-// The slot of a myers_diff function holding ERR_OUT_OF_RANGE of node:internal/errors, which
-// myersDiff constructs when its inputs are too large together.
-//
-const myers_slot_error: usize = 1;
-
-//
-// The slot of the diff function holding validateString of node:internal/errors.
+// The slot of the diff function holding validateString of node:internal/errors, where jsn
+// keeps node's internal/validators.
 //
 const diff_slot_validate_string: usize = 0;
 
@@ -63,48 +66,53 @@ const diff_slot_validate_string_array: usize = 1;
 const diff_slot_myers_diff: usize = 2;
 
 //
-// The number of unchanged lines printMyersDiff prints before it collapses a longer run, as
-// node's kNopLinesToCollapse has it.
+// const kNopLinesToCollapse = 5: the number of unchanged lines printMyersDiff prints before
+// it collapses a longer run.
 //
-const nop_lines_to_collapse: u64 = 5;
+pub const nop_lines_to_collapse: f64 = 5;
 
 //
-// The largest sum of input lengths myersDiff accepts: node's check throws ERR_OUT_OF_RANGE
-// when the sum is above 2^31 - 1.
+// kOperations.DELETE: a value only in expected.
 //
-const input_size_max: f64 = 2147483647;
+pub const operation_delete: f64 = -1;
+
+//
+// kOperations.NOP: a value in both.
+//
+pub const operation_nop: f64 = 0;
+
+//
+// kOperations.INSERT: a value only in actual.
+//
+pub const operation_insert: f64 = 1;
+
+//
+// 2 ** 31 - 1, the largest sum of input lengths myersDiff accepts.
+//
+pub const input_size_max: f64 = 2147483647;
 
 //
 // Fills node:internal/assert/myers_diff's exports: myersDiff, printMyersDiff and
 // printSimpleMyersDiff. The module's dependencies, in the order its description in the
-// module table lists them, are node:internal/errors first and node:internal/util/colors
-// second, which are the imports the JavaScript module had besides primordials, whose
-// ArrayPrototypePush, Int32Array and StringPrototypeEndsWith the Zig code does itself.
+// module table lists them, are node:internal/errors first, whose codes give
+// ERR_OUT_OF_RANGE through node_errors.make_code, and node:internal/util/colors second,
+// which are the imports the JavaScript module had besides primordials, whose
+// ArrayPrototypePush, Int32Array and StringPrototypeEndsWith the Zig code calls natively.
 //
 pub fn evaluate_myers_diff(rt: *Runtime, index: u64) Thrown!void {
     const node_modules = @import("node-modules.zig");
-    const out_of_range = try node_modules.dependency_export(rt, index, 0, "ERR_OUT_OF_RANGE");
     const colors = try node_modules.dependency_export(rt, index, 1, "default");
-    assert(value_module.is_object(out_of_range));
     assert(value_module.is_object(colors));
-    const myers_diff = make_function(rt, myers_diff_body, "myersDiff", 2, colors, out_of_range);
-    const print_myers = make_function(
-        rt,
-        print_myers_diff_body,
-        "printMyersDiff",
-        2,
-        colors,
-        out_of_range,
-    );
+    const myers_diff_function = make_function(rt, myers_diff_body, "myersDiff", 2, colors);
+    const print_myers = make_function(rt, print_myers_diff_body, "printMyersDiff", 2, colors);
     const print_simple = make_function(
         rt,
         print_simple_myers_diff_body,
         "printSimpleMyersDiff",
         1,
         colors,
-        out_of_range,
     );
-    try node_modules.set_export(rt, index, "myersDiff", myers_diff);
+    try node_modules.set_export(rt, index, "myersDiff", myers_diff_function);
     try node_modules.set_export(rt, index, "printMyersDiff", print_myers);
     try node_modules.set_export(rt, index, "printSimpleMyersDiff", print_simple);
 }
@@ -112,37 +120,31 @@ pub fn evaluate_myers_diff(rt: *Runtime, index: u64) Thrown!void {
 //
 // Fills node:internal/util/diff's export: diff, node's util.diff. The module's dependencies,
 // in the order its description in the module table lists them, are node:internal/errors
-// first and node:internal/assert/myers_diff second, which are the imports the JavaScript
-// module had besides primordials, whose ArrayIsArray and ArrayPrototypeReverse the Zig code
-// does itself.
+// first, which holds node's internal/validators, and node:internal/assert/myers_diff
+// second, which are the imports the JavaScript module had besides primordials, whose
+// ArrayIsArray and ArrayPrototypeReverse the Zig code calls natively.
 //
 pub fn evaluate_util_diff(rt: *Runtime, index: u64) Thrown!void {
     const node_modules = @import("node-modules.zig");
-    const validate_string = try node_modules.dependency_export(rt, index, 0, "validateString");
     const validate_string_array = try node_modules.dependency_export(
         rt,
         index,
         0,
         "validateStringArray",
     );
-    const myers_diff = try node_modules.dependency_export(rt, index, 1, "myersDiff");
+    const validate_string = try node_modules.dependency_export(rt, index, 0, "validateString");
+    const myers_diff_function = try node_modules.dependency_export(rt, index, 1, "myersDiff");
     assert(value_module.is_object(validate_string));
     assert(value_module.is_object(validate_string_array));
-    assert(value_module.is_object(myers_diff));
-    const diff = make_diff_function(
-        rt,
-        validate_string,
-        validate_string_array,
-        myers_diff,
-    );
+    assert(value_module.is_object(myers_diff_function));
+    const diff = make_diff_function(rt, validate_string, validate_string_array, myers_diff_function);
     try node_modules.set_export(rt, index, "diff", diff);
 }
 
 //
 // Makes one of the myers_diff module's functions: a native function with the name and length
 // node's function declaration has, a prototype object as a function declaration gets, and
-// the colors object and ERR_OUT_OF_RANGE in its slots for the body to read. The third slot
-// stays undefined because these functions take two dependency values at most.
+// the colors object in its slot for the body to read.
 //
 pub fn make_function(
     rt: *Runtime,
@@ -150,16 +152,13 @@ pub fn make_function(
     name: []const u8,
     length: u32,
     colors: Value,
-    out_of_range: Value,
 ) Value {
     assert(name.len > 0);
     assert(length >= 1);
     assert(length <= 2);
     assert(value_module.is_object(colors));
-    assert(value_module.is_object(out_of_range));
     const made = make_constructor_function(rt, body, name, length);
     define.slots_of(made)[myers_slot_colors] = colors;
-    define.slots_of(made)[myers_slot_error] = out_of_range;
     assert(define.slots_of(made)[myers_slot_colors] == colors);
     return made;
 }
@@ -173,16 +172,16 @@ pub fn make_diff_function(
     rt: *Runtime,
     validate_string: Value,
     validate_string_array: Value,
-    myers_diff: Value,
+    myers_diff_function: Value,
 ) Value {
     assert(value_module.is_object(validate_string));
     assert(value_module.is_object(validate_string_array));
-    assert(value_module.is_object(myers_diff));
+    assert(value_module.is_object(myers_diff_function));
     const made = make_constructor_function(rt, util_diff_body, "diff", 2);
     define.slots_of(made)[diff_slot_validate_string] = validate_string;
     define.slots_of(made)[diff_slot_validate_string_array] = validate_string_array;
-    define.slots_of(made)[diff_slot_myers_diff] = myers_diff;
-    assert(define.slots_of(made)[diff_slot_myers_diff] == myers_diff);
+    define.slots_of(made)[diff_slot_myers_diff] = myers_diff_function;
+    assert(define.slots_of(made)[diff_slot_myers_diff] == myers_diff_function);
     return made;
 }
 
@@ -254,860 +253,396 @@ pub fn constructed_result(rt: *Runtime, call: *const NativeCall, result: Value) 
 }
 
 //
-// The inputs of one Myers search: the two values compared, their lengths and sum as numbers,
-// whether a trailing comma alone counts as equal, and the code units of each input when
-// both are strings, which the search compares without reading elements through the runtime.
+// Returns a number value, for the numeric literals of node's code.
 //
-pub const MyersInput = struct {
-    //
-    // The first value compared, an array, a string or another value with a length.
-    //
-    actual: Value,
-
-    //
-    // The second value compared.
-    //
-    expected: Value,
-
-    //
-    // The number the actual length reads as.
-    //
-    actual_length: f64,
-
-    //
-    // The number the expected length reads as.
-    //
-    expected_length: f64,
-
-    //
-    // The sum of the two lengths, which bounds the search levels.
-    //
-    max: f64,
-
-    //
-    // Whether lines differing only by a trailing comma count as equal.
-    //
-    check_comma: bool,
-
-    //
-    // The code units of actual when both inputs are strings, else null.
-    //
-    actual_units: ?string.Units,
-
-    //
-    // The code units of expected when both inputs are strings, else null.
-    //
-    expected_units: ?string.Units,
-};
-
-//
-// The snapshots the backtrack reads: for each search level, the furthest-reaching values of
-// the level before it, kept only for the diagonals that level could have written. Node keeps
-// a whole copy of its value array per level; the band kept here holds every value the
-// backtrack can read from that copy, including the stale values a changed length would make
-// it read, at a square of the final level in place of a product of the level and the input
-// size.
-//
-pub const Trace = struct {
-    //
-    // The snapshot values, level by level: level d holds 2d - 1 values for the diagonals
-    // from -(d - 1) to d - 1, starting at index (d - 1) squared. Level 0 holds none,
-    // because its snapshot is the zeroed array node starts with.
-    //
-    bands: std.ArrayList(i32),
-
-    //
-    // The sum of the input lengths the search ran with, which turns a diagonal into an
-    // index of node's value array.
-    //
-    max_forward: f64,
-
-    //
-    // The length of node's value array, 2 * max_forward + 1 truncated, which bounds the
-    // indexes a snapshot read can reach.
-    //
-    v_length: u64,
-};
-
-//
-// Computes the Myers diff of actual and expected, as node's myersDiff does: an array of
-// [operation, value] pairs in reverse order, operation 1 for a value only in actual, -1 for
-// a value only in expected and 0 for a value in both, or undefined when the inputs are both
-// empty or their lengths do not read as numbers the search can run on. The third argument
-// counts lines differing only by a trailing comma as equal when it is truthy, and defaults
-// to false when it is undefined. The lengths are read once here and again in the backtrack,
-// and elements are read as the search reaches them, so getters run in node's order.
-//
-pub fn myers_diff_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const actual = argument(call, 0);
-    const expected = argument(call, 1);
-    var check_comma = false;
-    if (argument(call, 2) != undefined_value) {
-        check_comma = conversions.to_boolean(argument(call, 2));
-    }
-    const actual_length_value = try length_value_of(rt, actual);
-    const expected_length_value = try length_value_of(rt, expected);
-    const max_value = try operators.add(rt, actual_length_value, expected_length_value);
-    const limit = value_module.from_number(input_size_max);
-    if (try operators.compare(rt, .greater, max_value, limit)) {
-        const out_of_range = define.slots_of(call.callee)[myers_slot_error];
-        assert(value_module.is_object(out_of_range));
-        return throw_out_of_range(rt, out_of_range, max_value);
-    }
-    if (value_module.is_bigint(max_value)) {
-        return operators.throw_mixed_bigint(rt);
-    }
-    const max_number = try conversions.to_number(rt, max_value);
-    const v = try allocate_v(rt, max_number);
-
-    const gpa = runtime_state.system_allocator(rt);
-    defer gpa.free(v);
-
-    if (value_module.is_string(max_value)) {
-        return constructed_result(rt, call, undefined_value);
-    }
-    var input: MyersInput = .{
-        .actual = actual,
-        .expected = expected,
-        .actual_length = try numeric_length(rt, actual_length_value),
-        .expected_length = try numeric_length(rt, expected_length_value),
-        .max = max_number,
-        .check_comma = check_comma,
-        .actual_units = null,
-        .expected_units = null,
-    };
-    if (value_module.is_string(actual)) {
-        if (value_module.is_string(expected)) {
-            input.actual_units = string.units_of(rt, actual);
-            input.expected_units = string.units_of(rt, expected);
-        }
-    }
-    var trace = trace_init(max_number, v.len);
-    defer trace_deinit(rt, &trace);
-
-    const final_level = try run_myers_search(rt, &input, v, &trace);
-    if (final_level == null) {
-        return constructed_result(rt, call, undefined_value);
-    }
-    const result = try backtrack_myers(rt, &input, &trace, final_level.?);
-    assert(value_module.is_object(result));
-    return constructed_result(rt, call, result);
+pub fn number(value: f64) Value {
+    return value_module.from_number(value);
 }
 
 //
-// Returns the length property of a value, as reading it in JavaScript does: through a
-// getter when there is one, from a string's own length, and throwing for null and undefined.
+// target[key]: ToPropertyKey of the key, then the property read as a member expression reads
+// it, through getters and the prototype chain, a one-code-unit string for a string's index,
+// and throwing for a null or undefined target.
 //
-pub fn length_value_of(rt: *Runtime, target: Value) Thrown!Value {
+pub fn member(rt: *Runtime, target: Value, key: Value) Thrown!Value {
+    const property_key = try conversions.to_property_key(rt, key);
+    assert(object.is_property_key(property_key));
+    const read = try conversions.get_value_property(rt, target, property_key);
+    assert(read != value_module.empty_value);
+    return read;
+}
+
+//
+// target.length, as a member expression reads it.
+//
+pub fn length_of(rt: *Runtime, target: Value) Thrown!Value {
     const key = runtime_state.name_value(rt, .length);
     assert(value_module.is_string(key));
-    const length = try conversions.get_value_property(rt, target, key);
-    assert(length != value_module.empty_value);
-    return length;
+    return conversions.get_value_property(rt, target, key);
 }
 
 //
-// Returns the number a length value reads as in the search comparisons. A BigInt length
-// throws the mixed-types TypeError node's arithmetic throws for it; every other value
-// converts as ToNumber converts it, which runs an object's valueOf once here where node
-// runs it at each comparison.
+// left - right, as the subtraction operator gives it.
 //
-pub fn numeric_length(rt: *Runtime, length_value: Value) Thrown!f64 {
-    if (value_module.is_bigint(length_value)) {
-        return operators.throw_mixed_bigint(rt);
-    }
-    const number = try conversions.to_number(rt, length_value);
-    assert(!value_module.is_bigint(length_value));
-    return number;
+pub fn subtract(rt: *Runtime, left: Value, right: Value) Thrown!Value {
+    return operators.numeric(rt, .subtract, left, right);
 }
 
 //
-// Throws the ERR_OUT_OF_RANGE error node throws for inputs that are too large together,
-// constructed from the dependency's export with the name, range and received sum node gives
-// it, so its message and code are node's own.
+// new Int32Array(length) with the primordial Int32Array, for the primitive length myersDiff
+// passes: ToIndex of the length, then a zeroed typed array over a new ArrayBuffer with the
+// intrinsic Int32Array.prototype, as the constructor's branch for an argument that is not an
+// object does.
 //
-pub fn throw_out_of_range(rt: *Runtime, constructor: Value, max_value: Value) Thrown {
-    assert(value_module.is_object(constructor));
-    assert(max_value != value_module.empty_value);
-    const arguments = [_]Value{
-        string.string_from_latin1(rt, "myersDiff input size"),
-        string.string_from_latin1(rt, "< 2^31"),
-        max_value,
-    };
-    const made = try function.construct(rt, constructor, &arguments, constructor);
-    assert(value_module.is_object(made));
-    return runtime_state.throw_value(rt, made);
+pub fn new_int32_array(rt: *Runtime, length: Value) Thrown!Value {
+    assert(!value_module.is_object(length));
+    const index = try typed_arrays.to_index(rt, length);
+    const prototype = runtime_state.intrinsic(
+        rt,
+        typed_arrays.prototype_intrinsic(.int32),
+    );
+    return typed_arrays.allocate_typed_array(rt, prototype, .int32, index);
 }
 
 //
-// Allocates the furthest-reaching value array node allocates as an Int32Array of
-// 2 * max + 1 entries, zeroed, which the caller frees with the system allocator. A NaN sum
-// gives an empty array, as the typed array length NaN gives; a sum making the length
-// negative throws the RangeError the typed array constructor throws; a length whose bytes
-// pass the runtime's array buffer limit, or an allocation the system refuses, throws the
-// RangeError an array buffer allocation failure throws, before any element is read.
+// new Int32Array(v) with the primordial Int32Array, for v an Int32Array: a copy of its
+// elements in a new typed array with the intrinsic prototype, as the constructor's typed
+// array branch makes it.
 //
-pub fn allocate_v(rt: *Runtime, max_number: f64) Thrown![]i32 {
-    assert(!(max_number > input_size_max));
-    if (std.math.isNan(max_number)) {
-        return &.{};
-    }
-    const v_length_number = 2 * max_number + 1;
-    if (@trunc(v_length_number) < 0) {
-        var message: errors.MessageText = .empty;
-        defer message.deinit(runtime_state.system_allocator(rt));
-        errors.append_text(rt, &message, "Invalid typed array length: ");
-        errors.append_value(rt, &message, value_module.from_number(v_length_number));
-        return errors.throw_built(rt, .range_error, &message);
-    }
-    const v_length: u64 = @intFromFloat(@trunc(v_length_number));
-    assert(v_length <= 4294967295);
-    if (v_length * 4 > typed_array_buffer.byte_length_max) {
-        return errors.throw_range_error(rt, "Array buffer allocation failed");
-    }
-    const gpa = runtime_state.system_allocator(rt);
-    const v = gpa.alloc(i32, @intCast(v_length)) catch {
-        return errors.throw_range_error(rt, "Array buffer allocation failed");
-    };
-    @memset(v, 0);
-    assert(v.len == v_length);
-    return v;
+pub fn clone_int32_array(rt: *Runtime, source: Value) Thrown!Value {
+    assert(value_module.is_object(source));
+    const prototype = runtime_state.intrinsic(
+        rt,
+        typed_arrays.prototype_intrinsic(.int32),
+    );
+    return typed_arrays.from_typed_array(rt, prototype, .int32, source);
 }
 
 //
-// Makes an empty trace for a search with the given length sum and value array length. The
-// caller frees it with trace_deinit.
+// ArrayPrototypePush(list, value) on an array this module made, which nothing else can reach.
 //
-pub fn trace_init(max_forward: f64, v_length: u64) Trace {
-    assert(!(max_forward > input_size_max));
-    assert(v_length <= 4294967295);
-    return .{
-        .bands = .empty,
-        .max_forward = max_forward,
-        .v_length = v_length,
-    };
+pub fn push(rt: *Runtime, list: Value, value: Value) void {
+    assert(value_module.is_object(list));
+    array.append(rt, list, value);
 }
 
 //
-// Frees the snapshot values a trace holds.
+// ArrayPrototypePush(result, [ operation, value ]): the pair array literal, appended. The
+// pair and the value are held in locals while the append allocates, so the collector's stack
+// scan keeps them.
 //
-pub fn trace_deinit(rt: *Runtime, trace: *Trace) void {
-    const gpa = runtime_state.system_allocator(rt);
-    trace.bands.deinit(gpa);
-    trace.bands = .empty;
-    assert(trace.bands.items.len == 0);
+pub fn push_pair(rt: *Runtime, result: Value, operation: f64, value: Value) void {
+    assert(value_module.is_object(result));
+    const pair = array.create_array_from(rt, &.{ number(operation), value });
+    assert(value_module.is_object(pair));
+    push(rt, result, pair);
 }
 
 //
-// Appends the snapshot of the value array the backtrack reads for `level`: the values the
-// diagonals from -(level - 1) to level - 1 hold before the level runs, which is the state
-// the level before it left. Level 0 appends nothing, because its snapshot is all zero. An
-// allocation the system refuses throws the RangeError an array buffer allocation failure
-// throws, as node's snapshot clone does when it cannot allocate.
-//
-pub fn trace_append_snapshot(
-    rt: *Runtime,
-    trace: *Trace,
-    v: []const i32,
-    level: u64,
-) Thrown!void {
-    assert(level <= 2147483647);
-    if (level == 0) {
-        assert(trace.bands.items.len == 0);
-        return;
-    }
-    assert(trace.bands.items.len == (level - 1) * (level - 1));
-    const band_count = 2 * level - 1;
-    const gpa = runtime_state.system_allocator(rt);
-    trace.bands.ensureUnusedCapacity(gpa, @intCast(band_count)) catch {
-        return errors.throw_range_error(rt, "Array buffer allocation failed");
-    };
-    var position: u64 = 0;
-    while (position < band_count) : (position += 1) {
-        const diagonal = @as(f64, @floatFromInt(position)) -
-            @as(f64, @floatFromInt(level - 1));
-        const value = v_read(v, diagonal + trace.max_forward);
-        var stored: i32 = 0;
-        if (!std.math.isNan(value)) {
-            stored = @intFromFloat(value);
-        }
-        trace.bands.appendAssumeCapacity(stored);
-    }
-    assert(trace.bands.items.len == level * level);
-}
-
-//
-// Returns the value a snapshot holds at an index of node's value array, as a number, or NaN
-// where node reads undefined: an index that is not a whole number inside the array. A
-// diagonal the snapshot level had not written yet reads as the zero node started with, and
-// a fractional length sum makes every written position fractional, so its snapshots read as
-// zero at whole indexes.
-//
-pub fn trace_read(trace: *const Trace, level: u64, index: f64) f64 {
-    assert(level <= 2147483647);
-    if (integer_index(index, trace.v_length) == null) {
-        return std.math.nan(f64);
-    }
-    if (level == 0) {
-        return 0;
-    }
-    const diagonal = index - trace.max_forward;
-    if (diagonal != @floor(diagonal)) {
-        return 0;
-    }
-    const reach = @as(f64, @floatFromInt(level - 1));
-    if (diagonal < -reach) {
-        return 0;
-    }
-    if (diagonal > reach) {
-        return 0;
-    }
-    const band_start = (level - 1) * (level - 1);
-    const within: u64 = @intFromFloat(diagonal + reach);
-    assert(within < 2 * level - 1);
-    assert(band_start + within < trace.bands.items.len);
-    return @floatFromInt(trace.bands.items[band_start + within]);
-}
-
-//
-// Returns the whole-number index a number names inside a bound, or null when it is NaN,
-// infinite, fractional, negative or at or past the bound.
-//
-pub fn integer_index(index: f64, bound: u64) ?u64 {
-    if (std.math.isNan(index)) {
-        return null;
-    }
-    if (index < 0) {
-        return null;
-    }
-    if (index != @floor(index)) {
-        return null;
-    }
-    if (index >= @as(f64, @floatFromInt(bound))) {
-        return null;
-    }
-    const whole: u64 = @intFromFloat(index);
-    assert(whole < bound);
-    return whole;
-}
-
-//
-// Returns the value array entry at an index, as a number, or NaN where node reads undefined
-// for an index outside the array or not a whole number.
-//
-pub fn v_read(v: []const i32, index: f64) f64 {
-    const position = integer_index(index, v.len) orelse {
-        return std.math.nan(f64);
-    };
-    assert(position < v.len);
-    return @floatFromInt(v[position]);
-}
-
-//
-// Stores a furthest-reaching value in the value array at an index, converting it as an
-// Int32Array store converts it, and storing nothing for an index outside the array or not a
-// whole number, as node's store to such an index does nothing.
-//
-pub fn v_write(v: []i32, index: f64, value: f64) void {
-    const position = integer_index(index, v.len) orelse {
-        return;
-    };
-    assert(position < v.len);
-    v[position] = conversions.number_to_int32(value);
-    assert(v[position] == conversions.number_to_int32(value));
-}
-
-//
-// Runs the Myers search over the inputs, level by level and diagonal by diagonal in node's
-// order, appending each level's snapshot to the trace before the level runs, and returns
-// the level at which the search reached the end of both inputs, or null when the levels run
-// out first, which node returns undefined for. Elements are read as each diagonal's run of
-// equal lines reaches them, actual before expected, so getters and the conversions a comma
-// check runs happen in node's order and count.
-//
-pub fn run_myers_search(
-    rt: *Runtime,
-    input: *const MyersInput,
-    v: []i32,
-    trace: *Trace,
-) Thrown!?u64 {
-    assert(!(input.max > input_size_max));
-    assert(trace.v_length == v.len);
-    var level: u64 = 0;
-    while (@as(f64, @floatFromInt(level)) <= input.max) : (level += 1) {
-        try trace_append_snapshot(rt, trace, v, level);
-        const level_number = @as(f64, @floatFromInt(level));
-        var diagonal: i64 = -@as(i64, @intCast(level));
-        while (diagonal <= @as(i64, @intCast(level))) : (diagonal += 2) {
-            const diagonal_number = @as(f64, @floatFromInt(diagonal));
-            const offset = diagonal_number + input.max;
-            const previous_offset = v_read(v, offset - 1);
-            const next_offset = v_read(v, offset + 1);
-            var x: f64 = undefined;
-            if (diagonal_number == -level_number) {
-                x = next_offset;
-            } else if (diagonal_number != level_number) {
-                if (previous_offset < next_offset) {
-                    x = next_offset;
-                } else {
-                    x = previous_offset + 1;
-                }
-            } else {
-                x = previous_offset + 1;
-            }
-            var y = x - diagonal_number;
-            while (true) {
-                if (!(x < input.actual_length)) {
-                    break;
-                }
-                if (!(y < input.expected_length)) {
-                    break;
-                }
-                const equal = try lines_equal_at(rt, input, x, y);
-                if (!equal) {
-                    break;
-                }
-                x += 1;
-                y += 1;
-                assert(x <= input.actual_length + 1);
-            }
-            v_write(v, offset, x);
-            if (x >= input.actual_length) {
-                if (y >= input.expected_length) {
-                    return level;
-                }
-            }
-        }
-        assert(level <= 2147483647);
-    }
-    return null;
-}
-
-//
-// Returns whether the lines at the given positions count as equal for the search. When both
-// inputs are strings their code units compare directly, which a comma check cannot change
-// because a one-unit line with a comma added is two units and never equals a one-unit line.
-// Otherwise the elements are read, actual before expected, and compared as node's
-// areLinesEqual compares them.
-//
-pub fn lines_equal_at(
-    rt: *Runtime,
-    input: *const MyersInput,
-    x: f64,
-    y: f64,
-) Thrown!bool {
-    if (input.actual_units) |actual_units| {
-        assert(x >= 0);
-        assert(y >= 0);
-        const expected_units = input.expected_units.?;
-        const actual_unit = string.unit_at(actual_units, index_usize(x));
-        const expected_unit = string.unit_at(expected_units, index_usize(y));
-        return actual_unit == expected_unit;
-    }
-    const actual_item = try element_of(rt, input.actual, x);
-    const expected_item = try element_of(rt, input.expected, y);
-    return are_lines_equal(rt, actual_item, expected_item, input.check_comma);
-}
-
-//
-// Returns a whole-number position as an index into code units. The caller has checked the
-// position is inside a string length, which fits in 32 bits.
-//
-pub fn index_usize(position: f64) usize {
-    assert(position >= 0);
-    assert(position == @floor(position));
-    assert(position <= 4294967295);
-    return @intCast(@as(u64, @intFromFloat(position)));
-}
-
-//
-// Returns whether two lines count as equal: strictly equal, or, when the comma check is on,
-// equal once a comma is added to either, with the addition converting its operand as node's
-// `actual + ','` does and the second addition running only when the first does not match.
+// function areLinesEqual(actual, expected, checkCommaDisparity): strictly equal, or, when
+// the comma check is truthy, equal once a comma is added to either, the second addition
+// running only when the first does not match.
 //
 pub fn are_lines_equal(
     rt: *Runtime,
     actual: Value,
     expected: Value,
-    check_comma: bool,
+    check_comma_disparity: Value,
 ) Thrown!bool {
     if (operators.strictly_equal(rt, actual, expected)) {
         return true;
     }
-    if (!check_comma) {
-        return false;
+    if (conversions.to_boolean(check_comma_disparity)) {
+        const comma = define.key_of(rt, ",");
+        assert(value_module.is_string(comma));
+        const actual_comma = try operators.add(rt, actual, comma);
+        if (operators.strictly_equal(rt, actual_comma, expected)) {
+            return true;
+        }
+        const expected_comma = try operators.add(rt, expected, comma);
+        return operators.strictly_equal(rt, actual, expected_comma);
     }
-    const comma = define.key_of(rt, ",");
-    assert(value_module.is_string(comma));
-    const actual_comma = try operators.add(rt, actual, comma);
-    if (operators.strictly_equal(rt, actual_comma, expected)) {
-        return true;
-    }
-    const expected_comma = try operators.add(rt, expected, comma);
-    return operators.strictly_equal(rt, actual, expected_comma);
+    return false;
 }
 
 //
-// Returns the element of a value at a numeric index, as reading it in JavaScript does:
-// through a getter or the prototype chain when there is one, a one-code-unit string for a
-// string input, and undefined for a hole.
+// function myersDiff(actual, expected, checkCommaDisparity = false): the Myers diff of two
+// lists of lines, an array of [operation, value] pairs in reverse order, or undefined when
+// the levels run out without reaching the end of both inputs. The search keeps the
+// furthest-reaching x of every diagonal in the Int32Array v and pushes a copy of v onto the
+// trace before each level, for backtrack to walk back through.
 //
-pub fn element_of(rt: *Runtime, target: Value, index: f64) Thrown!Value {
-    const key = object.key_from_number(rt, index);
-    assert(object.is_property_key(key));
-    const element = try conversions.get_value_property(rt, target, key);
-    assert(element != value_module.empty_value);
-    return element;
+pub fn myers_diff_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const actual = argument(call, 0);
+    const expected = argument(call, 1);
+    var check_comma_disparity = argument(call, 2);
+    if (check_comma_disparity == undefined_value) {
+        check_comma_disparity = value_module.false_value;
+    }
+    const result = try myers_diff_search(rt, actual, expected, check_comma_disparity);
+    return constructed_result(rt, call, result);
 }
 
 //
-// Walks the trace back from the final level and builds the diff array node builds: pairs in
-// reverse order, reading the lengths again first as node's backtrack does, then reading
-// elements as it reaches them. An unchanged line under the comma check takes the expected
-// line as its value when the actual line does not end with a comma, without reading the
-// expected line when it does.
+// The body of myersDiff once its parameters are bound.
 //
-pub fn backtrack_myers(
+pub fn myers_diff_search(
     rt: *Runtime,
-    input: *const MyersInput,
-    trace: *const Trace,
-    final_level: u64,
+    actual: Value,
+    expected: Value,
+    check_comma_disparity: Value,
 ) Thrown!Value {
-    assert(final_level <= 2147483647);
-    assert(trace.bands.items.len == final_level * final_level);
-    const actual_length_value = try length_value_of(rt, input.actual);
-    const expected_length_value = try length_value_of(rt, input.expected);
-    const max_value = try operators.add(rt, actual_length_value, expected_length_value);
-    if (value_module.is_bigint(max_value)) {
-        return operators.throw_mixed_bigint(rt);
+    const actual_length = try length_of(rt, actual);
+    const expected_length = try length_of(rt, expected);
+    const max = try operators.add(rt, actual_length, expected_length);
+
+    if (try operators.compare(rt, .greater, max, number(input_size_max))) {
+        return node_errors.throw_code(rt, "ERR_OUT_OF_RANGE", &.{
+            string.string_from_latin1(rt, "myersDiff input size"),
+            string.string_from_latin1(rt, "< 2^31"),
+            max,
+        });
     }
-    const max_number = try conversions.to_number(rt, max_value);
-    var x = try numeric_length(rt, actual_length_value);
-    var y = try numeric_length(rt, expected_length_value);
+
+    const doubled = try operators.numeric(rt, .multiply, number(2), max);
+    const v = try new_int32_array(rt, try operators.add(rt, doubled, number(1)));
+    const trace = array.create_array(rt, 0);
+
+    var diff_level: f64 = 0;
+    while (try operators.compare(rt, .less_equal, number(diff_level), max)) : (diff_level += 1) {
+        push(rt, trace, try clone_int32_array(rt, v));
+
+        var diagonal_index: f64 = -diff_level;
+        while (diagonal_index <= diff_level) : (diagonal_index += 2) {
+            const offset = try operators.add(rt, number(diagonal_index), max);
+            const previous_offset = try member(rt, v, try subtract(rt, offset, number(1)));
+            const next_offset = try member(rt, v, try operators.add(rt, offset, number(1)));
+            var x: Value = undefined;
+            if (diagonal_index == -diff_level or
+                (diagonal_index != diff_level and
+                    try operators.compare(rt, .less, previous_offset, next_offset)))
+            {
+                x = next_offset;
+            } else {
+                x = try operators.add(rt, previous_offset, number(1));
+            }
+            var y = try subtract(rt, x, number(diagonal_index));
+
+            while (try operators.compare(rt, .less, x, actual_length) and
+                try operators.compare(rt, .less, y, expected_length) and
+                try are_lines_equal(
+                    rt,
+                    try member(rt, actual, x),
+                    try member(rt, expected, y),
+                    check_comma_disparity,
+                ))
+            {
+                x = try operators.step_numeric(rt, x, 1);
+                y = try operators.step_numeric(rt, y, 1);
+            }
+
+            try object.set_property(rt, v, try conversions.to_property_key(rt, offset), x);
+
+            if (try operators.compare(rt, .greater_equal, x, actual_length) and
+                try operators.compare(rt, .greater_equal, y, expected_length))
+            {
+                return backtrack(rt, trace, actual, expected, check_comma_disparity);
+            }
+        }
+    }
+    return undefined_value;
+}
+
+//
+// function backtrack(trace, actual, expected, checkCommaDisparity): walks the trace back from
+// its last level and builds the diff, pairs in reverse order, reading the lengths again first
+// and elements as it reaches them. An unchanged line under the comma check takes the
+// expected line as its value when the actual line does not end with a comma.
+//
+pub fn backtrack(
+    rt: *Runtime,
+    trace: Value,
+    actual: Value,
+    expected: Value,
+    check_comma_disparity: Value,
+) Thrown!Value {
+    const actual_length = try length_of(rt, actual);
+    const expected_length = try length_of(rt, expected);
+    const max = try operators.add(rt, actual_length, expected_length);
+
+    var x = actual_length;
+    var y = expected_length;
     const result = array.create_array(rt, 0);
-    assert(value_module.is_object(result));
-    var level = final_level + 1;
-    while (level > 0) {
-        level -= 1;
-        const level_number = @as(f64, @floatFromInt(level));
-        const diagonal = x - y;
-        const offset = diagonal + max_number;
-        var previous_diagonal: f64 = undefined;
-        if (diagonal == -level_number) {
-            previous_diagonal = diagonal + 1;
-        } else if (diagonal != level_number) {
-            const previous_offset = trace_read(trace, level, offset - 1);
-            const next_offset = trace_read(trace, level, offset + 1);
-            if (previous_offset < next_offset) {
-                previous_diagonal = diagonal + 1;
-            } else {
-                previous_diagonal = diagonal - 1;
-            }
+
+    var diff_level = try subtract(rt, try length_of(rt, trace), number(1));
+    while (try operators.compare(rt, .greater_equal, diff_level, number(0))) {
+        const v = try member(rt, trace, diff_level);
+        const diagonal_index = try subtract(rt, x, y);
+        const offset = try operators.add(rt, diagonal_index, max);
+
+        var previous_diagonal_index: Value = undefined;
+        const negated_level = try operators.negate(rt, diff_level);
+        if (operators.strictly_equal(rt, diagonal_index, negated_level) or
+            (!operators.strictly_equal(rt, diagonal_index, diff_level) and
+                try operators.compare(
+                    rt,
+                    .less,
+                    try member(rt, v, try subtract(rt, offset, number(1))),
+                    try member(rt, v, try operators.add(rt, offset, number(1))),
+                )))
+        {
+            previous_diagonal_index = try operators.add(rt, diagonal_index, number(1));
         } else {
-            previous_diagonal = diagonal - 1;
+            previous_diagonal_index = try subtract(rt, diagonal_index, number(1));
         }
-        const previous_x = trace_read(trace, level, previous_diagonal + max_number);
-        const previous_y = previous_x - previous_diagonal;
-        while (true) {
-            if (!(x > previous_x)) {
-                break;
-            }
-            if (!(y > previous_y)) {
-                break;
-            }
-            const actual_item = try element_of(rt, input.actual, x - 1);
+
+        const previous_x = try member(rt, v, try operators.add(rt, previous_diagonal_index, max));
+        const previous_y = try subtract(rt, previous_x, previous_diagonal_index);
+
+        while (try operators.compare(rt, .greater, x, previous_x) and
+            try operators.compare(rt, .greater, y, previous_y))
+        {
+            const actual_item = try member(rt, actual, try subtract(rt, x, number(1)));
             var value = actual_item;
-            if (input.check_comma) {
-                if (!try ends_with_comma(rt, actual_item)) {
-                    value = try element_of(rt, input.expected, y - 1);
-                }
+            if (conversions.to_boolean(check_comma_disparity) and
+                !try ends_with_comma(rt, actual_item))
+            {
+                value = try member(rt, expected, try subtract(rt, y, number(1)));
             }
-            push_pair(rt, result, 0, value);
-            x -= 1;
-            y -= 1;
+            push_pair(rt, result, operation_nop, value);
+            x = try operators.step_numeric(rt, x, -1);
+            y = try operators.step_numeric(rt, y, -1);
         }
-        if (level > 0) {
-            if (x > previous_x) {
-                x -= 1;
-                const value = try element_of(rt, input.actual, x);
-                push_pair(rt, result, 1, value);
+
+        if (try operators.compare(rt, .greater, diff_level, number(0))) {
+            if (try operators.compare(rt, .greater, x, previous_x)) {
+                x = try operators.step_numeric(rt, x, -1);
+                push_pair(rt, result, operation_insert, try member(rt, actual, x));
             } else {
-                y -= 1;
-                const value = try element_of(rt, input.expected, y);
-                push_pair(rt, result, -1, value);
+                y = try operators.step_numeric(rt, y, -1);
+                push_pair(rt, result, operation_delete, try member(rt, expected, y));
             }
         }
-        assert(level <= final_level);
+        diff_level = try operators.step_numeric(rt, diff_level, -1);
     }
+
     return result;
 }
 
 //
-// Returns whether a value's text ends with a comma, as node's
-// StringPrototypeEndsWith(actualItem, ',') answers: null and undefined throw the TypeError
-// that method throws, and every other value converts to a string first, which throws for a
-// Symbol and runs an object's toString.
+// StringPrototypeEndsWith(actualItem, ','): String.prototype.endsWith called natively with
+// the item as its this, so null and undefined throw its TypeError and every other value
+// converts to a string first.
 //
 pub fn ends_with_comma(rt: *Runtime, value: Value) Thrown!bool {
-    if (value_module.is_nullish(value)) {
-        return errors.throw_type_error(
-            rt,
-            "String.prototype.endsWith called on null or undefined",
-        );
-    }
-    const text = try conversions.to_string(rt, value);
-    assert(value_module.is_string(text));
-    const length = string.length_of(text);
-    if (length == 0) {
-        return false;
-    }
-    const units = string.units_of(rt, text);
-    assert(string.units_length(units) == length);
-    return string.unit_at(units, length - 1) == ',';
+    const comma = define.key_of(rt, ",");
+    const ended = try node_shared.call_primordial(rt, &string_methods.ends_with, value, &.{comma});
+    assert(value_module.is_boolean(ended));
+    return conversions.to_boolean(ended);
 }
 
 //
-// Appends an [operation, value] pair to a diff array being built. The pair and the value
-// are held in locals while the append allocates, so the collector's stack scan keeps them.
+// A string being built with `+=` and template literals: the code units so far, converted
+// to a string when the JavaScript reads it.
 //
-pub fn push_pair(rt: *Runtime, result: Value, operation: i32, value: Value) void {
-    assert(value_module.is_object(result));
-    assert(operation >= -1);
-    assert(operation <= 1);
-    const pair = array.create_array_from(rt, &.{
-        value_module.from_number(@floatFromInt(operation)),
-        value,
-    });
-    assert(value_module.is_object(pair));
-    array.append(rt, result, pair);
-}
-
-//
-// One printed diff: the message text and whether a run of unchanged lines was collapsed
-// into an ellipsis, which printMyersDiff returns as an object holding both.
-//
-pub const PrintedDiff = struct {
+pub const Text = struct {
     //
-    // The message, starting with a newline.
+    // The code units of the string so far.
     //
-    message: Value,
+    units: UnitList = .empty,
 
     //
-    // Whether unchanged lines were skipped behind an ellipsis.
+    // Frees the code units.
     //
-    skipped: bool,
+    pub fn deinit(self: *Text, rt: *Runtime) void {
+        self.units.deinit(runtime_state.system_allocator(rt));
+        self.units = .empty;
+    }
+
+    //
+    // Appends the literal text of a template, throwing the RangeError string concatenation
+    // throws when the string would pass the longest string.
+    //
+    pub fn literal(self: *Text, rt: *Runtime, text: []const u8) Thrown!void {
+        assert(text.len > 0);
+        if (self.units.items.len + text.len > string.length_max) {
+            return errors.throw_range_error(rt, "Invalid string length");
+        }
+        string_methods.append_ascii(rt, &self.units, text);
+    }
+
+    //
+    // Appends a template substitution: the value converted as a template literal converts
+    // it, which throws for a Symbol and runs an object's toString, its code units appended
+    // whole.
+    //
+    pub fn substitute(self: *Text, rt: *Runtime, value: Value) Thrown!void {
+        const text = try conversions.to_string(rt, value);
+        assert(value_module.is_string(text));
+        try self.append_string(rt, text);
+    }
+
+    //
+    // Appends the code units of a string value, as concatenation does.
+    //
+    pub fn append_string(self: *Text, rt: *Runtime, text: Value) Thrown!void {
+        assert(value_module.is_string(text));
+        if (self.units.items.len + string.length_of(text) > string.length_max) {
+            return errors.throw_range_error(rt, "Invalid string length");
+        }
+        const units = string_methods.copy_units(rt, text);
+        const gpa = runtime_state.system_allocator(rt);
+        defer gpa.free(units);
+        string_methods.append_units(rt, &self.units, units);
+    }
+
+    //
+    // message += template: appends a finished template's units, throwing the RangeError
+    // concatenation throws when the two together pass the longest string.
+    //
+    pub fn append_text(self: *Text, rt: *Runtime, other: *const Text) Thrown!void {
+        if (self.units.items.len + other.units.items.len > string.length_max) {
+            return errors.throw_range_error(rt, "Invalid string length");
+        }
+        string_methods.append_units(rt, &self.units, other.units.items);
+    }
+
+    //
+    // The string value of the text so far. The text keeps its units.
+    //
+    pub fn to_value(self: *const Text, rt: *Runtime) Value {
+        return string.string_from_utf16(rt, self.units.items);
+    }
 };
 
 //
-// The operation and value of one diff entry, read by destructuring the entry as node does.
+// colors[name], read from the colors object of node:internal/util/colors.
+//
+pub fn color(rt: *Runtime, colors: Value, name: []const u8) Thrown!Value {
+    assert(value_module.is_object(colors));
+    return object.get_property(rt, colors, define.key_of(rt, name));
+}
+
+//
+// The operation and value of a diff entry, `const { 0: operation, 1: value } = diff[i]`.
 //
 pub const EntryParts = struct {
     //
-    // The entry's operation, at index 0.
+    // The entry's index 0.
     //
     operation: Value,
 
     //
-    // The entry's value, at index 1.
+    // The entry's index 1.
     //
     value: Value,
 };
 
 //
-// Prints a diff as node's printMyersDiff does and returns an object holding the message and
-// whether unchanged lines were skipped. The diff is walked backwards, its length read again
-// at every entry, and the colors object's properties are read as each line is written, so
-// getters and changed colors take effect in node's order. The operator argument changes how
-// an inserted line is marked only when it is the string partialDeepStrictEqual.
+// const { 0: operation, 1: value } = entry: RequireObjectCoercible with V8's message, then
+// index 0 read before index 1, a primitive entry read through its wrapper.
 //
-pub fn print_myers_diff_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const colors = define.slots_of(call.callee)[myers_slot_colors];
-    assert(value_module.is_object(colors));
-    const printed = try build_myers_message(rt, colors, argument(call, 0), argument(call, 1));
-    assert(value_module.is_string(printed.message));
-    const result = object.create_plain_object(rt);
-    assert(value_module.is_object(result));
-    define.define_value(rt, result, "message", printed.message, attribute.default_data);
-    const skipped = value_module.from_boolean(printed.skipped);
-    define.define_value(rt, result, "skipped", skipped, attribute.default_data);
-    return constructed_result(rt, call, result);
-}
-
-//
-// Prints a diff as node's printSimpleMyersDiff does: the values in display order, each
-// wrapped in the color of its operation, after a newline. The diff is walked backwards and
-// the colors object's properties are read as each value is written.
-//
-pub fn print_simple_myers_diff_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const colors = define.slots_of(call.callee)[myers_slot_colors];
-    assert(value_module.is_object(colors));
-    const message = try build_simple_message(rt, colors, argument(call, 0));
-    assert(value_module.is_string(message));
-    return constructed_result(rt, call, message);
-}
-
-//
-// Builds the message printSimpleMyersDiff returns from a diff and the colors object,
-// walking the diff backwards from its last entry. The length is read once, each entry is
-// destructured, white is read before the operation chooses green or red in its place, and
-// each template part converts to a string in the order node writes it, so a Symbol value or
-// color throws where node throws.
-//
-pub fn build_simple_message(rt: *Runtime, colors: Value, diff: Value) Thrown!Value {
-    assert(value_module.is_object(colors));
-    var list: UnitList = .empty;
-    const gpa = runtime_state.system_allocator(rt);
-    errdefer list.deinit(gpa);
-
-    var index = try diff_length(rt, diff) - 1;
-    while (index >= 0) : (index -= 1) {
-        const entry = try element_of(rt, diff, index);
-        const parts = try entry_parts(rt, entry);
-        var color = try object.get_property(rt, colors, define.key_of(rt, "white"));
-        if (is_operation(parts.operation, 1)) {
-            color = try object.get_property(rt, colors, define.key_of(rt, "green"));
-        } else if (is_operation(parts.operation, -1)) {
-            color = try object.get_property(rt, colors, define.key_of(rt, "red"));
-        }
-        try append_template_value(rt, &list, color);
-        try append_template_value(rt, &list, parts.value);
-        try append_color(rt, colors, "white", &list);
-        assert(index >= 0);
-    }
-    return finish_message(rt, &list);
-}
-
-//
-// Builds the message and skipped flag printMyersDiff returns from a diff, the colors object
-// and the operator. The diff is walked backwards; at every entry its length is read again
-// and the previous entry's operation is read when there is one, as node does. A run of
-// unchanged lines longer than the collapse count is shortened when the run ends, with the
-// lines node keeps and an ellipsis when the run is long enough to skip some, and the
-// message's trailing white space is trimmed before the leading newline is added.
-//
-pub fn build_myers_message(
-    rt: *Runtime,
-    colors: Value,
-    diff: Value,
-    operator: Value,
-) Thrown!PrintedDiff {
-    assert(value_module.is_object(colors));
-    var list: UnitList = .empty;
-    const gpa = runtime_state.system_allocator(rt);
-    errdefer list.deinit(gpa);
-
-    var skipped = false;
-    var nop_count: u64 = 0;
-    var index = try diff_length(rt, diff) - 1;
-    while (index >= 0) : (index -= 1) {
-        const entry = try element_of(rt, diff, index);
-        const parts = try entry_parts(rt, entry);
-        var previous_operation: ?Value = null;
-        if (index < try diff_length(rt, diff) - 1) {
-            previous_operation = try operation_at(rt, diff, index + 1);
-        }
-        if (previous_operation) |previous| {
-            if (is_operation(previous, 0)) {
-                if (!is_operation(parts.operation, 0)) {
-                    if (nop_count == nop_lines_to_collapse + 1) {
-                        try append_color(rt, colors, "white", &list);
-                        try append_ascii_text(rt, &list, "  ");
-                        try append_template_value(rt, &list, try value_at(rt, diff, index + 1));
-                        try append_ascii_text(rt, &list, "\n");
-                    } else if (nop_count == nop_lines_to_collapse + 2) {
-                        try append_color(rt, colors, "white", &list);
-                        try append_ascii_text(rt, &list, "  ");
-                        try append_template_value(rt, &list, try value_at(rt, diff, index + 2));
-                        try append_ascii_text(rt, &list, "\n");
-                        try append_color(rt, colors, "white", &list);
-                        try append_ascii_text(rt, &list, "  ");
-                        try append_template_value(rt, &list, try value_at(rt, diff, index + 1));
-                        try append_ascii_text(rt, &list, "\n");
-                    } else if (nop_count >= nop_lines_to_collapse + 3) {
-                        try append_color(rt, colors, "blue", &list);
-                        try append_ascii_text(rt, &list, "...");
-                        try append_color(rt, colors, "white", &list);
-                        try append_ascii_text(rt, &list, "\n");
-                        try append_color(rt, colors, "white", &list);
-                        try append_ascii_text(rt, &list, "  ");
-                        try append_template_value(rt, &list, try value_at(rt, diff, index + 1));
-                        try append_ascii_text(rt, &list, "\n");
-                        skipped = true;
-                    }
-                    nop_count = 0;
-                }
-            }
-        }
-        if (is_operation(parts.operation, 1)) {
-            if (is_partial_operator(rt, operator)) {
-                try append_color(rt, colors, "gray", &list);
-                const has_colors = try object.get_property(
-                    rt,
-                    colors,
-                    define.key_of(rt, "hasColors"),
-                );
-                if (conversions.to_boolean(has_colors)) {
-                    try append_ascii_text(rt, &list, " ");
-                } else {
-                    try append_ascii_text(rt, &list, "+");
-                }
-                try append_ascii_text(rt, &list, " ");
-                try append_template_value(rt, &list, parts.value);
-                try append_color(rt, colors, "white", &list);
-                try append_ascii_text(rt, &list, "\n");
-            } else {
-                try append_color(rt, colors, "green", &list);
-                try append_ascii_text(rt, &list, "+");
-                try append_color(rt, colors, "white", &list);
-                try append_ascii_text(rt, &list, " ");
-                try append_template_value(rt, &list, parts.value);
-                try append_ascii_text(rt, &list, "\n");
-            }
-        } else if (is_operation(parts.operation, -1)) {
-            try append_color(rt, colors, "red", &list);
-            try append_ascii_text(rt, &list, "-");
-            try append_color(rt, colors, "white", &list);
-            try append_ascii_text(rt, &list, " ");
-            try append_template_value(rt, &list, parts.value);
-            try append_ascii_text(rt, &list, "\n");
-        } else if (is_operation(parts.operation, 0)) {
-            if (nop_count < nop_lines_to_collapse) {
-                try append_color(rt, colors, "white", &list);
-                try append_ascii_text(rt, &list, "  ");
-                try append_template_value(rt, &list, parts.value);
-                try append_ascii_text(rt, &list, "\n");
-            }
-            nop_count += 1;
-        }
-        assert(index >= 0);
-    }
-    trim_end_units(&list);
-    const message = try finish_message(rt, &list);
-    assert(value_module.is_string(message));
-    return .{
-        .message = message,
-        .skipped = skipped,
-    };
-}
-
-//
-// Returns the number a diff's length reads as, as node's diff.length - 1 arithmetic reads
-// it: through a getter when there is one, throwing for null and undefined, and throwing the
-// mixed-types TypeError for a BigInt length.
-//
-pub fn diff_length(rt: *Runtime, diff: Value) Thrown!f64 {
-    const length_value = try length_value_of(rt, diff);
-    const length = try numeric_length(rt, length_value);
-    assert(length_value != value_module.empty_value);
-    return length;
-}
-
-//
-// Returns the operation and value of a diff entry by destructuring it as node does: index 0
-// read before index 1, a primitive entry read through its wrapper, and a null or undefined
-// entry throwing the TypeError destructuring it throws.
-//
-pub fn entry_parts(rt: *Runtime, entry: Value) Thrown!EntryParts {
+pub fn destructure_entry(rt: *Runtime, entry: Value) Thrown!EntryParts {
     if (entry == undefined_value) {
         return errors.throw_type_error(
             rt,
@@ -1122,8 +657,6 @@ pub fn entry_parts(rt: *Runtime, entry: Value) Thrown!EntryParts {
     }
     const operation = try conversions.get_value_property(rt, entry, object.index_key(0));
     const value = try conversions.get_value_property(rt, entry, object.index_key(1));
-    assert(operation != value_module.empty_value);
-    assert(value != value_module.empty_value);
     return .{
         .operation = operation,
         .value = value,
@@ -1131,173 +664,238 @@ pub fn entry_parts(rt: *Runtime, entry: Value) Thrown!EntryParts {
 }
 
 //
-// Returns the operation of the diff entry at an index, reading the entry and then its index
-// 0 as node's diff[diffIdx + 1][0] does, which throws for a null or undefined entry.
+// function printSimpleMyersDiff(diff): the values in display order, each wrapped in the
+// color of its operation, after a newline.
 //
-pub fn operation_at(rt: *Runtime, diff: Value, index: f64) Thrown!Value {
-    const entry = try element_of(rt, diff, index);
-    const operation = try conversions.get_value_property(rt, entry, object.index_key(0));
-    assert(operation != value_module.empty_value);
-    return operation;
+pub fn print_simple_myers_diff_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const colors = define.slots_of(call.callee)[myers_slot_colors];
+    assert(value_module.is_object(colors));
+    const message = try print_simple_myers_diff(rt, colors, argument(call, 0));
+    return constructed_result(rt, call, message);
 }
 
 //
-// Returns the value of the diff entry at an index, reading the entry and then its index 1
-// as node's diff[diffIdx + 1][1] does, which throws for a null or undefined entry.
+// The body of printSimpleMyersDiff once its parameter is bound.
 //
-pub fn value_at(rt: *Runtime, diff: Value, index: f64) Thrown!Value {
-    const entry = try element_of(rt, diff, index);
-    const value = try conversions.get_value_property(rt, entry, object.index_key(1));
-    assert(value != value_module.empty_value);
-    return value;
-}
+pub fn print_simple_myers_diff(rt: *Runtime, colors: Value, diff: Value) Thrown!Value {
+    var message: Text = .{};
+    defer message.deinit(rt);
 
-//
-// Returns whether an operation value is the given operation, as node's strict equality with
-// -1, 0 or 1 answers: only the number itself matches, so a string operation matches none.
-//
-pub fn is_operation(operation: Value, expected: i32) bool {
-    assert(expected >= -1);
-    assert(expected <= 1);
-    if (!value_module.is_number(operation)) {
-        return false;
+    var diff_idx = try subtract(rt, try length_of(rt, diff), number(1));
+    while (try operators.compare(rt, .greater_equal, diff_idx, number(0))) {
+        const parts = try destructure_entry(rt, try member(rt, diff, diff_idx));
+        var chosen = try color(rt, colors, "white");
+
+        if (operators.strictly_equal(rt, parts.operation, number(operation_insert))) {
+            chosen = try color(rt, colors, "green");
+        } else if (operators.strictly_equal(rt, parts.operation, number(operation_delete))) {
+            chosen = try color(rt, colors, "red");
+        }
+
+        var line: Text = .{};
+        defer line.deinit(rt);
+        try line.substitute(rt, chosen);
+        try line.substitute(rt, parts.value);
+        try line.substitute(rt, try color(rt, colors, "white"));
+        try message.append_text(rt, &line);
+        diff_idx = try operators.step_numeric(rt, diff_idx, -1);
     }
-    return value_module.to_number_unchecked(operation) == @as(f64, @floatFromInt(expected));
+
+    var result: Text = .{};
+    defer result.deinit(rt);
+    try result.literal(rt, "\n");
+    try result.append_text(rt, &message);
+    return result.to_value(rt);
 }
 
 //
-// Returns whether the operator argument is the string partialDeepStrictEqual, the one
-// operator printMyersDiff marks inserted lines differently for.
+// function printMyersDiff(diff, operator): the diff as lines marked +, - or blank, with runs
+// of unchanged lines longer than kNopLinesToCollapse collapsed, returned as { message,
+// skipped }.
+//
+pub fn print_myers_diff_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const colors = define.slots_of(call.callee)[myers_slot_colors];
+    assert(value_module.is_object(colors));
+    const result = try print_myers_diff(rt, colors, argument(call, 0), argument(call, 1));
+    return constructed_result(rt, call, result);
+}
+
+//
+// The value `${colors.white}  ${line}\n` that printMyersDiff appends for a kept line.
+//
+pub fn append_kept_line(rt: *Runtime, message: *Text, colors: Value, line_value: Value) Thrown!void {
+    var line: Text = .{};
+    defer line.deinit(rt);
+    try line.substitute(rt, try color(rt, colors, "white"));
+    try line.literal(rt, "  ");
+    try line.substitute(rt, line_value);
+    try line.literal(rt, "\n");
+    try message.append_text(rt, &line);
+}
+
+//
+// diff[index][key]: the entry read, then its property, which throws for a null or undefined
+// entry.
+//
+pub fn entry_member(rt: *Runtime, diff: Value, index: Value, key: u32) Thrown!Value {
+    const entry = try member(rt, diff, index);
+    return conversions.get_value_property(rt, entry, object.index_key(key));
+}
+
+//
+// The body of printMyersDiff once its parameters are bound.
+//
+pub fn print_myers_diff(rt: *Runtime, colors: Value, diff: Value, operator: Value) Thrown!Value {
+    var message: Text = .{};
+    defer message.deinit(rt);
+    var skipped = false;
+    var nop_count: f64 = 0;
+
+    var diff_idx = try subtract(rt, try length_of(rt, diff), number(1));
+    while (try operators.compare(rt, .greater_equal, diff_idx, number(0))) {
+        const parts = try destructure_entry(rt, try member(rt, diff, diff_idx));
+        var previous_operation = value_module.null_value;
+        const last_index = try subtract(rt, try length_of(rt, diff), number(1));
+        if (try operators.compare(rt, .less, diff_idx, last_index)) {
+            const next_index = try operators.add(rt, diff_idx, number(1));
+            previous_operation = try entry_member(rt, diff, next_index, 0);
+        }
+
+        // Avoid grouping if only one line would have been grouped otherwise
+        if (operators.strictly_equal(rt, previous_operation, number(operation_nop)) and
+            !operators.strictly_equal(rt, parts.operation, previous_operation))
+        {
+            if (nop_count == nop_lines_to_collapse + 1) {
+                const index_1 = try operators.add(rt, diff_idx, number(1));
+                try append_kept_line(rt, &message, colors, try entry_member(rt, diff, index_1, 1));
+            } else if (nop_count == nop_lines_to_collapse + 2) {
+                const index_2 = try operators.add(rt, diff_idx, number(2));
+                try append_kept_line(rt, &message, colors, try entry_member(rt, diff, index_2, 1));
+                const index_1 = try operators.add(rt, diff_idx, number(1));
+                try append_kept_line(rt, &message, colors, try entry_member(rt, diff, index_1, 1));
+            } else if (nop_count >= nop_lines_to_collapse + 3) {
+                var dots: Text = .{};
+                defer dots.deinit(rt);
+                try dots.substitute(rt, try color(rt, colors, "blue"));
+                try dots.literal(rt, "...");
+                try dots.substitute(rt, try color(rt, colors, "white"));
+                try dots.literal(rt, "\n");
+                try message.append_text(rt, &dots);
+                const index_1 = try operators.add(rt, diff_idx, number(1));
+                try append_kept_line(rt, &message, colors, try entry_member(rt, diff, index_1, 1));
+                skipped = true;
+            }
+            nop_count = 0;
+        }
+
+        if (operators.strictly_equal(rt, parts.operation, number(operation_insert))) {
+            var line: Text = .{};
+            defer line.deinit(rt);
+            if (is_partial_operator(rt, operator)) {
+                try line.substitute(rt, try color(rt, colors, "gray"));
+                const has_colors = try color(rt, colors, "hasColors");
+                if (conversions.to_boolean(has_colors)) {
+                    try line.literal(rt, " ");
+                } else {
+                    try line.literal(rt, "+");
+                }
+                try line.literal(rt, " ");
+                try line.substitute(rt, parts.value);
+                try line.substitute(rt, try color(rt, colors, "white"));
+                try line.literal(rt, "\n");
+            } else {
+                try line.substitute(rt, try color(rt, colors, "green"));
+                try line.literal(rt, "+");
+                try line.substitute(rt, try color(rt, colors, "white"));
+                try line.literal(rt, " ");
+                try line.substitute(rt, parts.value);
+                try line.literal(rt, "\n");
+            }
+            try message.append_text(rt, &line);
+        } else if (operators.strictly_equal(rt, parts.operation, number(operation_delete))) {
+            var line: Text = .{};
+            defer line.deinit(rt);
+            try line.substitute(rt, try color(rt, colors, "red"));
+            try line.literal(rt, "-");
+            try line.substitute(rt, try color(rt, colors, "white"));
+            try line.literal(rt, " ");
+            try line.substitute(rt, parts.value);
+            try line.literal(rt, "\n");
+            try message.append_text(rt, &line);
+        } else if (operators.strictly_equal(rt, parts.operation, number(operation_nop))) {
+            if (nop_count < nop_lines_to_collapse) {
+                try append_kept_line(rt, &message, colors, parts.value);
+            }
+            nop_count += 1;
+        }
+        diff_idx = try operators.step_numeric(rt, diff_idx, -1);
+    }
+
+    // message = message.trimEnd(): a method call on the string, through String.prototype.
+    const trimmed = try node_shared.call_method(rt, message.to_value(rt), "trimEnd", &.{});
+
+    var result_message: Text = .{};
+    defer result_message.deinit(rt);
+    try result_message.literal(rt, "\n");
+    try result_message.substitute(rt, trimmed);
+
+    const result = object.create_plain_object(rt);
+    assert(value_module.is_object(result));
+    define.define_value(rt, result, "message", result_message.to_value(rt), attribute.default_data);
+    define.define_value(
+        rt,
+        result,
+        "skipped",
+        value_module.from_boolean(skipped),
+        attribute.default_data,
+    );
+    return result;
+}
+
+//
+// operator === 'partialDeepStrictEqual'.
 //
 pub fn is_partial_operator(rt: *Runtime, operator: Value) bool {
     if (!value_module.is_string(operator)) {
-        return false;
-    }
-    if (string.length_of(operator) != "partialDeepStrictEqual".len) {
         return false;
     }
     return string.equals_latin1(rt, operator, "partialDeepStrictEqual");
 }
 
 //
-// Appends a color from the colors object to a message being built: the property is read at
-// the point node reads it in its template, then converted to a string and appended, which
-// throws for a Symbol color and runs an object's toString.
-//
-pub fn append_color(
-    rt: *Runtime,
-    colors: Value,
-    name: []const u8,
-    list: *UnitList,
-) Thrown!void {
-    assert(value_module.is_object(colors));
-    assert(name.len > 0);
-    const color = try object.get_property(rt, colors, define.key_of(rt, name));
-    try append_template_value(rt, list, color);
-}
-
-//
-// Appends a template substitution to a message being built: the value converts to a string
-// as a template literal converts it, which throws for a Symbol and runs an object's
-// toString, and its code units are appended whole, lone surrogates included. A message
-// growing past the longest string throws the RangeError string concatenation throws.
-//
-pub fn append_template_value(rt: *Runtime, list: *UnitList, value: Value) Thrown!void {
-    const text = try conversions.to_string(rt, value);
-    assert(value_module.is_string(text));
-    if (list.items.len + string.length_of(text) > string.length_max) {
-        return errors.throw_range_error(rt, "Invalid string length");
-    }
-    const units = string_methods.copy_units(rt, text);
-    const gpa = runtime_state.system_allocator(rt);
-    defer gpa.free(units);
-
-    string_methods.append_units(rt, list, units);
-    assert(list.items.len <= string.length_max);
-}
-
-//
-// Appends ASCII text from a template literal to a message being built, throwing the
-// RangeError string concatenation throws when the message would pass the longest string.
-//
-pub fn append_ascii_text(rt: *Runtime, list: *UnitList, text: []const u8) Thrown!void {
-    assert(text.len > 0);
-    if (list.items.len + text.len > string.length_max) {
-        return errors.throw_range_error(rt, "Invalid string length");
-    }
-    string_methods.append_ascii(rt, list, text);
-    assert(list.items.len <= string.length_max);
-}
-
-//
-// Removes trailing white space and line terminators from a message being built, as
-// String.prototype.trimEnd removes them, over the same set of code units.
-//
-pub fn trim_end_units(list: *UnitList) void {
-    while (list.items.len > 0) {
-        const last = list.items[list.items.len - 1];
-        if (!string_methods.is_trimmed(last)) {
-            break;
-        }
-        _ = list.pop();
-    }
-    if (list.items.len > 0) {
-        assert(!string_methods.is_trimmed(list.items[list.items.len - 1]));
-    }
-}
-
-//
-// Finishes a message being built by putting the leading newline node puts before it and
-// making the string, freeing the list. A message already at the longest string throws the
-// RangeError adding the newline throws, and the list stays the caller's to free.
-//
-pub fn finish_message(rt: *Runtime, list: *UnitList) Thrown!Value {
-    if (list.items.len + 1 > string.length_max) {
-        return errors.throw_range_error(rt, "Invalid string length");
-    }
-    const gpa = runtime_state.system_allocator(rt);
-    list.insert(gpa, 0, '\n') catch {
-        string_methods.out_of_memory(rt);
-    };
-    const message = string_methods.finish(rt, list);
-    assert(value_module.is_string(message));
-    assert(string.length_of(message) >= 1);
-    return message;
-}
-
-//
-// Computes node's util.diff of actual and expected: an empty array when they are strictly
-// equal, without validating either; otherwise each input validated in turn, actual first,
-// by the dependency's validators so their errors keep node's messages and codes, then the
-// Myers diff of the two reversed in place into display order. Two empty inputs reach the
-// reversal with the undefined myersDiff returns for them and throw there, as node does.
+// function diff(actual, expected): an empty array when the inputs are strictly equal,
+// without validating either; otherwise each input validated in turn, actual first, then the
+// Myers diff of the two reversed into display order with ArrayPrototypeReverse. Two empty
+// inputs reach the reversal with the undefined myersDiff returns for them and throw there,
+// as node's do.
 //
 pub fn util_diff_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const actual = argument(call, 0);
     const expected = argument(call, 1);
     if (operators.strictly_equal(rt, actual, expected)) {
-        const empty = array.create_array(rt, 0);
-        assert(value_module.is_object(empty));
-        return constructed_result(rt, call, empty);
+        return constructed_result(rt, call, array.create_array(rt, 0));
     }
     const validate_string = define.slots_of(call.callee)[diff_slot_validate_string];
     const validate_string_array = define.slots_of(call.callee)[diff_slot_validate_string_array];
-    const myers_diff = define.slots_of(call.callee)[diff_slot_myers_diff];
-    assert(value_module.is_object(validate_string));
-    assert(value_module.is_object(validate_string_array));
-    assert(value_module.is_object(myers_diff));
+    const myers_diff_function = define.slots_of(call.callee)[diff_slot_myers_diff];
+    assert(value_module.is_object(myers_diff_function));
+
     try validate_input(rt, validate_string, validate_string_array, actual, "actual");
     try validate_input(rt, validate_string, validate_string_array, expected, "expected");
-    const result = try function.call(rt, myers_diff, undefined_value, &.{ actual, expected });
-    const reversed = try reverse_result(rt, result);
-    assert(value_module.is_object(reversed));
+
+    const result = try function.call(
+        rt,
+        myers_diff_function,
+        undefined_value,
+        &.{ actual, expected },
+    );
+    const reversed = try node_shared.call_primordial(rt, &array_methods.reverse, result, &.{});
     return constructed_result(rt, call, reversed);
 }
 
 //
-// Validates one util.diff input as node's validateInput does: an array goes to
-// validateStringArray and anything else to validateString, each called with the value and
-// its argument name, so the error a bad input throws is the dependency's own.
+// function validateInput(value, name): an array goes to validateStringArray and anything
+// else to validateString, each called with the value and its argument name.
 //
 pub fn validate_input(
     rt: *Runtime,
@@ -1310,96 +908,11 @@ pub fn validate_input(
     assert(value_module.is_object(validate_string));
     assert(value_module.is_object(validate_string_array));
     const name_value = string.string_from_latin1(rt, name);
-    if (try is_array_or_throw(rt, value)) {
-        _ = try function.call(
-            rt,
-            validate_string_array,
-            undefined_value,
-            &.{ value, name_value },
-        );
+    if (!try object.is_array_or_throw(rt, value)) {
+        _ = try function.call(rt, validate_string, undefined_value, &.{ value, name_value });
         return;
     }
-    _ = try function.call(rt, validate_string, undefined_value, &.{ value, name_value });
-}
-
-//
-// Returns whether a value is an array, as Array.isArray answers: through proxies to their
-// target, and throwing the TypeError Array.isArray throws for a revoked proxy.
-//
-pub fn is_array_or_throw(rt: *Runtime, value: Value) Thrown!bool {
-    var current = value;
-    while (object_layout.is_class(current, .proxy)) {
-        const target = proxy.target_of(current);
-        if (target == value_module.null_value) {
-            return errors.throw_type_error(
-                rt,
-                "Cannot perform 'IsArray' on a proxy that has been revoked",
-            );
-        }
-        assert(value_module.is_object(target));
-        current = target;
-    }
-    return object_layout.is_class(current, .array);
-}
-
-//
-// Reverses a diff array in place and returns it, as node's ArrayPrototypeReverse does:
-// null and undefined throw the TypeError converting them to an object throws, the length is
-// read once, and entries swap through property reads, writes and deletes, so holes stay
-// holes. The array myersDiff returns is dense, so the swaps are plain element moves there.
-//
-pub fn reverse_result(rt: *Runtime, result: Value) Thrown!Value {
-    if (value_module.is_nullish(result)) {
-        return errors.throw_type_error(
-            rt,
-            "Cannot convert undefined or null to object",
-        );
-    }
-    const target = try conversions.to_object(rt, result);
-    assert(value_module.is_object(target));
-    const length = try conversions.length_of_array_like(rt, target);
-    assert(length >= 0);
-    var lower: f64 = 0;
-    const middle = @floor(length / 2);
-    while (lower < middle) : (lower += 1) {
-        const upper = length - lower - 1;
-        const lower_key = object.key_from_number(rt, lower);
-        const upper_key = object.key_from_number(rt, upper);
-        const lower_exists = try object.has_property(rt, target, lower_key);
-        var lower_value = undefined_value;
-        if (lower_exists) {
-            lower_value = try object.get(rt, target, lower_key, target);
-        }
-        const upper_exists = try object.has_property(rt, target, upper_key);
-        var upper_value = undefined_value;
-        if (upper_exists) {
-            upper_value = try object.get(rt, target, upper_key, target);
-        }
-        if (upper_exists) {
-            try object.set_property(rt, target, lower_key, upper_value);
-        } else if (lower_exists) {
-            try delete_at_or_throw(rt, target, lower_key);
-        }
-        if (lower_exists) {
-            try object.set_property(rt, target, upper_key, lower_value);
-        } else if (upper_exists) {
-            try delete_at_or_throw(rt, target, upper_key);
-        }
-        assert(lower < middle);
-    }
-    return target;
-}
-
-//
-// Deletes a property of an object being reversed, throwing the TypeError a failed delete
-// throws in strict code.
-//
-pub fn delete_at_or_throw(rt: *Runtime, target: Value, key: Value) Thrown!void {
-    assert(value_module.is_object(target));
-    assert(object.is_property_key(key));
-    if (!try object.delete(rt, target, key)) {
-        return errors.throw_delete_failure(rt, key, target);
-    }
+    _ = try function.call(rt, validate_string_array, undefined_value, &.{ value, name_value });
 }
 
 test {

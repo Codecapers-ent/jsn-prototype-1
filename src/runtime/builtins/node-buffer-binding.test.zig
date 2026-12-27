@@ -133,7 +133,7 @@ pub fn expect_text(rt: *Runtime, value: Value, expected: []const u8) !void {
 }
 
 //
-// Goal: the encodings map holds the seven encodings in order with their numbers and
+// Goal: the encodings map holds string_decoder's eight encodings by node's numbers with their numbers and
 // no prototype, and the maximum lengths and property constants are node's.
 // Method: create the module and read each export from the state.
 //
@@ -147,13 +147,13 @@ test "encodingsMap, maximum lengths and property constants" {
     const prototype = try object.get_prototype_of(rt, map);
     try testing.expectEqual(value_module.null_value, prototype);
     const names = [_][]const u8{
-        "utf8", "utf16le", "latin1", "ascii", "base64", "base64url", "hex",
+        "ascii", "utf8", "base64", "utf16le", "latin1", "hex", "buffer", "base64url",
     };
     for (names, 0..) |name, index| {
         try expect_number(try property(rt, map, name), @floatFromInt(index));
     }
     const key_list = try object.own_property_keys(rt, map);
-    try testing.expectEqual(@as(usize, 7), object.keys_of(key_list).len);
+    try testing.expectEqual(@as(usize, 8), object.keys_of(key_list).len);
     try expect_number(try property(rt, state, "kMaxLength"), 4294967296);
     try expect_number(try property(rt, state, "kStringMaxLength"), 536870888);
     try expect_number(try property(rt, state, "ALL_PROPERTIES"), 0);
@@ -320,7 +320,7 @@ test "byte length, string length and byte checks" {
     const rt = host.rt;
     const state = try make_binding(rt);
     try expect_number(try call_state(rt, state, "byteLengthUtf8", &.{text(rt, "hi")}), 2);
-    try expect_number(try call_state(rt, state, "byteLengthUtf8Fast", &.{text(rt, "hi")}), 2);
+    try expect_number(try call_state(rt, state, "byteLengthUtf8Fast", &.{text(rt, "hi")}), -1);
     const accented = string.string_from_utf16(rt, &.{0x00e9});
     try expect_number(try call_state(rt, state, "byteLengthUtf8", &.{accented}), 2);
     const valid = try make_bytes(rt, &.{ 0x68, 0xc3, 0xa9 });
@@ -379,6 +379,57 @@ test "compare, compareOffset and copy" {
 }
 
 //
+// Goal: copy follows node's CopyImpl: it clamps the count to both buffers, moves
+// overlapping ranges as memmove does, copies nothing into or out of a detached buffer,
+// and copies between SharedArrayBuffers too.
+// Method: copy past the target's end, within one buffer both ways, into a buffer that
+// ArrayBuffer.prototype.transfer detached, and between two SharedArrayBuffer views.
+//
+test "copy clamps to the buffers, moves overlaps, skips detached buffers and copies shared ones" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_binding(rt);
+    const source = try make_bytes(rt, &.{ 1, 2, 3, 4 });
+    const short = try make_bytes(rt, &.{ 0, 0 });
+    try expect_number(try call_state(rt, state, "copy", &.{ source, short, number(1), number(0), number(4) }), 1);
+    try expect_bytes(rt, short, &.{ 0, 1 });
+    const overlap = try make_bytes(rt, &.{ 1, 2, 3, 4, 5 });
+    try expect_number(try call_state(rt, state, "copy", &.{ overlap, overlap, number(1), number(0), number(4) }), 4);
+    try expect_bytes(rt, overlap, &.{ 1, 1, 2, 3, 4 });
+    try expect_number(try call_state(rt, state, "copy", &.{ overlap, overlap, number(0), number(1), number(4) }), 4);
+    try expect_bytes(rt, overlap, &.{ 1, 2, 3, 4, 4 });
+    const detached = try make_bytes(rt, &.{ 9, 9 });
+    const detached_buffer = try property(rt, detached, "buffer");
+    const transfer = try property(rt, detached_buffer, "transfer");
+    _ = try function.call(rt, transfer, detached_buffer, &.{});
+    try expect_number(try call_state(rt, state, "copy", &.{ source, detached, number(0), number(0), number(2) }), 0);
+    try expect_number(try call_state(rt, state, "copy", &.{ detached, source, number(0), number(0), number(2) }), 0);
+    const shared_class = try node_shared.read_global(rt, "SharedArrayBuffer");
+    const uint8_array = try node_shared.read_global(rt, "Uint8Array");
+    const shared_from = try function.construct(rt, uint8_array, &.{try function.construct(rt, shared_class, &.{number(3)}, shared_class)}, uint8_array);
+    const shared_to = try function.construct(rt, uint8_array, &.{try function.construct(rt, shared_class, &.{number(3)}, shared_class)}, uint8_array);
+    try object.set_property(rt, shared_from, object.index_key(0), number(7));
+    try object.set_property(rt, shared_from, object.index_key(2), number(8));
+    try expect_number(try call_state(rt, state, "copy", &.{ shared_from, shared_to, number(0), number(0), number(3) }), 3);
+    try expect_bytes(rt, shared_to, &.{ 7, 0, 8 });
+    try expect_number(try call_state(rt, state, "copy", &.{ shared_from, shared_to, number(3), number(0), number(3) }), 0);
+}
+
+//
+// Goal: relaxed_memmove moves overlapping bytes in either direction as memmove does.
+// Method: move a range of one array forward and then back.
+//
+test "relaxed_memmove moves overlapping bytes forward and back" {
+    var bytes = [_]u8{ 1, 2, 3, 4, 5 };
+    binding.relaxed_memmove(bytes[1..5], bytes[0..4]);
+    try testing.expectEqualSlices(u8, &.{ 1, 1, 2, 3, 4 }, &bytes);
+    binding.relaxed_memmove(bytes[0..4], bytes[1..5]);
+    try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4, 4 }, &bytes);
+}
+
+//
 // Goal: fill repeats a string, view or number pattern, gives -1 for an empty
 // pattern and -2 for a range outside the buffer, and throws for an unknown encoding.
 // Method: fill buffers each way and check the bytes and the return values.
@@ -393,7 +444,7 @@ test "fill with string, view and number patterns" {
     const string_arguments = [_]Value{
         buf, text(rt, "ab"), number(0), number(5), text(rt, "utf8"),
     };
-    try expect_number(try call_state(rt, state, "fill", &string_arguments), 0);
+    try testing.expectEqual(undefined_value, try call_state(rt, state, "fill", &string_arguments));
     try expect_bytes(rt, buf, &.{ 0x61, 0x62, 0x61, 0x62, 0x61 });
     const view = try make_bytes(rt, &.{ 9, 8 });
     const view_arguments = [_]Value{ buf, view, number(1), number(5), undefined_value };
@@ -408,14 +459,33 @@ test "fill with string, view and number patterns" {
         buf, text(rt, ""), number(0), number(5), text(rt, "utf8"),
     };
     try expect_number(try call_state(rt, state, "fill", &empty_arguments), -1);
+    const bad_hex = [_]Value{ buf, text(rt, "zz"), number(0), number(5), text(rt, "hex") };
+    try expect_number(try call_state(rt, state, "fill", &bad_hex), -1);
     const outside_arguments = [_]Value{ buf, number(1), number(4), number(2), undefined_value };
     try expect_number(try call_state(rt, state, "fill", &outside_arguments), -2);
+    const past_end = [_]Value{ buf, number(1), number(0), number(6), undefined_value };
+    try expect_number(try call_state(rt, state, "fill", &past_end), -2);
+    // ParseEncoding takes a name it does not know as UTF-8; lib/buffer.js refuses it first.
     const unknown_arguments = [_]Value{
         buf, text(rt, "ab"), number(0), number(5), text(rt, "utf7"),
     };
-    try testing.expectError(error.Thrown, call_state(rt, state, "fill", &unknown_arguments));
-    const code = try property(rt, rt.pending_exception, "code");
-    try expect_text(rt, code, "ERR_UNKNOWN_ENCODING");
+    _ = try call_state(rt, state, "fill", &unknown_arguments);
+    try expect_bytes(rt, buf, &.{ 0x61, 0x62, 0x61, 0x62, 0x61 });
+    const ucs2 = [_]Value{ buf, text(rt, "a"), number(0), number(5), text(rt, "ucs2") };
+    _ = try call_state(rt, state, "fill", &ucs2);
+    try expect_bytes(rt, buf, &.{ 0x61, 0, 0x61, 0, 0x61 });
+    const hex = [_]Value{ buf, text(rt, "0102"), number(1), number(4), text(rt, "hex") };
+    _ = try call_state(rt, state, "fill", &hex);
+    try expect_bytes(rt, buf, &.{ 0x61, 1, 2, 1, 0x61 });
+    const long = [_]Value{ buf, text(rt, "abcdefg"), number(0), number(3), text(rt, "latin1") };
+    _ = try call_state(rt, state, "fill", &long);
+    try expect_bytes(rt, buf, &.{ 0x61, 0x62, 0x63, 1, 0x61 });
+    const negative = [_]Value{ buf, number(1), number(-1), number(2), undefined_value };
+    try testing.expectError(error.Thrown, call_state(rt, state, "fill", &negative));
+    try expect_text(rt, try property(rt, rt.pending_exception, "code"), "ERR_OUT_OF_RANGE");
+    rt.pending_exception = undefined_value;
+    try testing.expectError(error.Thrown, call_state(rt, state, "fill", &.{ text(rt, "x"), number(1), number(0), number(1), undefined_value }));
+    try expect_text(rt, try property(rt, rt.pending_exception, "code"), "ERR_INVALID_ARG_TYPE");
     rt.pending_exception = undefined_value;
 }
 
@@ -433,11 +503,11 @@ test "indexOfBuffer, indexOfNumber and indexOfString" {
     const buf = try make_bytes(rt, &.{ 0x61, 0x62, 0x61, 0x62 });
     const needle = try make_bytes(rt, &.{ 0x62, 0x61 });
     const forward = [_]Value{
-        buf, needle, number(0), value_module.false_value, value_module.true_value, number(4),
+        buf, needle, number(0), number(1), value_module.true_value, number(4),
     };
     try expect_number(try call_state(rt, state, "indexOfBuffer", &forward), 1);
     const backward = [_]Value{
-        buf, needle, number(3), value_module.false_value, value_module.false_value, number(4),
+        buf, needle, number(3), number(1), value_module.false_value, number(4),
     };
     try expect_number(try call_state(rt, state, "indexOfBuffer", &backward), 1);
     const number_arguments = [_]Value{
@@ -445,18 +515,18 @@ test "indexOfBuffer, indexOfNumber and indexOfString" {
     };
     try expect_number(try call_state(rt, state, "indexOfNumber", &number_arguments), 3);
     const string_arguments = [_]Value{
-        buf, text(rt, "ba"), number(0), number(0), value_module.true_value, number(4),
+        buf, text(rt, "ba"), number(0), number(1), value_module.true_value, number(4),
     };
     try expect_number(try call_state(rt, state, "indexOfString", &string_arguments), 1);
     const missing = [_]Value{
-        buf, text(rt, "zz"), number(0), number(0), value_module.true_value, number(4),
+        buf, text(rt, "zz"), number(0), number(1), value_module.true_value, number(4),
     };
     try expect_number(try call_state(rt, state, "indexOfString", &missing), -1);
 }
 
 //
-// Goal: swap16, swap32 and swap64 reverse each group and return the buffer.
-// Method: swap known sequences and check the bytes and the returned identity.
+// Goal: swap16, swap32 and swap64 reverse each group and return nothing, as node's do.
+// Method: swap known sequences and check the bytes.
 //
 test "swap16, swap32 and swap64" {
     var host: test_runtime.TestRuntime = undefined;
@@ -466,7 +536,7 @@ test "swap16, swap32 and swap64" {
     const state = try make_binding(rt);
     const two = try make_bytes(rt, &.{ 1, 2, 3, 4 });
     const swapped_two = try call_state(rt, state, "swap16", &.{two});
-    try testing.expectEqual(two, swapped_two);
+    try testing.expectEqual(undefined_value, swapped_two);
     try expect_bytes(rt, two, &.{ 2, 1, 4, 3 });
     const four = try make_bytes(rt, &.{ 1, 2, 3, 4 });
     _ = try call_state(rt, state, "swap32", &.{four});
@@ -540,13 +610,153 @@ test "function names, lengths and prototypes" {
     try expect_text(rt, try property(rt, normalize, "name"), "normalizeEncoding");
     try expect_number(try property(rt, normalize, "length"), 1);
     const slicer = try property(rt, state, "utf8Slice");
-    try expect_text(rt, try property(rt, slicer, "name"), "");
-    try expect_number(try property(rt, slicer, "length"), 3);
+    try expect_text(rt, try property(rt, slicer, "name"), "utf8Slice");
+    try expect_number(try property(rt, slicer, "length"), 0);
     try testing.expectEqual(undefined_value, try property(rt, slicer, "prototype"));
-    const writer = try property(rt, state, "utf8WriteStatic");
-    try expect_number(try property(rt, writer, "length"), 2);
+    try testing.expect(!object.is_constructor(slicer));
     const compare_offset = try property(rt, state, "compareOffset");
-    try expect_number(try property(rt, compare_offset, "length"), 6);
-    const prototype = try property(rt, compare_offset, "prototype");
-    try testing.expect(value_module.is_object(prototype));
+    try expect_text(rt, try property(rt, compare_offset, "name"), "compareOffset");
+    try expect_number(try property(rt, compare_offset, "length"), 0);
+}
+
+//
+// Checks the last call threw an error whose code is `code`, and clears it.
+//
+fn expect_code(rt: *Runtime, outcome: anytype, code: []const u8) !void {
+    try testing.expectError(error.Thrown, outcome);
+    try expect_text(rt, try property(rt, rt.pending_exception, "code"), code);
+    rt.pending_exception = undefined_value;
+}
+
+//
+// Goal: the slices and writes check their arguments as node's StringSlice, StringWrite
+// and SlowWriteString do.
+// Method: call them with no buffer, a negative index, an end past the buffer and an
+// offset past it, and on an empty buffer and a SharedArrayBuffer.
+//
+test "slices and writes check their arguments as node's do" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_binding(rt);
+    const bytes = try make_bytes(rt, &.{ 0x68, 0x69 });
+    try expect_code(rt, call_state(rt, state, "utf8Slice", &.{ text(rt, "x"), number(0), number(1) }), "ERR_INVALID_ARG_TYPE");
+    try expect_code(rt, call_state(rt, state, "utf8Slice", &.{ bytes, number(-1), number(1) }), "ERR_OUT_OF_RANGE");
+    try expect_code(rt, call_state(rt, state, "utf8Slice", &.{ bytes, number(0), number(3) }), "ERR_OUT_OF_RANGE");
+    try expect_text(rt, try call_state(rt, state, "utf8Slice", &.{ bytes, number(1), number(1) }), "");
+    try expect_text(rt, try call_state(rt, state, "latin1Slice", &.{ bytes, undefined_value, undefined_value }), "hi");
+    try expect_text(rt, try call_state(rt, state, "hexSlice", &.{ try make_bytes(rt, &.{}), number(0), number(0) }), "");
+    const shared_class = try node_shared.read_global(rt, "SharedArrayBuffer");
+    const uint8_array = try node_shared.read_global(rt, "Uint8Array");
+    const shared = try function.construct(rt, uint8_array, &.{try function.construct(rt, shared_class, &.{number(2)}, shared_class)}, uint8_array);
+    try object.set_property(rt, shared, object.index_key(0), number(0x61));
+    try expect_text(rt, try call_state(rt, state, "asciiSlice", &.{ shared, number(0), number(1) }), "a");
+    try expect_code(rt, call_state(rt, state, "hexWrite", &.{ text(rt, "x"), text(rt, "00") }), "ERR_INVALID_ARG_TYPE");
+    try expect_code(rt, call_state(rt, state, "hexWrite", &.{ bytes, number(1) }), "ERR_INVALID_ARG_TYPE");
+    try expect_code(rt, call_state(rt, state, "hexWrite", &.{ bytes, text(rt, "00"), number(-1) }), "ERR_OUT_OF_RANGE");
+    try expect_code(rt, call_state(rt, state, "hexWrite", &.{ bytes, text(rt, "00"), number(3) }), "ERR_BUFFER_OUT_OF_BOUNDS");
+    try expect_number(try call_state(rt, state, "hexWrite", &.{ bytes, text(rt, "00"), number(2) }), 0);
+    try expect_number(try call_state(rt, state, "utf8WriteStatic", &.{ bytes, text(rt, "abc"), number(0), number(9) }), 2);
+    try expect_bytes(rt, bytes, &.{ 0x61, 0x62 });
+}
+
+//
+// Goal: compareOffset checks its ranges and compares as node's does.
+// Method: compare with starts past the buffers, a shorter range and empty ranges.
+//
+test "compareOffset checks its starts and orders by length on a tie" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_binding(rt);
+    const first = try make_bytes(rt, &.{ 1, 2, 3 });
+    const second = try make_bytes(rt, &.{ 1, 2 });
+    try expect_code(rt, call_state(rt, state, "compareOffset", &.{ first, second, number(0), number(4), number(2), number(4) }), "ERR_OUT_OF_RANGE");
+    try expect_code(rt, call_state(rt, state, "compareOffset", &.{ first, second, number(3), number(0), number(3), number(3) }), "ERR_OUT_OF_RANGE");
+    try expect_number(try call_state(rt, state, "compareOffset", &.{ first, second, number(0), number(0), number(2), number(3) }), 1);
+    try expect_number(try call_state(rt, state, "compareOffset", &.{ first, second, number(0), number(0), number(2), number(1) }), -1);
+    try expect_number(try call_state(rt, state, "compareOffset", &.{ first, second, number(0), number(0), number(0), number(0) }), 0);
+    try expect_code(rt, call_state(rt, state, "compare", &.{ first, number(1) }), "ERR_INVALID_ARG_TYPE");
+    try testing.expectEqual(@as(i32, 1), binding.normalize_compare_val(5, 1, 1));
+    try testing.expectEqual(@as(i32, -1), binding.normalize_compare_val(-5, 1, 1));
+    try testing.expectEqual(@as(i32, 0), binding.normalize_compare_val(0, 1, 1));
+}
+
+//
+// Goal: the searches follow node's IndexOfOffset and search ranges for each encoding.
+// Method: search forward and backward, with negative offsets, an empty needle, UTF-16 by
+// whole units from an odd offset, and UTF-8, Latin-1 and number needles.
+//
+test "the searches follow node's offsets, end bounds and encodings" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_binding(rt);
+    const t = value_module.true_value;
+    const f = value_module.false_value;
+    const buf = try make_bytes(rt, &.{ 'a', 0, 'b', 0, 'a', 0, 'b', 0 });
+    const ucs2: f64 = 3;
+    try expect_number(try call_state(rt, state, "indexOfString", &.{ buf, text(rt, "b"), number(0), number(ucs2), t, number(8) }), 2);
+    try expect_number(try call_state(rt, state, "indexOfString", &.{ buf, text(rt, "b"), number(3), number(ucs2), t, number(8) }), 6);
+    try expect_number(try call_state(rt, state, "indexOfString", &.{ buf, text(rt, "b"), number(-1), number(ucs2), f, number(8) }), 6);
+    try expect_number(try call_state(rt, state, "indexOfString", &.{ buf, text(rt, ""), number(9), number(ucs2), t, number(4) }), 4);
+    try expect_number(try call_state(rt, state, "indexOfString", &.{ buf, text(rt, "b"), number(9), number(ucs2), t, number(8) }), -1);
+    try expect_number(try call_state(rt, state, "indexOfString", &.{ buf, text(rt, "b"), number(0), number(ucs2), t, number(2) }), -1);
+    const text_buf = try make_bytes(rt, "h\xc3\xa9llo h\xc3\xa9llo");
+    const accented = string.string_from_utf16(rt, &.{ 'h', 0xe9 });
+    try expect_number(try call_state(rt, state, "indexOfString", &.{ text_buf, accented, number(1), number(1), t, number(13) }), 7);
+    try expect_number(try call_state(rt, state, "indexOfString", &.{ text_buf, accented, number(20), number(1), f, number(13) }), 7);
+    try expect_number(try call_state(rt, state, "indexOfString", &.{ text_buf, text(rt, "llo"), number(0), number(4), t, number(13) }), 3);
+    try expect_number(try call_state(rt, state, "indexOfString", &.{ text_buf, text(rt, "llo"), number(0), number(0), f, number(13) }), -1);
+    try expect_number(try call_state(rt, state, "indexOfString", &.{ try make_bytes(rt, &.{}), text(rt, "a"), number(0), number(1), t, number(0) }), -1);
+    const needle = try make_bytes(rt, &.{ 'b', 0 });
+    try expect_number(try call_state(rt, state, "indexOfBuffer", &.{ buf, needle, number(-4), number(ucs2), t, number(8) }), 6);
+    try expect_number(try call_state(rt, state, "indexOfBuffer", &.{ buf, needle, number(-20), number(ucs2), f, number(8) }), -1);
+    try expect_number(try call_state(rt, state, "indexOfBuffer", &.{ buf, try make_bytes(rt, &.{}), number(3), number(1), t, number(8) }), 3);
+    try expect_number(try call_state(rt, state, "indexOfBuffer", &.{ buf, try make_bytes(rt, &.{'b'}), number(0), number(ucs2), t, number(8) }), -1);
+    try expect_number(try call_state(rt, state, "indexOfBuffer", &.{ buf, needle, number(0), number(1), t, number(8) }), 2);
+    try expect_number(try call_state(rt, state, "indexOfNumber", &.{ buf, number('a'), number(-1), f, number(8) }), 4);
+    try expect_number(try call_state(rt, state, "indexOfNumber", &.{ buf, number('a' + 256), number(1), t, number(8) }), 4);
+    try expect_number(try call_state(rt, state, "indexOfNumber", &.{ buf, number('z'), number(0), t, number(8) }), -1);
+    try expect_number(try call_state(rt, state, "indexOfNumber", &.{ buf, number('a'), number(5), t, number(5) }), -1);
+    try testing.expectEqual(@as(i64, 0), binding.index_of_offset(4, -9, 1, true));
+    try testing.expectEqual(@as(i64, -1), binding.index_of_offset(4, -9, 1, false));
+    try testing.expectEqual(@as(i64, 0), binding.index_of_offset(4, -9, 0, false));
+    try testing.expectEqual(@as(i64, 4), binding.index_of_offset(4, 9, 0, true));
+    try testing.expectEqual(@as(i64, 3), binding.index_of_offset(4, 9, 1, false));
+    try testing.expectEqual(@as(i64, std.math.maxInt(i64)), binding.number_to_int64(1e300));
+    try testing.expectEqual(@as(i64, std.math.minInt(i64)), binding.number_to_int64(-1e300));
+    try testing.expectEqual(@as(i64, 0), binding.number_to_int64(std.math.nan(f64)));
+}
+
+//
+// Goal: stringLengthUtf8 counts the UTF-16 units bytes decode to, each maximal bad
+// subpart one, and the length checks match node's.
+// Method: count valid, cut-short and bad sequences, and a long two-byte string.
+//
+test "stringLengthUtf8 and byteLengthUtf8 count as node does" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_binding(rt);
+    try expect_number(try call_state(rt, state, "stringLengthUtf8", &.{try make_bytes(rt, &.{})}), 0);
+    try expect_number(try call_state(rt, state, "stringLengthUtf8", &.{try make_bytes(rt, "a\xf0\x9f\x98\x80\xe2\x82")}), 4);
+    try testing.expectEqual(@as(usize, 1), binding.utf16_length_from_invalid_utf8("\xe0\x80"[0..1]));
+    try testing.expectEqual(@as(usize, 2), binding.utf16_length_from_invalid_utf8("\xe0\x80"));
+    try testing.expectEqual(@as(usize, 2), binding.utf16_length_from_invalid_utf8("\xed\xa0"));
+    try testing.expectEqual(@as(usize, 2), binding.utf16_length_from_invalid_utf8("\xf0\x80"));
+    try testing.expectEqual(@as(usize, 1), binding.utf16_length_from_invalid_utf8("\xf4\x8f\xbf\xbf"[0..3]));
+    try testing.expectEqual(@as(usize, 2), binding.utf16_length_from_invalid_utf8("\xf4\x90"));
+    try testing.expectEqual(@as(usize, 3), binding.utf16_length_from_invalid_utf8("\xffa\xc3\xa9"));
+    try testing.expectEqual(@as(usize, 2), binding.utf16_length_from_invalid_utf8("\xf0\x9f\x98\x80"));
+    var long: [600]u16 = undefined;
+    @memset(&long, 0x20ac);
+    long[0] = 0xd800;
+    try expect_number(try call_state(rt, state, "byteLengthUtf8", &.{string.string_from_utf16(rt, &long)}), 1800);
+    try testing.expectEqual(value_module.true_value, try call_state(rt, state, "isUtf8", &.{try make_bytes(rt, &.{})}));
+    try testing.expectEqual(value_module.true_value, try call_state(rt, state, "isAscii", &.{try make_bytes(rt, &.{})}));
 }

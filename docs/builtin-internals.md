@@ -132,7 +132,7 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-util-types.zig` | `node:internal/util/types`: the checks of what kind of built-in object a value is. |
 | `node-debounce.zig` | `node:internal/util/debounce`: `util.debounce`. |
 | `node-throttle.zig` | `node:internal/util/throttle`: `util.throttle`. |
-| `node-errors.zig` | `node:internal/errors`: node's errors with a code, `describeReceived`, `AbortError` and the validators. |
+| `node-errors.zig` | `node:internal/errors`: lib/internal/errors.js translated, with the coded error classes made from `node-errors-codes.zig` and `node-errors-messages.zig`, hideStackFrames, the exception classes, and the validators of lib/internal/validators.js. |
 | `node-mime.zig` | `node:internal/mime`: `util.MIMEType` and `util.MIMEParams`. |
 | `node-typescript-decorators.zig` | `node:internal/typescript-decorators`: the helpers a decorated TypeScript class calls. |
 | `node-comparisons.zig` | `node:internal/util/comparisons`: deep equality for `node:util` and `node:assert`. |

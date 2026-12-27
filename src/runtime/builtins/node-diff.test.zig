@@ -2,7 +2,7 @@
 // Tests node-diff.zig: the Myers diff, its printing and util.diff against the behaviour of
 // node's internal/assert/myers_diff and internal/util/diff modules, with the dependency
 // values made by hand as the module table gives them: a colors object whose properties the
-// tests change, an ERR_OUT_OF_RANGE constructor recording its arguments, and validators
+// tests change, internal/errors' state from create_errors for the coded errors, and validators
 // recording their calls and throwing as node's do.
 //
 
@@ -12,6 +12,7 @@ const define = @import("define.zig");
 const function = @import("../function.zig");
 const module_records = @import("../module-records.zig");
 const node_diff = @import("node-diff.zig");
+const node_errors = @import("node-errors.zig");
 const object = @import("../object.zig");
 const program_info = @import("../program-info.zig");
 const property_table = @import("../property-table.zig");
@@ -167,28 +168,6 @@ fn make_colors(rt: *Runtime) Value {
 }
 
 //
-// Makes the error object the mock ERR_OUT_OF_RANGE constructor returns, holding its name,
-// code and the arguments it was constructed with.
-//
-fn out_of_range_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
-    const made = object.create_plain_object(rt);
-    define.define_value(rt, made, "name", text(rt, "RangeError"), attribute.default_data);
-    define.define_value(rt, made, "code", text(rt, "ERR_OUT_OF_RANGE"), attribute.default_data);
-    define.define_value(rt, made, "arg0", define.argument(call, 0), attribute.default_data);
-    define.define_value(rt, made, "arg1", define.argument(call, 1), attribute.default_data);
-    define.define_value(rt, made, "arg2", define.argument(call, 2), attribute.default_data);
-    return made;
-}
-
-//
-// Makes a mock ERR_OUT_OF_RANGE constructor recording its arguments on the error it makes.
-//
-fn make_out_of_range(rt: *Runtime) Value {
-    const prototype = object.create_plain_object(rt);
-    return define.create_constructor(rt, out_of_range_body, "ERR_OUT_OF_RANGE", 3, prototype, 0);
-}
-
-//
 // Records a validator call in the log array in the callee's first slot and throws the
 // ERR_INVALID_ARG_TYPE error node's validators throw when the value is not a string.
 //
@@ -281,7 +260,6 @@ fn make_validators(rt: *Runtime, log: Value) [2]Value {
 fn make_myers_functions(rt: *Runtime, colors_out: *Value) [3]Value {
     const colors = make_colors(rt);
     colors_out.* = colors;
-    const out_of_range = make_out_of_range(rt);
     return .{
         node_diff.make_function(
             rt,
@@ -289,7 +267,6 @@ fn make_myers_functions(rt: *Runtime, colors_out: *Value) [3]Value {
             "myersDiff",
             2,
             colors,
-            out_of_range,
         ),
         node_diff.make_function(
             rt,
@@ -297,7 +274,6 @@ fn make_myers_functions(rt: *Runtime, colors_out: *Value) [3]Value {
             "printMyersDiff",
             2,
             colors,
-            out_of_range,
         ),
         node_diff.make_function(
             rt,
@@ -305,7 +281,6 @@ fn make_myers_functions(rt: *Runtime, colors_out: *Value) [3]Value {
             "printSimpleMyersDiff",
             1,
             colors,
-            out_of_range,
         ),
     };
 }
@@ -396,6 +371,7 @@ fn expect_thrown_message(
             var found = false;
             if (units.latin1) |bytes| {
                 found = std.mem.indexOf(u8, bytes, message_part) != null;
+                if (!found) std.debug.print("message: {s}\n", .{bytes});
             }
             try testing.expect(found);
         },
@@ -414,8 +390,7 @@ test "evaluate_myers_diff fills the three exports from its dependencies" {
     defer host.deinit();
     const rt = host.rt;
     const colors = make_colors(rt);
-    const out_of_range = make_out_of_range(rt);
-    const errors_exports = [_]ExportInfo{export_record("ERR_OUT_OF_RANGE", 0)};
+    const errors_exports = [_]ExportInfo{export_record("codes", 0)};
     const colors_exports = [_]ExportInfo{export_record("default", 1)};
     const myers_exports = [_]ExportInfo{
         export_record("myersDiff", 2),
@@ -438,7 +413,8 @@ test "evaluate_myers_diff fills the three exports from its dependencies" {
             module_info("node:internal/assert/myers_diff", &myers_exports, &requested),
         },
     };
-    var globals = [_]u64{ out_of_range, colors } ++ [_]u64{value_module.empty_value} ** 3;
+    const codes = object.create_plain_object(rt);
+    var globals = [_]u64{ codes, colors } ++ [_]u64{value_module.empty_value} ** 3;
     install_program(rt, &program.program, &globals);
     defer module_records.deinit_module_records(rt);
 
@@ -726,14 +702,15 @@ test "myersDiff comma check converts non-string lines as node does" {
 
 test "myersDiff throws ERR_OUT_OF_RANGE past the input size limit" {
     //
-    // Lengths summing past 2^31 - 1 throw the dependency's ERR_OUT_OF_RANGE constructed
-    // with node's name, range and the sum, before any element is read. A negative length
-    // sum throws the typed array length RangeError instead.
+    // Lengths summing past 2^31 - 1 throw ERR_OUT_OF_RANGE of internal/errors, made with
+    // node's name, range and the sum, before any element is read. A negative length sum
+    // throws the RangeError new Int32Array(2 * max + 1) throws.
     //
     var host: test_runtime.TestRuntime = undefined;
     host.init();
     defer host.deinit();
     const rt = host.rt;
+    rt.node_errors_state = try node_errors.create_errors(rt);
     var colors: Value = undefined;
     const functions = make_myers_functions(rt, &colors);
     const myers_diff = functions[0];
@@ -743,27 +720,18 @@ test "myersDiff throws ERR_OUT_OF_RANGE past the input size limit" {
         array_like(rt, number(1), &.{}),
     });
     try expect_thrown_code(rt, outcome, "RangeError", "ERR_OUT_OF_RANGE");
-    const thrown = outcome.thrown;
-    try testing.expect(string.equals_latin1(
+    try expect_thrown_message(
         rt,
-        try property(rt, thrown, "arg0"),
-        "myersDiff input size",
-    ));
-    try testing.expect(string.equals_latin1(rt, try property(rt, thrown, "arg1"), "< 2^31"));
-    const received = try property(rt, thrown, "arg2");
-    try testing.expectEqual(@as(f64, 2147483649), value_module.to_number_unchecked(received));
+        outcome,
+        "RangeError",
+        "The value of \"myersDiff input size\" is out of range. It must be < 2^31. Received 2147483649",
+    );
 
     outcome = call_function(rt, myers_diff, &.{
         array_like(rt, number(-1), &.{}),
         array_like(rt, number(0), &.{}),
     });
-    try expect_thrown_message(rt, outcome, "RangeError", "Invalid typed array length: -1");
-
-    outcome = call_function(rt, myers_diff, &.{
-        array_like(rt, number(-1.5), &.{}),
-        array_like(rt, number(0), &.{}),
-    });
-    try expect_thrown_message(rt, outcome, "RangeError", "Invalid typed array length: -2");
+    try expect_thrown_message(rt, outcome, "RangeError", "Invalid array buffer length");
 }
 
 test "myersDiff runs length and element getters in node's order" {
@@ -1562,18 +1530,18 @@ test "are_lines_equal and ends_with_comma convert as node does" {
     defer host.deinit();
     const rt = host.rt;
 
-    try testing.expect(try node_diff.are_lines_equal(rt, text(rt, "a"), text(rt, "a"), false));
-    try testing.expect(!try node_diff.are_lines_equal(rt, text(rt, "a"), text(rt, "a,"), false));
-    try testing.expect(try node_diff.are_lines_equal(rt, text(rt, "a"), text(rt, "a,"), true));
-    try testing.expect(try node_diff.are_lines_equal(rt, number(1), text(rt, "1,"), true));
+    try testing.expect(try node_diff.are_lines_equal(rt, text(rt, "a"), text(rt, "a"), value_module.false_value));
+    try testing.expect(!try node_diff.are_lines_equal(rt, text(rt, "a"), text(rt, "a,"), value_module.false_value));
+    try testing.expect(try node_diff.are_lines_equal(rt, text(rt, "a"), text(rt, "a,"), value_module.true_value));
+    try testing.expect(try node_diff.are_lines_equal(rt, number(1), text(rt, "1,"), value_module.true_value));
     const bigint_constructor = test_runtime.lookup(rt, "BigInt");
     const one = try function.call(rt, bigint_constructor, undefined_value, &.{number(1)});
-    try testing.expect(try node_diff.are_lines_equal(rt, one, text(rt, "1,"), true));
+    try testing.expect(try node_diff.are_lines_equal(rt, one, text(rt, "1,"), value_module.true_value));
     const symbol_constructor = test_runtime.lookup(rt, "Symbol");
     const symbol = try function.call(rt, symbol_constructor, undefined_value, &.{text(rt, "s")});
     const outcome = outcome_of_result(
         rt,
-        node_diff.are_lines_equal(rt, symbol, text(rt, "x"), true),
+        node_diff.are_lines_equal(rt, symbol, text(rt, "x"), value_module.true_value),
     );
     try expect_thrown_message(rt, outcome, "TypeError", "Symbol");
 
@@ -1586,201 +1554,6 @@ test "are_lines_equal and ends_with_comma convert as node does" {
         node_diff.ends_with_comma(rt, value_module.null_value),
     );
     try expect_thrown_message(rt, null_outcome, "TypeError", "endsWith called on null");
-}
-
-test "length helpers read and convert lengths as node does" {
-    //
-    // The length property is read through getters and from strings, a numeric length
-    // converts booleans, null and numeric text, and a BigInt length throws the
-    // mixed-types TypeError. Elements read by numeric index, holes as undefined.
-    //
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-
-    try testing.expectEqual(
-        @as(f64, 3),
-        value_module.to_number_unchecked(try node_diff.length_value_of(rt, text(rt, "abc"))),
-    );
-    try testing.expectEqual(@as(f64, 1), try node_diff.numeric_length(rt, value_module.true_value));
-    try testing.expectEqual(@as(f64, 0), try node_diff.numeric_length(rt, value_module.null_value));
-    try testing.expectEqual(@as(f64, 2), try node_diff.numeric_length(rt, text(rt, "2")));
-    try testing.expect(std.math.isNan(try node_diff.numeric_length(rt, undefined_value)));
-    const bigint_constructor = test_runtime.lookup(rt, "BigInt");
-    const one = try function.call(rt, bigint_constructor, undefined_value, &.{number(1)});
-    const outcome = outcome_of_result(rt, node_diff.numeric_length(rt, one));
-    try expect_thrown_message(rt, outcome, "TypeError", "Cannot mix BigInt");
-
-    const values = array_of_texts(rt, &.{ "a", "b" });
-    try testing.expect(string.equals_latin1(rt, try node_diff.element_of(rt, values, 1), "b"));
-    try testing.expectEqual(undefined_value, try node_diff.element_of(rt, values, 5));
-    const first_unit = try node_diff.element_of(rt, text(rt, "ab"), 0);
-    try testing.expect(string.equals_latin1(rt, first_unit, "a"));
-    try testing.expectEqual(@as(f64, 2), try node_diff.diff_length(rt, values));
-    const bigint_length = array_like(rt, one, &.{});
-    const length_outcome = outcome_of_result(rt, node_diff.diff_length(rt, bigint_length));
-    try expect_thrown_message(rt, length_outcome, "TypeError", "Cannot mix BigInt");
-}
-
-test "allocate_v and the value array helpers mirror the Int32Array" {
-    //
-    // The array is 2 * max + 1 zeroed entries, empty for a NaN sum, a RangeError for a
-    // negative length or a length past the array buffer limit, and stores convert to
-    // Int32 with wrapping while reads outside the array are NaN for undefined.
-    //
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    const gpa = runtime_state.system_allocator(rt);
-
-    const v = try node_diff.allocate_v(rt, 4);
-    defer gpa.free(v);
-    try testing.expectEqual(@as(usize, 9), v.len);
-    for (v) |entry| {
-        try testing.expectEqual(@as(i32, 0), entry);
-    }
-    const empty = try node_diff.allocate_v(rt, std.math.nan(f64));
-    try testing.expectEqual(@as(usize, 0), empty.len);
-
-    var outcome = outcome_of_result(rt, node_diff.allocate_v(rt, -1));
-    try expect_thrown_message(rt, outcome, "RangeError", "Invalid typed array length: -1");
-    outcome = outcome_of_result(rt, node_diff.allocate_v(rt, 536870912));
-    try expect_thrown_message(rt, outcome, "RangeError", "Array buffer allocation failed");
-
-    node_diff.v_write(v, 4, 3);
-    try testing.expectEqual(@as(f64, 3), node_diff.v_read(v, 4));
-    node_diff.v_write(v, 4, 3000000000);
-    try testing.expect(node_diff.v_read(v, 4) < 0);
-    node_diff.v_write(v, 4, std.math.nan(f64));
-    try testing.expectEqual(@as(f64, 0), node_diff.v_read(v, 4));
-    node_diff.v_write(v, 100, 7);
-    node_diff.v_write(v, 1.5, 7);
-    try testing.expect(std.math.isNan(node_diff.v_read(v, 100)));
-    try testing.expect(std.math.isNan(node_diff.v_read(v, -1)));
-    try testing.expect(std.math.isNan(node_diff.v_read(v, 1.5)));
-    try testing.expectEqual(@as(?u64, 3), node_diff.integer_index(3, 9));
-    try testing.expectEqual(@as(?u64, null), node_diff.integer_index(9, 9));
-    try testing.expectEqual(@as(?u64, null), node_diff.integer_index(-0.5, 9));
-    try testing.expectEqual(@as(usize, 7), node_diff.index_usize(7));
-}
-
-test "trace snapshots hold the band the backtrack reads" {
-    //
-    // Level 0 reads as zero, each later level holds the diagonals the level before it
-    // wrote including stale values between them, and reads at fractional or outside
-    // indexes are NaN for undefined.
-    //
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    var trace = node_diff.trace_init(4, 9);
-    defer node_diff.trace_deinit(rt, &trace);
-    var v = [_]i32{0} ** 9;
-
-    try node_diff.trace_append_snapshot(rt, &trace, &v, 0);
-    try testing.expectEqual(@as(f64, 0), node_diff.trace_read(&trace, 0, 5));
-    v[4] = 2;
-    try node_diff.trace_append_snapshot(rt, &trace, &v, 1);
-    try testing.expectEqual(@as(f64, 2), node_diff.trace_read(&trace, 1, 4));
-    v[3] = 1;
-    v[5] = 3;
-    try node_diff.trace_append_snapshot(rt, &trace, &v, 2);
-    try testing.expectEqual(@as(f64, 1), node_diff.trace_read(&trace, 2, 3));
-    try testing.expectEqual(@as(f64, 2), node_diff.trace_read(&trace, 2, 4));
-    try testing.expectEqual(@as(f64, 3), node_diff.trace_read(&trace, 2, 5));
-    try testing.expectEqual(@as(f64, 0), node_diff.trace_read(&trace, 2, 0));
-    try testing.expect(std.math.isNan(node_diff.trace_read(&trace, 2, 9)));
-    try testing.expect(std.math.isNan(node_diff.trace_read(&trace, 2, 4.5)));
-    try testing.expect(std.math.isNan(node_diff.trace_read(&trace, 2, -1)));
-}
-
-test "run_myers_search and backtrack_myers build the diff together" {
-    //
-    // The search returns the level reaching the end of both inputs and the backtrack
-    // builds the reverse-order pairs from its snapshots; a NaN length sum runs no levels
-    // and returns null.
-    //
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    const gpa = runtime_state.system_allocator(rt);
-    const actual = array_of_texts(rt, &.{ "a", "b" });
-    const expected = array_of_texts(rt, &.{ "a", "c" });
-    const input: node_diff.MyersInput = .{
-        .actual = actual,
-        .expected = expected,
-        .actual_length = 2,
-        .expected_length = 2,
-        .max = 4,
-        .check_comma = false,
-        .actual_units = null,
-        .expected_units = null,
-    };
-    const v = try node_diff.allocate_v(rt, 4);
-    defer gpa.free(v);
-    var trace = node_diff.trace_init(4, v.len);
-    defer node_diff.trace_deinit(rt, &trace);
-    const final_level = try node_diff.run_myers_search(rt, &input, v, &trace);
-    try testing.expectEqual(@as(?u64, 2), final_level);
-    const result = try node_diff.backtrack_myers(rt, &input, &trace, final_level.?);
-    try expect_diff(rt, result, &.{ -1, 1, 0 }, &.{ "c", "b", "a" });
-
-    const nan_input: node_diff.MyersInput = .{
-        .actual = actual,
-        .expected = expected,
-        .actual_length = std.math.nan(f64),
-        .expected_length = 2,
-        .max = std.math.nan(f64),
-        .check_comma = false,
-        .actual_units = null,
-        .expected_units = null,
-    };
-    var nan_trace = node_diff.trace_init(std.math.nan(f64), 0);
-    defer node_diff.trace_deinit(rt, &nan_trace);
-    var no_v = [_]i32{};
-    const no_level = try node_diff.run_myers_search(rt, &nan_input, &no_v, &nan_trace);
-    try testing.expectEqual(@as(?u64, null), no_level);
-}
-
-test "lines_equal_at compares string units and array elements" {
-    //
-    // With both inputs strings the code units compare directly; otherwise the elements at
-    // the positions compare, with the comma check when it is on.
-    //
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    const actual_text = text(rt, "ab");
-    const expected_text = text(rt, "ac");
-    const string_input: node_diff.MyersInput = .{
-        .actual = actual_text,
-        .expected = expected_text,
-        .actual_length = 2,
-        .expected_length = 2,
-        .max = 4,
-        .check_comma = true,
-        .actual_units = string.units_of(rt, actual_text),
-        .expected_units = string.units_of(rt, expected_text),
-    };
-    try testing.expect(try node_diff.lines_equal_at(rt, &string_input, 0, 0));
-    try testing.expect(!try node_diff.lines_equal_at(rt, &string_input, 1, 1));
-
-    const array_input: node_diff.MyersInput = .{
-        .actual = array_of_texts(rt, &.{"a"}),
-        .expected = array_of_texts(rt, &.{"a,"}),
-        .actual_length = 1,
-        .expected_length = 1,
-        .max = 2,
-        .check_comma = true,
-        .actual_units = null,
-        .expected_units = null,
-    };
-    try testing.expect(try node_diff.lines_equal_at(rt, &array_input, 0, 0));
 }
 
 test "push_pair appends an operation and value pair" {
@@ -1799,133 +1572,6 @@ test "push_pair appends an operation and value pair" {
     const operation = try object.get(rt, entry, object.index_key(0), entry);
     try testing.expectEqual(@as(f64, -1), value_module.to_number_unchecked(operation));
     try testing.expectEqual(value, try object.get(rt, entry, object.index_key(1), entry));
-}
-
-test "throw_out_of_range constructs and throws the dependency error" {
-    //
-    // The thrown value is what constructing ERR_OUT_OF_RANGE with node's name, range and
-    // received sum makes.
-    //
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    const constructor = make_out_of_range(rt);
-    const outcome = test_runtime.outcome_of(
-        rt,
-        node_diff.throw_out_of_range(rt, constructor, number(2147483649)),
-    );
-    try expect_thrown_code(rt, outcome, "RangeError", "ERR_OUT_OF_RANGE");
-    const received = try property(rt, outcome.thrown, "arg2");
-    try testing.expectEqual(@as(f64, 2147483649), value_module.to_number_unchecked(received));
-}
-
-test "entry helpers destructure and read diff entries" {
-    //
-    // Destructuring reads index 0 before index 1 and throws node's message for null and
-    // undefined entries; reading an operation or value by entry index throws reading the
-    // index of a null entry. Only the operation number itself matches an operation.
-    //
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    const entry = array_of(rt, &.{ number(1), text(rt, "a") });
-    const parts = try node_diff.entry_parts(rt, entry);
-    try testing.expectEqual(@as(f64, 1), value_module.to_number_unchecked(parts.operation));
-    try testing.expect(string.equals_latin1(rt, parts.value, "a"));
-
-    var outcome = outcome_of_result(rt, node_diff.entry_parts(rt, undefined_value));
-    try expect_thrown_message(rt, outcome, "TypeError", "as it is undefined");
-    outcome = outcome_of_result(rt, node_diff.entry_parts(rt, value_module.null_value));
-    try expect_thrown_message(rt, outcome, "TypeError", "as it is null");
-
-    const diff = diff_of_entries(rt, &.{ entry, value_module.null_value });
-    try testing.expectEqual(
-        @as(f64, 1),
-        value_module.to_number_unchecked(try node_diff.operation_at(rt, diff, 0)),
-    );
-    try testing.expect(string.equals_latin1(rt, try node_diff.value_at(rt, diff, 0), "a"));
-    outcome = test_runtime.outcome_of(rt, node_diff.operation_at(rt, diff, 1));
-    try expect_thrown_message(rt, outcome, "TypeError", "reading '0'");
-    outcome = test_runtime.outcome_of(rt, node_diff.value_at(rt, diff, 1));
-    try expect_thrown_message(rt, outcome, "TypeError", "reading '1'");
-
-    try testing.expect(node_diff.is_operation(number(0), 0));
-    try testing.expect(node_diff.is_operation(number(-0.0), 0));
-    try testing.expect(!node_diff.is_operation(text(rt, "1"), 1));
-    try testing.expect(!node_diff.is_operation(number(std.math.nan(f64)), 0));
-    try testing.expect(node_diff.is_partial_operator(rt, text(rt, "partialDeepStrictEqual")));
-    try testing.expect(!node_diff.is_partial_operator(rt, text(rt, "deepStrictEqual")));
-    try testing.expect(!node_diff.is_partial_operator(rt, number(1)));
-}
-
-test "message building helpers append, trim and finish as node does" {
-    //
-    // Template values convert to text with lone surrogates kept, colors read from the
-    // colors object at append time, trailing white space trims over the JavaScript set
-    // while a zero-width space stays, and finishing puts the leading newline on.
-    //
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    const colors = make_colors(rt);
-    try set_property(rt, colors, "green", text(rt, "<G>"));
-    var list: string_methods.UnitList = .empty;
-    const gpa = runtime_state.system_allocator(rt);
-    defer list.deinit(gpa);
-
-    try node_diff.append_color(rt, colors, "green", &list);
-    try node_diff.append_ascii_text(rt, &list, "+ ");
-    const surrogate_units = [_]u16{0xD83D};
-    try node_diff.append_template_value(rt, &list, string.string_from_utf16(rt, &surrogate_units));
-    try node_diff.append_template_value(rt, &list, number(42));
-    try testing.expectEqual(@as(usize, 8), list.items.len);
-    try testing.expectEqual(@as(u16, 0xD83D), list.items[5]);
-
-    const symbol_constructor = test_runtime.lookup(rt, "Symbol");
-    const symbol = try function.call(rt, symbol_constructor, undefined_value, &.{text(rt, "s")});
-    const outcome = outcome_of_result(rt, node_diff.append_template_value(rt, &list, symbol));
-    try expect_thrown_message(rt, outcome, "TypeError", "Symbol");
-
-    var trim_list: string_methods.UnitList = .empty;
-    errdefer trim_list.deinit(gpa);
-    try trim_list.appendSlice(gpa, &.{ 'a', 0x200B, ' ', '\t', 0x00A0, 0x2028, 0xFEFF });
-    node_diff.trim_end_units(&trim_list);
-    try testing.expectEqual(@as(usize, 2), trim_list.items.len);
-    try testing.expectEqual(@as(u16, 0x200B), trim_list.items[1]);
-
-    const message = try node_diff.finish_message(rt, &trim_list);
-    const units = string.units_of(rt, message);
-    try testing.expectEqual(@as(usize, 3), string.units_length(units));
-    try testing.expectEqual(@as(u16, '\n'), string.unit_at(units, 0));
-    try testing.expectEqual(@as(u16, 'a'), string.unit_at(units, 1));
-}
-
-test "build_simple_message and build_myers_message print from values directly" {
-    //
-    // The builders take the colors object and diff as values, so a changed colors object
-    // and a diff that is not an array print the same way the function bodies print them.
-    //
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    const colors = make_colors(rt);
-    try set_property(rt, colors, "blue", text(rt, "<B>"));
-    try set_property(rt, colors, "white", text(rt, "<W>"));
-    const diff = unchanged_run_diff(rt, 8);
-    const printed = try node_diff.build_myers_message(rt, colors, diff, text(rt, "op"));
-    try testing.expect(printed.skipped);
-    try testing.expect(string.equals_latin1(
-        rt,
-        printed.message,
-        "\n+<W> NEW\n<W>  line0\n<W>  line1\n<W>  line2\n<W>  line3\n<W>  line4\n" ++
-            "<B>...<W>\n<W>  line7\n-<W> OLD",
-    ));
-    const simple = try node_diff.build_simple_message(rt, colors, text(rt, "ab"));
-    try testing.expect(string.equals_latin1(rt, simple, "\n<W>undefined<W><W>undefined<W>"));
 }
 
 test "validate_input routes arrays and other values to their validators" {
@@ -1962,107 +1608,6 @@ test "validate_input routes arrays and other values to their validators" {
         "actual",
     ));
     try expect_thrown_code(rt, outcome, "TypeError", "ERR_INVALID_ARG_TYPE");
-}
-
-test "is_array_or_throw answers through proxies and throws when revoked" {
-    //
-    // Arrays and proxies of arrays answer true, other values false, and a revoked proxy
-    // throws the IsArray TypeError.
-    //
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    try testing.expect(try node_diff.is_array_or_throw(rt, array_of_texts(rt, &.{})));
-    try testing.expect(!try node_diff.is_array_or_throw(rt, text(rt, "a")));
-    try testing.expect(!try node_diff.is_array_or_throw(rt, value_module.null_value));
-
-    const proxy_constructor = test_runtime.lookup(rt, "Proxy");
-    const handler = object.create_plain_object(rt);
-    const proxy_value = try function.construct(
-        rt,
-        proxy_constructor,
-        &.{ array_of_texts(rt, &.{}), handler },
-        proxy_constructor,
-    );
-    try testing.expect(try node_diff.is_array_or_throw(rt, proxy_value));
-    const revocable = try property(rt, proxy_constructor, "revocable");
-    const pair = try function.call(
-        rt,
-        revocable,
-        proxy_constructor,
-        &.{ array_of_texts(rt, &.{}), handler },
-    );
-    const revoked = try property(rt, pair, "proxy");
-    const revoke = try property(rt, pair, "revoke");
-    _ = try function.call(rt, revoke, undefined_value, &.{});
-    const outcome = outcome_of_result(rt, node_diff.is_array_or_throw(rt, revoked));
-    try expect_thrown_message(rt, outcome, "TypeError", "IsArray");
-}
-
-test "reverse_result reverses in place keeping holes" {
-    //
-    // The same array comes back with its entries swapped, a hole stays a hole at its
-    // mirrored index, an array-like object reverses through its properties, and null and
-    // undefined throw converting to an object.
-    //
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    const values = array.create_array(rt, 3);
-    array.append(rt, values, text(rt, "a"));
-    array.append(rt, values, undefined_value);
-    array.append(rt, values, text(rt, "c"));
-    _ = try object.delete(rt, values, object.index_key(1));
-    const reversed = try node_diff.reverse_result(rt, values);
-    try testing.expectEqual(values, reversed);
-    try testing.expect(string.equals_latin1(
-        rt,
-        try object.get(rt, values, object.index_key(0), values),
-        "c",
-    ));
-    try testing.expect(!try object.has_property(rt, values, object.index_key(1)));
-    try testing.expect(string.equals_latin1(
-        rt,
-        try object.get(rt, values, object.index_key(2), values),
-        "a",
-    ));
-
-    const like = array_like(rt, number(2), &.{ "a", "b" });
-    _ = try node_diff.reverse_result(rt, like);
-    try testing.expect(string.equals_latin1(
-        rt,
-        try object.get(rt, like, object.index_key(0), like),
-        "b",
-    ));
-
-    var outcome = test_runtime.outcome_of(rt, node_diff.reverse_result(rt, undefined_value));
-    try expect_thrown_message(rt, outcome, "TypeError", "Cannot convert undefined or null");
-    outcome = test_runtime.outcome_of(rt, node_diff.reverse_result(rt, value_module.null_value));
-    try expect_thrown_message(rt, outcome, "TypeError", "Cannot convert undefined or null");
-}
-
-test "delete_at_or_throw deletes and throws for a fixed property" {
-    //
-    // A configurable property deletes; a non-configurable one throws the TypeError a
-    // strict delete throws.
-    //
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    const target = object.create_plain_object(rt);
-    define.define_value(rt, target, "gone", number(1), attribute.default_data);
-    try node_diff.delete_at_or_throw(rt, target, define.key_of(rt, "gone"));
-    try testing.expect(!try object.has_property(rt, target, define.key_of(rt, "gone")));
-
-    define.define_value(rt, target, "fixed", number(1), attribute.writable);
-    const outcome = outcome_of_result(
-        rt,
-        node_diff.delete_at_or_throw(rt, target, define.key_of(rt, "fixed")),
-    );
-    try expect_thrown_message(rt, outcome, "TypeError", "Cannot delete property 'fixed' of #<Object>");
 }
 
 test "make_constructor_function and constructed_result follow function declarations" {
@@ -2157,4 +1702,111 @@ test "myersDiff matches node's tie-breaking on mixed lines" {
         &.{ 0, 1, 0, -1, 0, 1, 0, -1 },
         &.{ "b", "a", "a,", "c", "d", "c", "c", "b" },
     );
+}
+
+test "member, length_of and subtract read and combine values as node's expressions do" {
+    //
+    // target[key] converts the key with ToPropertyKey and reads through the prototype
+    // chain, a string's index as a one-unit string; subtraction converts its operands.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const values = array_of_texts(rt, &.{ "a", "b" });
+    try testing.expect(string.equals_latin1(rt, try node_diff.member(rt, values, number(1)), "b"));
+    try testing.expect(string.equals_latin1(rt, try node_diff.member(rt, values, text(rt, "1")), "b"));
+    try testing.expectEqual(undefined_value, try node_diff.member(rt, values, number(5)));
+    try testing.expect(string.equals_latin1(rt, try node_diff.member(rt, text(rt, "xy"), number(1)), "y"));
+    const length = try node_diff.length_of(rt, values);
+    try testing.expectEqual(@as(f64, 2), value_module.to_number_unchecked(length));
+    const difference = try node_diff.subtract(rt, text(rt, "5"), number(1));
+    try testing.expectEqual(@as(f64, 4), value_module.to_number_unchecked(difference));
+    const outcome = outcome_of_result(rt, node_diff.length_of(rt, undefined_value));
+    try expect_thrown_message(rt, outcome, "TypeError", "reading 'length'");
+}
+
+test "new_int32_array and clone_int32_array make Int32Arrays as the primordial does" {
+    //
+    // A length converts with ToIndex, NaN giving an empty array; the copy holds the same
+    // elements in a new array; reads past the end are undefined and writes convert with
+    // ToInt32.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const v = try node_diff.new_int32_array(rt, number(3));
+    try testing.expectEqual(@as(f64, 3), value_module.to_number_unchecked(try node_diff.length_of(rt, v)));
+    try object.set_property(rt, v, object.index_key(1), number(3000000000));
+    const stored = try node_diff.member(rt, v, number(1));
+    try testing.expect(value_module.to_number_unchecked(stored) < 0);
+    try testing.expectEqual(undefined_value, try node_diff.member(rt, v, number(3)));
+    try testing.expectEqual(undefined_value, try node_diff.member(rt, v, number(-1)));
+    const copy = try node_diff.clone_int32_array(rt, v);
+    try testing.expect(copy != v);
+    try testing.expectEqual(value_module.to_number_unchecked(stored), value_module.to_number_unchecked(try node_diff.member(rt, copy, number(1))));
+    const empty = try node_diff.new_int32_array(rt, number(std.math.nan(f64)));
+    try testing.expectEqual(@as(f64, 0), value_module.to_number_unchecked(try node_diff.length_of(rt, empty)));
+}
+
+test "backtrack builds the pairs from the trace in reverse order" {
+    //
+    // The search's trace for "ab" against "ac" walks back to an unchanged a, the inserted b
+    // and the deleted c, last first.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const result = try node_diff.myers_diff_search(
+        rt,
+        array_of_texts(rt, &.{ "a", "b" }),
+        array_of_texts(rt, &.{ "a", "c" }),
+        value_module.false_value,
+    );
+    try expect_diff(rt, result, &.{ -1, 1, 0 }, &.{ "c", "b", "a" });
+    const none = try node_diff.myers_diff_search(rt, array_of(rt, &.{}), array_of(rt, &.{}), value_module.false_value);
+    try testing.expectEqual(undefined_value, none);
+}
+
+test "destructure_entry reads index 0 then 1 and throws V8's message for a nullish entry" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const entry = array_of(rt, &.{ number(1), text(rt, "a") });
+    const parts = try node_diff.destructure_entry(rt, entry);
+    try testing.expectEqual(@as(f64, 1), value_module.to_number_unchecked(parts.operation));
+    try testing.expect(string.equals_latin1(rt, parts.value, "a"));
+    var outcome = outcome_of_result(rt, node_diff.destructure_entry(rt, undefined_value));
+    try expect_thrown_message(rt, outcome, "TypeError", "as it is undefined");
+    outcome = outcome_of_result(rt, node_diff.destructure_entry(rt, value_module.null_value));
+    try expect_thrown_message(rt, outcome, "TypeError", "as it is null");
+    try testing.expect(node_diff.is_partial_operator(rt, text(rt, "partialDeepStrictEqual")));
+    try testing.expect(!node_diff.is_partial_operator(rt, number(1)));
+}
+
+test "Text builds strings as templates and += do" {
+    //
+    // Substitutions convert with ToString, a Symbol throwing; the finished value keeps
+    // every unit.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var built: node_diff.Text = .{};
+    defer built.deinit(rt);
+    try built.literal(rt, "x=");
+    try built.substitute(rt, number(1.5));
+    var other: node_diff.Text = .{};
+    defer other.deinit(rt);
+    try other.substitute(rt, value_module.true_value);
+    try built.append_text(rt, &other);
+    try testing.expect(string.equals_latin1(rt, built.to_value(rt), "x=1.5true"));
+    const symbol_constructor = test_runtime.lookup(rt, "Symbol");
+    const symbol = try function.call(rt, symbol_constructor, undefined_value, &.{text(rt, "s")});
+    const outcome = outcome_of_result(rt, built.substitute(rt, symbol));
+    try expect_thrown_message(rt, outcome, "TypeError", "Symbol");
 }

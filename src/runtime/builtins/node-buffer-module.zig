@@ -21,6 +21,7 @@ const function = @import("../function.zig");
 const node_buffer = @import("node-buffer.zig");
 const node_modules = @import("node-modules.zig");
 const node_shared = @import("node-shared.zig");
+const node_string_bytes = @import("node-string-bytes.zig");
 const object = @import("../object.zig");
 const operators = @import("../operators.zig");
 const property_table = @import("../property-table.zig");
@@ -2926,9 +2927,10 @@ pub fn to_integer(rt: *Runtime, state: Value, value: Value, default_value: Value
 }
 
 //
-// Copies bytes of `source` into `target` and returns how many it copied, checking
-// both are views and the offsets are in range with node's errors, as node's copyImpl
-// did for Buffer.prototype.copy.
+// copyImpl(source, target, targetStart, sourceStart, sourceEnd) of lib/buffer.js:
+// checks both are views and the offsets are in range with node's errors, then copies
+// with _copyActual and returns how many bytes it copied. sourceStart is checked against
+// source.byteLength here, before anything is copied.
 //
 pub fn copy_impl(
     rt: *Runtime,
@@ -2973,9 +2975,16 @@ pub fn copy_impl(
         if (!conversions.to_boolean(is_integer)) {
             source_start = try to_integer(rt, state, source_start, number_value(0));
         }
-        if (try compare_values(rt, .less, source_start, number_value(0))) {
+        var outside = try compare_values(rt, .less, source_start, number_value(0));
+        if (!outside) {
+            outside = try compare_values(rt, .greater, source_start, try property_value(rt, source, "byteLength"));
+        }
+        if (outside) {
             const name = node_shared.text_value(rt, "sourceStart");
-            const range = node_shared.text_value(rt, ">= 0");
+            const range = try join_text(rt, &.{
+                node_shared.text_value(rt, ">= 0 && <= "),
+                try to_text(rt, try property_value(rt, source, "byteLength")),
+            });
             return throw_out_of_range(rt, state, name, range, source_start);
         }
     }
@@ -2985,39 +2994,56 @@ pub fn copy_impl(
     } else {
         const is_integer = try is_integer_value(rt, state, source_end);
         if (!conversions.to_boolean(is_integer)) {
-            const source_length = try property_value(rt, source, "byteLength");
-            source_end = try to_integer(rt, state, source_end, source_length);
+            source_end = try to_integer(rt, state, source_end, number_value(0));
         }
         if (try compare_values(rt, .less, source_end, number_value(0))) {
             const name = node_shared.text_value(rt, "sourceEnd");
             const range = node_shared.text_value(rt, ">= 0");
-            return throw_state_error(rt, state, "ERR_OUT_OF_RANGE", &.{ name, range, source_end });
+            return throw_out_of_range(rt, state, name, range, source_end);
         }
     }
-    const target_length = try property_value(rt, target, "byteLength");
-    var empty = try compare_values(rt, .greater_equal, target_start, target_length);
+    var empty = try compare_values(rt, .greater_equal, target_start, try property_value(rt, target, "byteLength"));
     if (!empty) {
         empty = try compare_values(rt, .greater_equal, source_start, source_end);
     }
     if (empty) {
         return number_value(0);
     }
-    const source_length = try property_value(rt, source, "byteLength");
-    if (try compare_values(rt, .greater, source_start, source_length)) {
-        const name = node_shared.text_value(rt, "sourceStart");
-        const range = try join_text(rt, &.{
-            node_shared.text_value(rt, ">= 0 and <= "),
-            try to_text(rt, source_length),
-        });
-        return throw_out_of_range(rt, state, name, range, source_start);
+    return copy_actual(rt, state, source, target, target_start, source_start, source_end);
+}
+
+//
+// _copyActual(source, target, targetStart, sourceStart, sourceEnd) of lib/buffer.js:
+// shortens the range to what fits in the target and what the source holds from
+// sourceStart, gives 0 when that leaves nothing, and otherwise copies with the
+// binding's _copy, which gives how many bytes it copied: nb, or 0 when the target's
+// buffer is detached.
+//
+pub fn copy_actual(
+    rt: *Runtime,
+    state: Value,
+    source: Value,
+    target: Value,
+    target_start: Value,
+    source_start: Value,
+    given_source_end: Value,
+) Thrown!Value {
+    var source_end = given_source_end;
+    const wanted = try numeric_values(rt, .subtract, source_end, source_start);
+    const room = try numeric_values(rt, .subtract, try property_value(rt, target, "byteLength"), target_start);
+    if (try compare_values(rt, .greater, wanted, room)) {
+        const end = try add_values(rt, source_start, try property_value(rt, target, "byteLength"));
+        source_end = try numeric_values(rt, .subtract, end, target_start);
     }
-    const target_room = try numeric_values(rt, .subtract, target_length, target_start);
-    var wanted = try numeric_values(rt, .subtract, source_end, source_start);
-    const math_min = try state_value(rt, state, "MathMin");
-    wanted = try function.call(rt, math_min, undefined_value, &.{ wanted, target_room });
-    const source_room = try numeric_values(rt, .subtract, source_length, source_start);
-    wanted = try function.call(rt, math_min, undefined_value, &.{ wanted, source_room });
-    const arguments = [_]Value{ source, target, target_start, source_start, wanted };
+    var nb = try numeric_values(rt, .subtract, source_end, source_start);
+    const source_length = try numeric_values(rt, .subtract, try property_value(rt, source, "byteLength"), source_start);
+    if (try compare_values(rt, .greater, nb, source_length)) {
+        nb = source_length;
+    }
+    if (try compare_values(rt, .less_equal, nb, number_value(0))) {
+        return number_value(0);
+    }
+    const arguments = [_]Value{ source, target, target_start, source_start, nb };
     const result = try call_state(rt, state, "bindingCopy", undefined_value, &arguments);
     assert(result != value_module.empty_value);
     return result;
@@ -4103,31 +4129,17 @@ pub fn normalized_or_given(rt: *Runtime, state: Value, encoding: Value) Thrown!V
 }
 
 //
-// The encoding node's ParseEncoding finds in `value` for transcode, or null for one it
-// reads as BUFFER: anything that is not a string, and a string that names no encoding or
-// names one transcode does not take, which node_buffer.transcode refuses alike.
+// The encoding node's ParseEncoding(isolate, value, BUFFER) finds in `value` for
+// transcode, or null for BUFFER: anything that is not a string or a string that names no
+// encoding, which node_buffer.transcode refuses, as node's transcode refuses an encoding
+// it does not take.
 //
 pub fn parse_transcode_encoding(rt: *Runtime, value: Value) ?node_buffer.Encoding {
-    if (!value_module.is_string(value)) {
+    const encoding = node_string_bytes.parse_encoding(rt, value, .buffer);
+    if (encoding == .buffer) {
         return null;
     }
-    const names = [_]struct { name: []const u8, encoding: node_buffer.Encoding }{
-        .{ .name = "utf8", .encoding = .utf8 },
-        .{ .name = "utf-8", .encoding = .utf8 },
-        .{ .name = "ucs2", .encoding = .ucs2 },
-        .{ .name = "ucs-2", .encoding = .ucs2 },
-        .{ .name = "utf16le", .encoding = .ucs2 },
-        .{ .name = "utf-16le", .encoding = .ucs2 },
-        .{ .name = "latin1", .encoding = .latin1 },
-        .{ .name = "binary", .encoding = .latin1 },
-        .{ .name = "ascii", .encoding = .ascii },
-    };
-    for (names) |entry| {
-        if (equals_text_ignoring_case(rt, value, entry.name)) {
-            return entry.encoding;
-        }
-    }
-    return null;
+    return encoding;
 }
 
 //

@@ -707,6 +707,17 @@ pub const Runtime = struct {
     // never calls as one; undefined before.
     //
     inspect_function: Value,
+    //
+    // node:internal/errors' kIsNodeError symbol once that module has made it, else undefined:
+    // the stack of an error that has it starts "name [code]: message", as node's
+    // defaultPrepareStackTrace writes it.
+    //
+    node_is_node_error: Value,
+    //
+    // The shared state of node:internal/errors once it has evaluated, else undefined: the
+    // codes the other built-in modules make their coded errors from.
+    //
+    node_errors_state: Value,
 
     //
     // The process global's hooks, set by its module once it has loaded, and undefined

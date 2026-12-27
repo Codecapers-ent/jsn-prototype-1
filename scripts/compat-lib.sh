@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
-# Shared steps for the compatibility checks, check-compat-esm.sh and check-compat-node.sh. A check
-# sources this file, writes a jobs file and calls compat_run_jobs and compat_write_checklist.
+# Shared steps for the compatibility checks, check-compat-esm.sh, check-compat-stdlib.sh,
+# check-compat-node.sh, check-compat-bun.sh and check-compat-typescript.sh. A check sources this
+# file, writes a jobs file and calls compat_run_jobs and compat_write_checklist.
 #
 # A compatibility check measures how much of a complete implementation jsn gives, so most of its
 # checks are expected to fail until jsn grows. Unlike a smoke test, a failed check never makes the
@@ -28,13 +29,20 @@
 #   and that then throws stays a check, which jsn passes by throwing too.
 #
 # Each program runs from the folder that holds it, with node v26 and with the executable jsn
-# compiles from it, with a time limit.
+# compiles from it, with a time limit. check-compat-bun.sh sets compat_reference, so Bun runs each
+# program in node's place, and every mode above means Bun where it says node.
 #
 
 #
 # The node major version the checks run against. Node is the reference for every check.
 #
 compat_node_major_version=26
+
+#
+# The command that runs every program as the reference, and its name in a failure's reason.
+#
+compat_reference=${compat_reference:-node}
+compat_reference_name=${compat_reference_name:-node}
 
 #
 # The seconds a compile or a run may take. A program that takes longer fails.
@@ -112,7 +120,7 @@ compat_run_one_job() {
   fi
   if [ "$mode" != "typeof" ]; then
     (cd "$(dirname "$node_entry")" &&
-      timeout "$compat_time_limit" node "$(basename "$node_entry")" \
+      timeout "$compat_time_limit" "$compat_reference" "$(basename "$node_entry")" \
       > "$work/node.out" 2> "$work/node.err" < /dev/null) || node_code=$?
   fi
   (cd "$folder" && timeout "$compat_time_limit" "$compat_compiler" "$(basename "$entry")" \
@@ -168,9 +176,9 @@ compat_run_one_job() {
       fi
       if [ -z "$reason" ]; then
         if [ "$run_code" -ne "$node_code" ]; then
-          reason="exit code $run_code, node's $node_code: $(compat_first_line "$work/jsn.err")"
+          reason="exit code $run_code, $compat_reference_name's $node_code: $(compat_first_line "$work/jsn.err")"
         elif ! cmp -s "$work/node.out" "$work/jsn.out"; then
-          reason="standard output differs from node's at line $(cmp "$work/node.out" \
+          reason="standard output differs from $compat_reference_name's at line $(cmp "$work/node.out" \
             "$work/jsn.out" 2>&1 | sed -n 's/.* line \([0-9]*\).*/\1/p' | head -n 1)"
         else
           status=PASS
@@ -183,7 +191,8 @@ compat_run_one_job() {
       #
       # Each line node gave is one check. jsn's line for the same item must match it.
       #
-      awk -F '\t' -v index_="$index" -v reason="$reason" -v category="$category" '
+      awk -F '\t' -v index_="$index" -v reason="$reason" -v category="$category" \
+        -v reference="$compat_reference_name" '
         NR == FNR { got[$1] = $2; seen[$1] = 1; next }
         {
           item++
@@ -193,7 +202,7 @@ compat_run_one_job() {
           } else if (got[$1] == $2) {
             status = "PASS"; why = ""
           } else {
-            status = "FAIL"; why = "gave " got[$1] ", node " $2
+            status = "FAIL"; why = "gave " got[$1] ", " reference " " $2
           }
           printf "%s\t%d\t%s\tREF\t%s\t%s\t%s\n", index_, item, status, category, $1, why
         }' "$work/jsn.out" "$expected"
@@ -218,7 +227,8 @@ compat_run_jobs() {
   compat_work_directory=$4
   rm -rf "$compat_work_directory"
   mkdir -p "$compat_work_directory"
-  export compat_compiler compat_work_directory compat_time_limit
+  export compat_compiler compat_work_directory compat_time_limit compat_reference
+  export compat_reference_name
   export -f compat_run_job compat_run_one_job compat_first_line
 
   local parallel_count
@@ -229,6 +239,84 @@ compat_run_jobs() {
   find "$compat_work_directory" -maxdepth 1 -name '*.tsv' -exec cat {} + |
     sort -t "$(printf '\t')" -k1,1n -k2,2n > "$results_file"
   rm -rf "$compat_work_directory"
+}
+
+#
+# Runs one stub probe, a program scripts/stub-probe.js starts, compiled with jsn, and writes the
+# stubs it finds to <probe>.stubs and the names it could not probe to <probe>.unprobed. A probe that
+# does not reach its end is run again without the name it stopped at, up to five times, so one bad
+# call does not hide the rest of its module.
+#
+#   $1  the probe, in the probes folder of the programs directory that holds its category
+#
+compat_run_probe() {
+  local probe=$1 category attempt output stopped
+  category=$(cat "${probe%/probes/*}/$(basename "${probe%.js}").category")
+  output="${probe%.js}.out"
+  for attempt in 1 2 3 4 5; do
+    (cd "$(dirname "$probe")" &&
+      timeout "$compat_time_limit" "$compat_compiler" "$(basename "$probe")" "${probe%.js}.bin" \
+      > /dev/null 2>&1 &&
+      timeout "$compat_time_limit" "${probe%.js}.bin" > "$output" 2> /dev/null < /dev/null) || true
+    if grep -qx 'DONE' "$output" 2> /dev/null || [ ! -s "$output" ]; then
+      break
+    fi
+    stopped=$(grep '^TRY' "$output" | tail -n 1 | cut -f 2)
+    printf '%s\t%s\n' "$category" "$stopped"
+    # Written to a new file, since the `sed -i` of macOS and that of GNU take different arguments.
+    sed "s|^const skip = new Set(\[|const skip = new Set([\"$stopped\", |" "$probe" > "$probe.part"
+    mv "$probe.part" "$probe"
+    if [ "$attempt" -eq 5 ]; then
+      : > "$output"
+    fi
+  done > "${probe%.js}.unprobed"
+  if ! grep -qx 'DONE' "$output" 2> /dev/null; then
+    printf '%s\t%s\n' "$category" "the whole module: its probe did not run" >> \
+      "${probe%.js}.unprobed"
+  fi
+  grep '^STUB' "$output" 2> /dev/null | cut -f 2 | sed "s|^|$category\t|" > "${probe%.js}.stubs" ||
+    true
+  rm -f "${probe%.js}.bin"
+}
+
+#
+# Runs the stub probe of each program with jsn, never the reference, and fails every name it finds
+# that throws ERR_NOT_IMPLEMENTED, which otherwise passes for having the reference's name and type.
+# Call it after compat_run_jobs. It writes the stubs to stubs.tsv and the names no probe reached to
+# unprobed.tsv in the result directory, and sets compat_stub_count.
+#
+#   $1  the programs directory, whose probes folder holds the probes
+#   $2  the results file, which it changes
+#   $3  the result directory
+#
+compat_probe_stubs() {
+  local programs_directory=$1 results_file=$2 result_directory=$3
+  local probes_directory="$programs_directory/probes"
+  local stubs_file="$result_directory/stubs.tsv"
+  local unprobed_file="$result_directory/unprobed.tsv"
+  echo "Probing the API for stubs that throw ERR_NOT_IMPLEMENTED..."
+  cp "$programs_directory/package.json" "$probes_directory/package.json"
+  export -f compat_run_probe
+  export compat_compiler compat_time_limit
+  find "$probes_directory" -maxdepth 1 -name '[0-9]*.js' -print0 |
+    xargs -0 -n 1 -P "$(getconf _NPROCESSORS_ONLN)" bash -c 'compat_run_probe "$1"' _
+  cat "$probes_directory"/*.stubs > "$stubs_file" 2> /dev/null || true
+  cat "$probes_directory"/*.unprobed > "$unprobed_file" 2> /dev/null || true
+  awk -F '\t' -v OFS='\t' -v reference="$compat_reference_name" '
+    FILENAME == ARGV[1] { stub[$1 "\t" $2] = 1; next }
+    $3 == "PASS" && ($5 "\t" $6) in stub {
+      $3 = "FAIL"
+      $7 = "a stub: jsn gives it with " reference "\047s name and type, but it throws" \
+        " ERR_NOT_IMPLEMENTED"
+    }
+    { print }' "$stubs_file" "$results_file" > "$results_file.part"
+  mv "$results_file.part" "$results_file"
+  compat_stub_count=$(wc -l < "$stubs_file" | tr -d ' ')
+  echo "Found $compat_stub_count stubs that throw ERR_NOT_IMPLEMENTED, now counted as failures."
+  if [ -s "$unprobed_file" ]; then
+    echo "These names stopped their probe, so they were not probed:"
+    sed 's/^/  /' "$unprobed_file"
+  fi
 }
 
 #

@@ -10,6 +10,7 @@ const node_process = @import("builtins/node-process.zig");
 const event_loop = @import("event-loop.zig");
 const function = @import("function.zig");
 const inspect = @import("inspect.zig");
+const libc = @import("libc.zig");
 const import_attributes = @import("import-attributes.zig");
 const module_records = @import("module-records.zig");
 const platform_module = @import("platform.zig");
@@ -60,6 +61,7 @@ pub export fn jsn_runtime_start(
     const info: *const program_info.ProgramInfo = @ptrFromInt(program);
     program_info.apply_relocations(info, image_base);
     const rt = realm.create_runtime(&platform, @frameAddress());
+    libc.set_system_memory(&rt.system_memory);
     rt.program = info;
     module_records.init_module_records(rt);
     const status = run_program(rt);

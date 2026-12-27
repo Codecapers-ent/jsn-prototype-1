@@ -11,11 +11,12 @@
 // node:internal/globals/event-target for the EventTarget the Performance class
 // extends, node:internal/globals/dom-exception for the DOMException errors a
 // missing mark and a changed observer throw, and node:internal/globals/clone
-// for the structured clone of a mark or measure detail. Entry, observer and
-// histogram state lives in WeakMaps only this file reaches, through the shared
-// state in its functions' slots. A histogram counts its values in the bucket
-// counts node-histogram.zig, node:internal/histogram, keeps in its store, so
-// its readings are node's readings of those buckets. node-modules.zig
+// for the structured clone of a mark or measure detail, and
+// node:internal/histogram (node-histogram.zig) for the histograms, which
+// monitorEventLoopDelay's ELDHistogram extends and timerify records into, as
+// perf_hooks.js and event_loop_delay.js import them. Entry and observer state
+// lives in WeakMaps only this file reaches, through the shared state in its
+// functions' slots. node-modules.zig
 // evaluates the two modules by
 // calling evaluate_performance_globals and evaluate_perf_hooks here.
 // docs/node-modules.md explains how built-in modules work.
@@ -27,17 +28,17 @@ const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
-const hdr = @import("../hdr-histogram.zig");
 const inspect_module = @import("../inspect.zig");
+const node_errors = @import("node-errors.zig");
 const node_histogram = @import("node-histogram.zig");
 const node_modules = @import("node-modules.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
+const operators = @import("../operators.zig");
 const platform_module = @import("../platform.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
-const typed_array_buffer = @import("../typed-array-buffer.zig");
 const value_module = @import("../value.zig");
 
 const assert = std.debug.assert;
@@ -283,24 +284,34 @@ pub fn evaluate_perf_hooks(rt: *Runtime, index: u64) Thrown!void {
 }
 
 //
+// The values node:internal/histogram gives that event_loop_delay.js,
+// timerify.js and perf_hooks.js take from it.
+//
+pub const histogram_names = [_][]const u8{
+    "Histogram",                    "kHandle",         "kMaxInt64",
+    "kSkipThrow",                   "validateHistogramOptions", "isHistogram",
+    "createHistogram",              "createSlidingWindowHistogram", "importHistogram",
+};
+
+//
 // Gathers the values the module's dependencies give and makes the shared
 // state from them with init_module_state.
 //
 pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
     const dependencies = node_shared.make_state(rt);
-    const error_names = [_][]const u8{
-        "ERR_INVALID_ARG_TYPE", "ERR_OUT_OF_RANGE", "ERR_INVALID_ARG_VALUE",
-        "ERR_MISSING_ARGS", "ERR_INVALID_THIS", "ERR_ILLEGAL_CONSTRUCTOR",
-    };
-    for (error_names) |name| {
-        const constructor = try node_modules.dependency_export(rt, index, 0, name);
-        assert(value_module.is_object(constructor));
-        node_shared.state_set(rt, dependencies, name, constructor);
+    // node:internal/errors, the first dependency, makes the coded errors
+    // node_errors.throw_code throws.
+    _ = try node_modules.dependency_export(rt, index, 0, "codes");
+    for (histogram_names) |name| {
+        const value = try node_modules.dependency_export(rt, index, 4, name);
+        node_shared.state_set(rt, dependencies, name, value);
     }
     const event_target = try node_modules.dependency_export(rt, index, 1, "EventTarget");
     node_shared.state_set(rt, dependencies, "EventTarget", event_target);
     const event = try node_modules.dependency_export(rt, index, 1, "Event");
     node_shared.state_set(rt, dependencies, "Event", event);
+    const trust_event = try node_modules.dependency_export(rt, index, 1, "kTrustEvent");
+    node_shared.state_set(rt, dependencies, "kTrustEvent", trust_event);
     const dom_exception = try node_modules.dependency_export(rt, index, 2, "DOMException");
     node_shared.state_set(rt, dependencies, "DOMException", dom_exception);
     const clone = try node_modules.dependency_export(rt, index, 3, "structuredClone");
@@ -321,7 +332,7 @@ pub fn init_module_state(rt: *Runtime, dependencies: Value) Thrown!Value {
     const state = node_shared.make_state(rt);
     const map_names = [_][]const u8{
         "entriesState", "observersState", "listsState",
-        "performanceState", "histogramsState",
+        "performanceState",
     };
     for (map_names) |name| {
         node_shared.state_set(rt, state, name, try node_shared.make_weak_map(rt));
@@ -343,12 +354,6 @@ pub fn init_module_state(rt: *Runtime, dependencies: Value) Thrown!Value {
         .{ "bufferSymbol", "kBuffer" },
         .{ "maybeBufferSymbol", "kMaybeBuffer" },
         .{ "dispatchSymbol", "kDispatch" },
-        .{ "recordableSymbol", "kRecordable" },
-        .{ "enabledSymbol", "kEnabled" },
-        .{ "handleSymbol", "kHandle" },
-        .{ "slidingHandleSymbol", "kSlidingWindowHandle" },
-        .{ "cloneSymbol", "messaging_clone_symbol" },
-        .{ "deserializeSymbol", "messaging_deserialize_symbol" },
     };
     for (symbol_names) |pair| {
         node_shared.state_set(rt, state, pair[0], try make_symbol(rt, pair[1]));
@@ -391,10 +396,12 @@ pub fn init_module_state(rt: *Runtime, dependencies: Value) Thrown!Value {
     node_shared.state_set(rt, state, "resourceBufferSize", number_value(250));
     node_shared.state_set(rt, state, "timeOrigin", number_value(time_origin(rt)));
     const dependency_names = [_][]const u8{
-        "ERR_INVALID_ARG_TYPE", "ERR_OUT_OF_RANGE", "ERR_INVALID_ARG_VALUE",
-        "ERR_MISSING_ARGS", "ERR_INVALID_THIS", "ERR_ILLEGAL_CONSTRUCTOR",
-        "EventTarget", "Event", "DOMException", "structuredClone",
-    };
+        "EventTarget", "Event", "kTrustEvent", "DOMException", "structuredClone",
+    } ++ histogram_names;
+    // kEmptyObject of internal/util: ObjectFreeze({ __proto__: null }).
+    const empty = object.create_object(rt, null_value);
+    _ = try object.set_integrity_level(rt, empty, true);
+    node_shared.state_set(rt, state, "kEmptyObject", empty);
     for (dependency_names) |name| {
         const value = try node_shared.state_get(rt, dependencies, name);
         assert(value != value_module.empty_value);
@@ -624,7 +631,16 @@ pub fn held_state(
 ) Thrown!Value {
     assert(map_name.len > 0);
     assert(type_name.len > 0);
-    return node_shared.instance_state(rt, state, map_name, this, type_name);
+    if (!value_module.is_object(this)) {
+        return node_errors.throw_code(rt, "ERR_INVALID_THIS", &.{text(rt, type_name)});
+    }
+    const map = try node_shared.state_get(rt, state, map_name);
+    const held = try node_shared.call_weak_map(rt, map, "get", &.{this});
+    if (held == undefined_value) {
+        return node_errors.throw_code(rt, "ERR_INVALID_THIS", &.{text(rt, type_name)});
+    }
+    assert(value_module.is_object(held));
+    return held;
 }
 
 //
@@ -659,12 +675,8 @@ pub fn throw_invalid_arg_type(
 ) Thrown {
     assert(name.len > 0);
     assert(expected.len > 0);
-    const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
-    return node_shared.throw_node_error(
-        rt,
-        constructor,
-        &.{ text(rt, name), text(rt, expected), value },
-    );
+    assert(value_module.is_object(state));
+    return node_errors.throw_code(rt, "ERR_INVALID_ARG_TYPE", &.{ text(rt, name), text(rt, expected), value });
 }
 
 //
@@ -680,12 +692,8 @@ pub fn throw_out_of_range(
 ) Thrown {
     assert(name.len > 0);
     assert(range.len > 0);
-    const constructor = try node_shared.state_get(rt, state, "ERR_OUT_OF_RANGE");
-    return node_shared.throw_node_error(
-        rt,
-        constructor,
-        &.{ text(rt, name), text(rt, range), value },
-    );
+    assert(value_module.is_object(state));
+    return node_errors.throw_code(rt, "ERR_OUT_OF_RANGE", &.{ text(rt, name), text(rt, range), value });
 }
 
 //
@@ -694,9 +702,8 @@ pub fn throw_out_of_range(
 //
 pub fn throw_missing_args(rt: *Runtime, state: Value, name: []const u8) Thrown {
     assert(name.len > 0);
-    const constructor = try node_shared.state_get(rt, state, "ERR_MISSING_ARGS");
-    assert(value_module.is_object(constructor));
-    return node_shared.throw_node_error(rt, constructor, &.{text(rt, name)});
+    assert(value_module.is_object(state));
+    return node_errors.throw_code(rt, "ERR_MISSING_ARGS", &.{text(rt, name)});
 }
 
 //
@@ -957,7 +964,6 @@ pub fn create_classes(rt: *Runtime, state: Value) Thrown!void {
     node_shared.state_set(rt, state, "PerformanceObserver", observer);
     const list = create_entry_list_class(rt, state);
     node_shared.state_set(rt, state, "PerformanceObserverEntryList", list);
-    try create_histogram_classes(rt, state);
     assert(value_module.is_object(entry));
 }
 
@@ -1007,9 +1013,8 @@ pub fn illegal_constructor_body(rt: *Runtime, call: *const NativeCall) Thrown!Va
     const name = slot_name(rt, call);
     assert(name.len > 0);
     try node_shared.require_new(rt, call, name);
-    const constructor = try node_shared.state_get(rt, state, "ERR_ILLEGAL_CONSTRUCTOR");
-    assert(value_module.is_object(constructor));
-    return node_shared.throw_node_error(rt, constructor, &.{});
+    assert(value_module.is_object(state));
+    return node_errors.throw_code(rt, "ERR_ILLEGAL_CONSTRUCTOR", &.{});
 }
 
 //
@@ -1731,7 +1736,7 @@ pub fn entry_field_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const kind = try field(rt, held, "kind");
     if (std.mem.eql(u8, class_name, "PerformanceResourceTiming")) {
         if (!string.equals_latin1(rt, kind, "resource")) {
-            return node_shared.throw_invalid_this(rt, state, class_name);
+            return node_errors.throw_code(rt, "ERR_INVALID_THIS", &.{text(rt, class_name)});
         }
         return resource_field(rt, held, name);
     }
@@ -1739,7 +1744,7 @@ pub fn entry_field_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         if (!string.equals_latin1(rt, kind, "mark")) {
             if (!string.equals_latin1(rt, kind, "measure")) {
                 if (!string.equals_latin1(rt, kind, "function")) {
-                    return node_shared.throw_invalid_this(rt, state, class_name);
+                    return node_errors.throw_code(rt, "ERR_INVALID_THIS", &.{text(rt, class_name)});
                 }
             }
         }
@@ -1970,7 +1975,7 @@ pub fn entry_to_json_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     }
     if (std.mem.eql(u8, class_name, "PerformanceResourceTiming")) {
         if (!string.equals_latin1(rt, kind, "resource")) {
-            return node_shared.throw_invalid_this(rt, state, class_name);
+            return node_errors.throw_code(rt, "ERR_INVALID_THIS", &.{text(rt, class_name)});
         }
         const fields = [_][]const u8{ "name", "entryType", "startTime", "duration" };
         for (fields) |name| {
@@ -1999,7 +2004,7 @@ pub fn entry_to_json_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!string.equals_latin1(rt, kind, "mark")) {
         if (!string.equals_latin1(rt, kind, "measure")) {
             if (!string.equals_latin1(rt, kind, "function")) {
-                return node_shared.throw_invalid_this(rt, state, class_name);
+                return node_errors.throw_code(rt, "ERR_INVALID_THIS", &.{text(rt, class_name)});
             }
         }
     }
@@ -2111,12 +2116,7 @@ pub fn construct_mark(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 //
 pub fn validate_options_object(rt: *Runtime, state: Value, options: Value) Thrown!void {
     assert(value_module.is_object(state));
-    if (node_shared.has_object_type(options)) {
-        if (!object.is_array(options)) {
-            return;
-        }
-    }
-    return throw_invalid_arg_type(rt, state, "options", "object", options);
+    try call_validator(rt, "validateObject", &.{ options, text(rt, "options") });
 }
 
 //
@@ -2144,12 +2144,8 @@ pub fn is_readonly_mark(rt: *Runtime, name: Value) bool {
 //
 pub fn throw_readonly_mark(rt: *Runtime, state: Value, name: Value) Thrown {
     assert(value_module.is_string(name));
-    const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_VALUE");
-    return node_shared.throw_node_error(
-        rt,
-        constructor,
-        &.{ text(rt, "name"), name },
-    );
+    assert(value_module.is_object(state));
+    return node_errors.throw_code(rt, "ERR_INVALID_ARG_VALUE", &.{ text(rt, "name"), name });
 }
 
 //
@@ -2170,8 +2166,7 @@ pub fn validate_timestamp(
     }
     const number = value_module.to_number_unchecked(value);
     if (number < 0) {
-        const message = try join_text_number(rt, number, " is not a valid timestamp");
-        return throw_coded(rt, "TypeError", "ERR_PERFORMANCE_INVALID_TIMESTAMP", message);
+        return node_errors.throw_code(rt, "ERR_PERFORMANCE_INVALID_TIMESTAMP", &.{value});
     }
     assert(number >= 0 or std.math.isNan(number));
     return number;
@@ -2548,58 +2543,33 @@ pub fn performance_mark(rt: *Runtime, state: Value, call: *const NativeCall) Thr
 }
 
 //
-// performance.measure(name, startOrOptions, endMark): makes a
-// PerformanceMeasure, tells the observers, adds it to the entry buffer, and
-// returns it. A missing name throws ERR_MISSING_ARGS and a name that is not
-// a string throws ERR_INVALID_ARG_TYPE. With a string second argument it
-// measures from that mark to the end mark, a timestamp where the end mark is
-// a number and a mark name converted to a string otherwise, or to now where
-// no end mark is given. With an object second argument it reads the options,
-// where an end mark given as well throws
-// ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS. With neither it measures from the
-// time origin to now. A mark name that has not been set throws the
-// SyntaxError DOMException node throws.
+// performance.measure(name, startOrMeasureOptions = kEmptyObject, endMark =
+// undefined) of internal/perf/performance.js, with measure of
+// internal/perf/usertiming.js: validateString(name, 'name'),
+// calculateStartDuration, the detail read from the second argument and
+// structured-cloned, then the PerformanceMeasure enqueued for the observers
+// and buffered.
 //
 pub fn performance_measure(rt: *Runtime, state: Value, call: *const NativeCall) Thrown!Value {
     assert(value_module.is_object(state));
     if (call.arguments.len == 0) {
         return throw_missing_args(rt, state, "name");
     }
+    var start_or_options = argument(call, 1);
+    if (start_or_options == undefined_value) {
+        start_or_options = try node_shared.state_get(rt, state, "kEmptyObject");
+    }
+    const end_mark = argument(call, 2);
     const name = argument(call, 0);
-    if (!value_module.is_string(name)) {
-        return throw_invalid_arg_type(rt, state, "name", "string", name);
+    try call_validator(rt, "validateString", &.{ name, text(rt, "name") });
+    const times = try calculate_start_duration(rt, state, start_or_options, end_mark);
+    // let detail = startOrMeasureOptions?.detail;
+    var detail = undefined_value;
+    if (!value_module.is_nullish(start_or_options)) {
+        detail = try object.get_property(rt, try conversions.to_object(rt, start_or_options), define.key_of(rt, "detail"));
     }
-    const second = argument(call, 1);
-    var start_time: f64 = 0;
-    var end_time = now_milliseconds(rt);
-    var detail = null_value;
-    if (value_module.is_string(second)) {
-        start_time = try mark_time(rt, state, second);
-        const third = argument(call, 2);
-        if (third != undefined_value) {
-            if (value_module.is_number(third)) {
-                end_time = try validate_timestamp(rt, state, "endMark", third);
-            } else {
-                end_time = try mark_time(rt, state, third);
-            }
-        }
-    } else if (node_shared.has_object_type(second)) {
-        if (argument(call, 2) != undefined_value) {
-            const message = text(rt, "endMark must not be specified");
-            return throw_coded(
-                rt,
-                "TypeError",
-                "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS",
-                message,
-            );
-        }
-        const options = try measure_options(rt, state, second);
-        start_time = options.start;
-        end_time = options.end;
-        detail = options.detail;
-    }
-    const duration = end_time - start_time;
-    const held = make_entry_state(rt, name, "measure", start_time, duration, detail);
+    detail = if (!value_module.is_nullish(detail)) try clone_detail(rt, state, detail) else null_value;
+    const held = make_entry_state(rt, name, "measure", times.start, times.duration, detail);
     const made = try create_entry(rt, state, "PerformanceMeasure", held);
     try add_entry(rt, state, made);
     assert(value_module.is_object(made));
@@ -2607,188 +2577,105 @@ pub fn performance_measure(rt: *Runtime, state: Value, call: *const NativeCall) 
 }
 
 //
-// The start, end and detail a measure options object gives, worked out by
-// measure_options.
+// The start and duration calculateStartDuration gives.
 //
-pub const MeasureOptions = struct {
+pub const StartDuration = struct {
     //
     // The start time in milliseconds.
     //
     start: f64,
 
     //
-    // The end time in milliseconds.
+    // The duration in milliseconds.
     //
-    end: f64,
-
-    //
-    // The cloned detail, or null where none is given.
-    //
-    detail: Value,
+    duration: f64,
 };
 
 //
-// Reads a measure options object as node destructures it: start, end,
-// duration and detail, in that order. Giving all three of start, end and
-// duration throws ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS before any value
-// is converted. A start, end or duration number is a timestamp and any
-// other value names a mark, converted to a string, except a duration given
-// alone, which node does not convert at all and measures from the time
-// origin to now. The detail is structured-cloned after the times are
-// converted, with null where it is null or undefined.
+// calculateStartDuration(startOrMeasureOptions, endMark) of
+// internal/perf/usertiming.js.
 //
-pub fn measure_options(rt: *Runtime, state: Value, options: Value) Thrown!MeasureOptions {
-    assert(value_module.is_object(options));
-    const given_start = try node_shared.property(rt, options, "start");
-    const given_end = try node_shared.property(rt, options, "end");
-    const given_duration = try node_shared.property(rt, options, "duration");
-    const given_detail = try node_shared.property(rt, options, "detail");
-    if (given_start != undefined_value) {
-        if (given_end != undefined_value) {
-            if (given_duration != undefined_value) {
-                const message = text(
-                    rt,
-                    "Must not have options.start, options.end, and options.duration specified",
-                );
-                return throw_coded(
-                    rt,
-                    "TypeError",
-                    "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS",
-                    message,
-                );
-            }
+pub fn calculate_start_duration(rt: *Runtime, state: Value, given: Value, end_mark: Value) Thrown!StartDuration {
+    // startOrMeasureOptions ??= 0;
+    const start_or_options = if (value_module.is_nullish(given)) number_value(0) else given;
+    var start = undefined_value;
+    var end = undefined_value;
+    var duration = undefined_value;
+    var options_valid = false;
+    if (node_shared.has_object_type(start_or_options) and !object.is_callable(start_or_options)) {
+        start = try object.get_property(rt, start_or_options, define.key_of(rt, "start"));
+        end = try object.get_property(rt, start_or_options, define.key_of(rt, "end"));
+        duration = try object.get_property(rt, start_or_options, define.key_of(rt, "duration"));
+        options_valid = start != undefined_value or end != undefined_value;
+    }
+    if (options_valid) {
+        if (end_mark != undefined_value) {
+            return node_errors.throw_code(rt, "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS", &.{text(rt, "endMark must not be specified")});
+        }
+        if (start == undefined_value and end == undefined_value) {
+            return node_errors.throw_code(rt, "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS", &.{text(rt, "One of options.start or options.end is required")});
+        }
+        if (start != undefined_value and end != undefined_value and duration != undefined_value) {
+            return node_errors.throw_code(rt, "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS", &.{text(rt, "Must not have options.start, options.end, and options.duration specified")});
         }
     }
-    var start: ?f64 = null;
-    if (given_start != undefined_value) {
-        start = try measure_time_value(rt, state, "start", given_start);
+    var end_time: Value = undefined;
+    if (end_mark != undefined_value) {
+        end_time = try get_mark(rt, state, end_mark);
+    } else if (options_valid and end != undefined_value) {
+        end_time = try get_mark(rt, state, end);
+    } else if (options_valid and start != undefined_value and duration != undefined_value) {
+        end_time = try operators.add(rt, try get_mark(rt, state, start), try get_mark(rt, state, duration));
+    } else {
+        end_time = number_value(now_milliseconds(rt));
     }
-    var end: ?f64 = null;
-    if (given_end != undefined_value) {
-        end = try measure_time_value(rt, state, "end", given_end);
+    var start_time: Value = undefined;
+    if (value_module.is_string(start_or_options)) {
+        start_time = try get_mark(rt, state, start_or_options);
+    } else if (options_valid and start != undefined_value) {
+        start_time = try get_mark(rt, state, start);
+    } else if (options_valid and duration != undefined_value and end_time != undefined_value) {
+        start_time = try operators.numeric(rt, .subtract, end_time, try get_mark(rt, state, duration));
+    } else {
+        start_time = number_value(0);
     }
-    var duration: ?f64 = null;
-    if (given_duration != undefined_value) {
-        if (given_start != undefined_value) {
-            duration = try measure_time_value(rt, state, "duration", given_duration);
-        } else if (given_end != undefined_value) {
-            duration = try measure_time_value(rt, state, "duration", given_duration);
-        }
-    }
-    var detail = null_value;
-    if (given_detail != null_value) {
-        if (given_detail != undefined_value) {
-            detail = try clone_detail(rt, state, given_detail);
-        }
-    }
-    const resolved = resolve_measure_times(start, end, duration, now_milliseconds(rt));
-    assert(resolved.detail == undefined_value);
+    const length = try operators.numeric(rt, .subtract, end_time, start_time);
     return .{
-        .start = resolved.start,
-        .end = resolved.end,
-        .detail = detail,
+        .start = try conversions.to_number(rt, start_time),
+        .duration = value_module.to_number_unchecked(length),
     };
 }
 
 //
-// Resolves the start and end of a measure from the values its options gave,
-// each of which may be missing, and the current time: start and end as
-// given, a missing end as the start plus the duration or now, a missing
-// start as the end less the duration or the time origin, and a duration
-// alone, which measure_options does not pass here, as the time origin to
-// now. The detail field of the result is undefined; measure_options fills
-// it.
+// getMark(name) of internal/perf/usertiming.js: undefined for undefined, a
+// timestamp for a number, a read-only milestone name read from nodeTiming,
+// and otherwise the time the mark of that name registered, or the
+// SyntaxError DOMException where none has.
 //
-pub fn resolve_measure_times(
-    start: ?f64,
-    end: ?f64,
-    duration: ?f64,
-    now: f64,
-) MeasureOptions {
-    assert(now >= 0);
-    var resolved_start: f64 = 0;
-    var resolved_end = now;
-    if (start) |given| {
-        resolved_start = given;
-        if (end) |given_end| {
-            resolved_end = given_end;
-        } else if (duration) |given_duration| {
-            resolved_end = given + given_duration;
-        }
-    } else if (end) |given_end| {
-        resolved_end = given_end;
-        if (duration) |given_duration| {
-            resolved_start = given_end - given_duration;
-        }
-    }
-    assert(resolved_start == resolved_start or std.math.isNan(resolved_start));
-    return .{
-        .start = resolved_start,
-        .end = resolved_end,
-        .detail = undefined_value,
-    };
-}
-
-//
-// Returns the time a measure option value names: a timestamp where the value
-// is a number, checked as validate_timestamp checks it, and the registered
-// time of the mark it names, converted to a string, otherwise.
-//
-pub fn measure_time_value(
-    rt: *Runtime,
-    state: Value,
-    name: []const u8,
-    value: Value,
-) Thrown!f64 {
-    assert(name.len > 0);
-    if (value_module.is_number(value)) {
-        return validate_timestamp(rt, state, name, value);
-    }
-    assert(value != value_module.empty_value);
-    return mark_time(rt, state, value);
-}
-
-//
-// Returns the registered time of the mark named `name`, converted to a
-// string as node converts it, from the mark timings registry the
-// PerformanceMark constructor fills and clearMarks clears, with a milestone
-// name read from the runtime milestone the event loop records where it has
-// one, or throws the SyntaxError DOMException node throws where no such
-// mark has been set.
-//
-pub fn mark_time(rt: *Runtime, state: Value, name: Value) Thrown!f64 {
+pub fn get_mark(rt: *Runtime, state: Value, name: Value) Thrown!Value {
     assert(value_module.is_object(state));
-    const name_text = try conversions.to_string(rt, name);
-    const mark_timings = try node_shared.state_get(rt, state, "markTimings");
-    const milestone_names = [_][]const u8{
-        "environment", "bootstrapComplete", "loopStart", "loopExit",
-    };
-    const milestone_readings = [_]u64{
-        rt.milestones.environment,
-        rt.milestones.bootstrap_complete,
-        rt.milestones.loop_start,
-        rt.milestones.loop_exit,
-    };
-    for (milestone_names, milestone_readings) |milestone_name, reading| {
-        if (reading != 0) {
-            if (string.equals_latin1(rt, name_text, milestone_name)) {
-                const at = milestone_milliseconds(rt, reading);
-                const pair = &.{ name_text, number_value(at) };
-                _ = try node_shared.call_map(rt, mark_timings, "set", pair);
-            }
+    if (name == undefined_value) return undefined_value;
+    if (value_module.is_number(name)) {
+        if (value_module.to_number_unchecked(name) < 0) {
+            return node_errors.throw_code(rt, "ERR_PERFORMANCE_INVALID_TIMESTAMP", &.{name});
         }
+        return name;
     }
-    const has = try node_shared.call_map(rt, mark_timings, "has", &.{name_text});
-    if (!conversions.to_boolean(has)) {
+    const name_text = try conversions.to_string(rt, name);
+    if (is_readonly_mark(rt, name_text)) {
+        const node_timing = try node_shared.state_get(rt, state, "nodeTiming");
+        return object.get_property(rt, node_timing, try conversions.to_property_key(rt, name_text));
+    }
+    const mark_timings = try node_shared.state_get(rt, state, "markTimings");
+    const ts = try node_shared.call_map(rt, mark_timings, "get", &.{name_text});
+    if (ts == undefined_value) {
         const prefix = text(rt, "The \"");
         const middle = try string.concat(rt, prefix, name_text);
         const suffix = text(rt, "\" performance mark has not been set");
         const message = try string.concat(rt, middle, suffix);
         return throw_dom_exception(rt, state, "SyntaxError", message);
     }
-    const value = try node_shared.call_map(rt, mark_timings, "get", &.{name_text});
-    assert(value_module.is_number(value));
-    return value_module.to_number_unchecked(value);
+    return ts;
 }
 
 //
@@ -2809,12 +2696,16 @@ pub fn add_entry(rt: *Runtime, state: Value, entry: Value) Thrown!void {
         return;
     }
     if (string.equals_latin1(rt, entry_type, "resource")) {
+        // bufferResourceTiming(entry) of internal/perf/observe.js.
         const limit = try node_shared.state_get(rt, state, "resourceBufferSize");
         const count = try count_entries_of_type(rt, state, "resource");
-        if (@as(f64, @floatFromInt(count)) >= value_module.to_number_unchecked(limit)) {
+        const performance = try node_shared.state_get(rt, state, "performance");
+        const performance_held = try held_state(rt, state, "performanceState", performance, "Performance");
+        const pending = try boolean_field(rt, performance_held, "bufferFullScheduled");
+        if (!(@as(f64, @floatFromInt(count)) < value_module.to_number_unchecked(limit) and !pending)) {
+            try schedule_buffer_full(rt, state);
             const secondary = try node_shared.state_get(rt, state, "secondaryResourceBuffer");
             _ = try node_shared.array_push(rt, secondary, entry);
-            try schedule_buffer_full(rt, state);
             return;
         }
     }
@@ -3292,32 +3183,18 @@ pub fn observer_observe(
     const buffered = try node_shared.property(rt, spread, "buffered");
     if (entry_types == undefined_value) {
         if (entry_type == undefined_value) {
-            const constructor = try node_shared.state_get(rt, state, "ERR_MISSING_ARGS");
-            return node_shared.throw_node_error(
-                rt,
-                constructor,
-                &.{ text(rt, "options.entryTypes"), text(rt, "options.type") },
-            );
+            return node_errors.throw_code(rt, "ERR_MISSING_ARGS", &.{ text(rt, "options.entryTypes"), text(rt, "options.type") });
         }
     }
     if (entry_types != null_value) {
         if (entry_types != undefined_value) {
             if (entry_type != null_value) {
                 if (entry_type != undefined_value) {
-                    const constructor = try node_shared.state_get(
-                        rt,
-                        state,
-                        "ERR_INVALID_ARG_VALUE",
-                    );
                     const reason = text(
                         rt,
                         "options.entryTypes can not set with options.type together",
                     );
-                    return node_shared.throw_node_error(
-                        rt,
-                        constructor,
-                        &.{ text(rt, "options.entryTypes"), entry_types, reason },
-                    );
+                    return node_errors.throw_code(rt, "ERR_INVALID_ARG_VALUE", &.{ text(rt, "options.entryTypes"), entry_types, reason });
                 }
             }
         }
@@ -3773,57 +3650,49 @@ pub fn schedule_buffer_full(rt: *Runtime, state: Value) Thrown!void {
 }
 
 //
-// Delivers the resourcetimingbufferfull event as node processes its
-// secondary resource buffer: dispatches an Event of that type on the
-// performance object, which runs its listeners, the handler among them
-// where one is set, then copies the secondary entries into the entry
-// buffer while it has room, and repeats until the buffer is full, when the
-// secondary buffer is dropped. The secondary entries are copied again on
-// each pass, as node's are, so clearing entries or enlarging the buffer
-// before the delivery fills the buffer with copies of them.
+// The immediate bufferResourceTiming of internal/perf/observe.js schedules:
+// while the secondary buffer holds entries, dispatchBufferFull, then the
+// entries the buffer has room for copied into it from the front of the
+// secondary buffer, which keeps them, and the secondary buffer emptied once
+// a pass copies none, then resourceTimingBufferFullPending cleared.
 //
 pub fn deliver_buffer_full_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
     const performance = try node_shared.state_get(rt, state, "performance");
     const held = try held_state(rt, state, "performanceState", performance, "Performance");
-    set_field(rt, held, "bufferFullScheduled", boolean_value(false));
-    const secondary = try node_shared.state_get(rt, state, "secondaryResourceBuffer");
-    while (true) {
-        const event_constructor = try node_shared.state_get(rt, state, "Event");
-        const event = try function.construct(
-            rt,
-            event_constructor,
-            &.{text(rt, "resourcetimingbufferfull")},
-            event_constructor,
-        );
-        _ = try node_shared.call_method(rt, performance, "dispatchEvent", &.{event});
-        const limit = try node_shared.state_get(rt, state, "resourceBufferSize");
-        const limit_number = value_module.to_number_unchecked(limit);
-        var count = try count_entries_of_type(rt, state, "resource");
-        if (@as(f64, @floatFromInt(count)) >= limit_number) {
-            _ = try node_shared.call_method(
-                rt,
-                secondary,
-                "splice",
-                &.{ number_value(0), number_value(std.math.inf(f64)) },
-            );
-            break;
-        }
+    while (try node_shared.array_length(rt, try node_shared.state_get(rt, state, "secondaryResourceBuffer")) > 0) {
+        const secondary = try node_shared.state_get(rt, state, "secondaryResourceBuffer");
+        const excess_number_before = try node_shared.array_length(rt, secondary);
+        try dispatch_buffer_full(rt, state, "resourcetimingbufferfull");
+        const limit = value_module.to_number_unchecked(try node_shared.state_get(rt, state, "resourceBufferSize"));
+        const buffered: f64 = @floatFromInt(try count_entries_of_type(rt, state, "resource"));
+        const waiting: f64 = @floatFromInt(try node_shared.array_length(rt, secondary));
+        const numbers_to_preserve = @max(@min(limit - buffered, waiting), 0);
+        const excess_number_after = waiting - numbers_to_preserve;
         const buffer = try node_shared.state_get(rt, state, "entryBuffer");
-        const waiting = try node_shared.array_length(rt, secondary);
         var index: u64 = 0;
-        while (index < waiting) : (index += 1) {
-            if (@as(f64, @floatFromInt(count)) >= limit_number) {
-                break;
-            }
-            const entry = try node_shared.array_at(rt, secondary, index);
-            _ = try node_shared.array_push(rt, buffer, entry);
-            count += 1;
+        while (@as(f64, @floatFromInt(index)) < numbers_to_preserve) : (index += 1) {
+            _ = try node_shared.array_push(rt, buffer, try node_shared.array_at(rt, secondary, index));
         }
-        assert(count > 0);
+        if (@as(f64, @floatFromInt(excess_number_before)) <= excess_number_after) {
+            node_shared.state_set(rt, state, "secondaryResourceBuffer", node_shared.make_array(rt));
+        }
     }
-    assert(value_module.is_object(performance));
+    set_field(rt, held, "bufferFullScheduled", boolean_value(false));
     return undefined_value;
+}
+
+//
+// dispatchBufferFull(type) of internal/perf/performance.js: a trusted Event
+// of `event_type` dispatched on the performance object.
+//
+pub fn dispatch_buffer_full(rt: *Runtime, state: Value, event_type: []const u8) Thrown!void {
+    const event_constructor = try node_shared.state_get(rt, state, "Event");
+    const init = object.create_plain_object(rt);
+    _ = try object.set(rt, init, try node_shared.state_get(rt, state, "kTrustEvent"), boolean_value(true), init);
+    const event = try function.construct(rt, event_constructor, &.{ text(rt, event_type), init }, event_constructor);
+    const performance = try node_shared.state_get(rt, state, "performance");
+    _ = try node_shared.call_method(rt, performance, "dispatchEvent", &.{event});
 }
 
 //
@@ -3850,15 +3719,9 @@ pub fn mark_resource_timing(rt: *Runtime, state: Value, call: *const NativeCall)
         }
     }
     if (!cache_ok) {
-        const message = text(
-            rt,
-            "cache must be an empty string or 'local'\n" ++
-                "This is caused by either a bug in Node.js or incorrect usage of Node.js " ++
-                "internals.\n" ++
-                "Please open an issue with this stack trace at " ++
-                "https://github.com/nodejs/node/issues\n",
-        );
-        return throw_coded(rt, "Error", "ERR_INTERNAL_ASSERTION", message);
+        // assert(cacheMode === '' || cacheMode === 'local', ...) of internal/assert.
+        const message = text(rt, "cache must be an empty string or 'local'");
+        return node_errors.throw_code(rt, "ERR_INTERNAL_ASSERTION", &.{message});
     }
     var delivery_type = argument(call, 7);
     if (delivery_type == undefined_value) {
@@ -4066,29 +3929,25 @@ pub fn utilization_reading(rt: *Runtime, value: Value) Thrown!UtilizationReading
 pub fn timerify_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
     const target = argument(call, 0);
-    if (!object.is_callable(target)) {
-        return throw_invalid_arg_type(rt, state, "fn", "function", target);
-    }
-    var histogram = null_value;
+    try call_validator(rt, "validateFunction", &.{ target, text(rt, "fn") });
     var options = argument(call, 1);
     if (options == undefined_value) {
-        options = object.create_plain_object(rt);
+        options = try node_shared.state_get(rt, state, "kEmptyObject");
     }
     try validate_options_object(rt, state, options);
-    const given = try node_shared.property(rt, options, "histogram");
-    if (given != undefined_value) {
-        try validate_histogram(rt, state, given, "options.histogram");
-        const record = try node_shared.property(rt, given, "record");
-        if (!object.is_callable(record)) {
+    const histogram = try node_shared.property(rt, options, "histogram");
+    if (histogram != undefined_value) {
+        const is_histogram = try node_shared.state_get(rt, state, "isHistogram");
+        const recordable = conversions.to_boolean(try function.call(rt, is_histogram, undefined_value, &.{histogram}));
+        if (!recordable or !object.is_callable(try node_shared.property(rt, histogram, "record"))) {
             return throw_invalid_arg_type(
                 rt,
                 state,
                 "options.histogram",
                 "RecordableHistogram",
-                given,
+                histogram,
             );
         }
-        histogram = given;
     }
     const target_name = try node_shared.property(rt, target, "name");
     const name_text = try conversions.to_string(rt, target_name);
@@ -4233,7 +4092,12 @@ pub fn record_function_entry(
     histogram: Value,
 ) Thrown!void {
     assert(object.is_callable(target));
+    // processComplete(name, start, args, histogram).
     const duration = now_milliseconds(rt) - start;
+    if (histogram != undefined_value) {
+        const nanoseconds = @ceil(duration * 1e6);
+        _ = try node_shared.call_method(rt, histogram, "record", &.{number_value(nanoseconds)});
+    }
     const name = try node_shared.property(rt, target, "name");
     const detail = node_shared.make_array(rt);
     for (arguments) |item| {
@@ -4245,10 +4109,6 @@ pub fn record_function_entry(
         try object.set_property(rt, entry, object.index_key(@intCast(index)), item);
     }
     try add_entry(rt, state, entry);
-    if (histogram != null_value) {
-        const nanoseconds = duration * 1_000_000.0;
-        try record_histogram_value(rt, state, histogram, hdr.to_int64(@max(nanoseconds, 0)));
-    }
     assert(duration >= 0);
 }
 
@@ -4294,3059 +4154,12 @@ pub fn make_plain_function_named(
 }
 
 //
-// Makes the histogram classes and keeps each in the shared state: Histogram
-// with the readings and statistics, RecordableHistogram extending it with
-// record, recordDelta, recordCorrected, add and subtract, ELDHistogram
-// extending it with enable and disable, and SlidingWindowHistogram with
-// record, snapshot and reset. None is a global or an export; the module
-// functions make the instances.
-//
-pub fn create_histogram_classes(rt: *Runtime, state: Value) Thrown!void {
-    node_histogram.note_platform(rt);
-    assert(value_module.is_object(state));
-    const histogram = create_histogram_class(rt, state);
-    node_shared.state_set(rt, state, "Histogram", histogram);
-    const recordable = create_recordable_class(rt, state, histogram);
-    node_shared.state_set(rt, state, "RecordableHistogram", recordable);
-    const eld = create_eld_class(rt, state, histogram);
-    node_shared.state_set(rt, state, "ELDHistogram", eld);
-    const sliding = create_sliding_class(rt, state);
-    node_shared.state_set(rt, state, "SlidingWindowHistogram", sliding);
-    assert(value_module.is_object(histogram));
-}
-
-//
-// Records the class name in the third slot of every method and getter on a
-// histogram prototype, so a body serving several classes checks the brand
-// of the class whose prototype holds it, as node's methods check theirs.
-//
-pub fn tag_histogram_members(rt: *Runtime, prototype: Value, class_name: []const u8) void {
-    assert(value_module.is_object(prototype));
-    assert(class_name.len > 0);
-    const object_constructor = node_shared.read_global(rt, "Object") catch unreachable;
-    const names = node_shared.call_method(
-        rt,
-        object_constructor,
-        "getOwnPropertyNames",
-        &.{prototype},
-    ) catch unreachable;
-    const count = node_shared.array_length(rt, names) catch unreachable;
-    var index: u64 = 0;
-    while (index < count) : (index += 1) {
-        const name = node_shared.array_at(rt, names, index) catch unreachable;
-        const descriptor = node_shared.call_method(
-            rt,
-            object_constructor,
-            "getOwnPropertyDescriptor",
-            &.{ prototype, name },
-        ) catch unreachable;
-        const value = node_shared.property(rt, descriptor, "value") catch unreachable;
-        if (object.is_callable(value)) {
-            define.slots_of(value)[2] = text(rt, class_name);
-        }
-        const getter = node_shared.property(rt, descriptor, "get") catch unreachable;
-        if (object.is_callable(getter)) {
-            define.slots_of(getter)[2] = text(rt, class_name);
-        }
-    }
-    assert(index == count);
-}
-
-//
-// Makes the Histogram class: its getters and methods on its prototype in
-// node's order, not enumerable, with the inspect method. Its constructor is
-// illegal; snapshot and the module functions make the instances.
-//
-pub fn create_histogram_class(rt: *Runtime, state: Value) Value {
-    assert(value_module.is_object(state));
-    const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
-    const constructor = create_illegal_class(rt, state, "Histogram", 0, object_prototype, 0);
-    const prototype = prototype_of(rt, constructor) catch unreachable;
-    const getters = [_][]const u8{ "count", "countBigInt" };
-    for (getters) |name| {
-        _ = define_accessor(rt, prototype, name, histogram_getter_body, null, state, false);
-    }
-    const first_methods = [_][]const u8{ "ccdf", "cdf", "countAt" };
-    for (first_methods) |name| {
-        _ = define_method_named(rt, prototype, name, histogram_method_body, 1, state, false);
-    }
-    const middle_getters = [_][]const u8{ "min", "minBigInt", "max", "maxBigInt", "mean" };
-    for (middle_getters) |name| {
-        _ = define_accessor(rt, prototype, name, histogram_getter_body, null, state, false);
-    }
-    _ = define_method_named(rt, prototype, "meanCI", histogram_method_body, 0, state, false);
-    const exceeds_getters = [_][]const u8{ "exceeds", "exceedsBigInt" };
-    for (exceeds_getters) |name| {
-        _ = define_accessor(rt, prototype, name, histogram_getter_body, null, state, false);
-    }
-    _ = define_method_named(rt, prototype, "export", histogram_method_body, 0, state, false);
-    const ewma_getters = [_][]const u8{ "ewmaMean", "ewmaStddev", "ewmaErrorRate" };
-    for (ewma_getters) |name| {
-        _ = define_accessor(rt, prototype, name, histogram_getter_body, null, state, false);
-    }
-    const stat_methods = [_][]const u8{
-        "burnRate", "ksTest", "welchTest", "mannWhitneyTest", "cohensD", "cliffsD",
-    };
-    for (stat_methods) |name| {
-        _ = define_method_named(rt, prototype, name, histogram_method_body, 1, state, false);
-    }
-    _ = define_accessor(rt, prototype, "kurtosis", histogram_getter_body, null, state, false);
-    _ = define_method_named(
-        rt,
-        prototype,
-        "linearBuckets",
-        histogram_method_body,
-        1,
-        state,
-        false,
-    );
-    _ = define_method_named(rt, prototype, "logBuckets", histogram_method_body, 2, state, false);
-    _ = define_accessor(rt, prototype, "skewness", histogram_getter_body, null, state, false);
-    _ = define_accessor(rt, prototype, "stddev", histogram_getter_body, null, state, false);
-    const percentile_methods = [_][]const u8{
-        "percentile", "percentileBigInt", "percentileCI",
-    };
-    for (percentile_methods) |name| {
-        _ = define_method_named(rt, prototype, name, histogram_method_body, 1, state, false);
-    }
-    const percentile_getters = [_][]const u8{ "percentiles", "percentilesBigInt" };
-    for (percentile_getters) |name| {
-        _ = define_accessor(rt, prototype, name, histogram_getter_body, null, state, false);
-    }
-    _ = define_method_named(
-        rt,
-        prototype,
-        "percentilesAt",
-        histogram_method_body,
-        1,
-        state,
-        false,
-    );
-    const last_methods = [_][]const u8{ "qrde", "reset" };
-    for (last_methods) |name| {
-        _ = define_method_named(rt, prototype, name, histogram_method_body, 0, state, false);
-    }
-    _ = define_accessor(rt, prototype, "resetCount", histogram_getter_body, null, state, false);
-    const snapshot_methods = [_][]const u8{ "snapshot", "diff", "toJSON" };
-    const snapshot_lengths = [_]u32{ 0, 1, 0 };
-    for (snapshot_methods, snapshot_lengths) |name, length| {
-        _ = define_method_named(rt, prototype, name, histogram_method_body, length, state, false);
-    }
-    define_inspect_method(rt, prototype, state, histogram_inspect_body) catch unreachable;
-    define_symbol_method(
-        rt,
-        state,
-        prototype,
-        "cloneSymbol",
-        "messaging_clone_symbol",
-        histogram_clone_body,
-        0,
-    ) catch unreachable;
-    define_symbol_method(
-        rt,
-        state,
-        prototype,
-        "deserializeSymbol",
-        "messaging_deserialize_symbol",
-        histogram_deserialize_body,
-        1,
-    ) catch unreachable;
-    tag_histogram_members(rt, prototype, "Histogram");
-    assert(value_module.is_object(constructor));
-    return constructor;
-}
-
-//
-// Makes the RecordableHistogram class, extending Histogram, with record,
-// recordDelta, recordCorrected, subtract and add on its prototype in node's
-// order.
-//
-pub fn create_recordable_class(rt: *Runtime, state: Value, histogram: Value) Value {
-    assert(value_module.is_object(state));
-    assert(value_module.is_object(histogram));
-    const histogram_prototype = prototype_of(rt, histogram) catch unreachable;
-    const constructor = create_illegal_class(
-        rt,
-        state,
-        "RecordableHistogram",
-        0,
-        histogram_prototype,
-        histogram,
-    );
-    const prototype = prototype_of(rt, constructor) catch unreachable;
-    const methods = [_][]const u8{
-        "record", "recordDelta", "recordCorrected", "subtract", "add",
-    };
-    const lengths = [_]u32{ 1, 0, 2, 1, 1 };
-    for (methods, lengths) |name, length| {
-        _ = define_method_named(rt, prototype, name, histogram_method_body, length, state, false);
-    }
-    define_symbol_method(
-        rt,
-        state,
-        prototype,
-        "cloneSymbol",
-        "messaging_clone_symbol",
-        histogram_clone_body,
-        0,
-    ) catch unreachable;
-    define_symbol_method(
-        rt,
-        state,
-        prototype,
-        "deserializeSymbol",
-        "messaging_deserialize_symbol",
-        histogram_deserialize_body,
-        1,
-    ) catch unreachable;
-    tag_histogram_members(rt, prototype, "RecordableHistogram");
-    assert(value_module.is_object(constructor));
-    return constructor;
-}
-
-//
-// Makes the ELDHistogram class, extending Histogram, with enable and disable
-// on its prototype, as monitorEventLoopDelay gives it.
-//
-pub fn create_eld_class(rt: *Runtime, state: Value, histogram: Value) Value {
-    assert(value_module.is_object(state));
-    assert(value_module.is_object(histogram));
-    const histogram_prototype = prototype_of(rt, histogram) catch unreachable;
-    const constructor = create_illegal_class(
-        rt,
-        state,
-        "ELDHistogram",
-        0,
-        histogram_prototype,
-        histogram,
-    );
-    const prototype = prototype_of(rt, constructor) catch unreachable;
-    const methods = [_][]const u8{ "enable", "disable" };
-    for (methods) |name| {
-        _ = define_method_named(rt, prototype, name, histogram_method_body, 0, state, false);
-    }
-    const dispose_key = runtime_state.well_known_symbol(rt, .dispose);
-    const dispose = define.create_function(
-        rt,
-        eld_dispose_body,
-        define.symbol_function_name(rt, dispose_key, ""),
-        0,
-    );
-    define.slots_of(dispose)[0] = state;
-    define.slots_of(dispose)[1] = text(rt, "dispose");
-    define.slots_of(dispose)[2] = text(rt, "ELDHistogram");
-    object.define_property_with_attributes(
-        rt,
-        prototype,
-        dispose_key,
-        dispose,
-        attribute.writable | attribute.configurable,
-    );
-    tag_histogram_members(rt, prototype, "ELDHistogram");
-    assert(value_module.is_object(constructor));
-    return constructor;
-}
-
-//
-// Makes the SlidingWindowHistogram class, with record, snapshot and reset on
-// its prototype, as createSlidingWindowHistogram gives it. It does not extend
-// Histogram; its snapshot is a Histogram of the values in the window.
-//
-pub fn create_sliding_class(rt: *Runtime, state: Value) Value {
-    assert(value_module.is_object(state));
-    const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
-    const constructor = create_illegal_class(
-        rt,
-        state,
-        "SlidingWindowHistogram",
-        0,
-        object_prototype,
-        0,
-    );
-    const prototype = prototype_of(rt, constructor) catch unreachable;
-    const methods = [_][]const u8{ "record", "snapshot", "reset" };
-    const lengths = [_]u32{ 1, 0, 0 };
-    for (methods, lengths) |name, length| {
-        _ = define_method_named(rt, prototype, name, histogram_method_body, length, state, false);
-    }
-    tag_histogram_members(rt, prototype, "SlidingWindowHistogram");
-    assert(value_module.is_object(constructor));
-    return constructor;
-}
-
-//
-// Makes the held state of a histogram: the bucket counts of
-// node-histogram.zig's store, in an ArrayBuffer the held state keeps, with
-// the lowest and highest values it records without counting them as
-// exceeding, the figures of precision, the half-life and threshold of its
-// exponentially weighted readings, and the kind of histogram it is. A
-// sliding window histogram also holds its chunks of recorded values, which
-// its snapshot counts into a histogram store. Options the bucket layout
-// rejects throw the ERR_INVALID_ARG_VALUE node's native histogram throws.
-//
-pub fn make_histogram_state(
-    rt: *Runtime,
-    kind: []const u8,
-    lowest: i64,
-    highest: i64,
-    figures: i32,
-    half_life: f64,
-    threshold: i64,
-) Thrown!Value {
-    assert(kind.len > 0);
-    assert(lowest >= 1);
-    const header = hdr.calculate_bucket_config(lowest, highest, figures) orelse {
-        const message = text(rt, "Invalid histogram options");
-        return throw_coded(rt, "TypeError", "ERR_INVALID_ARG_VALUE", message);
-    };
-    const counts_bytes: u64 = @as(u64, @intCast(header.counts_len)) * @sizeOf(i64);
-    const size: u64 = @sizeOf(node_histogram.Store) + counts_bytes;
-    const buffer = try typed_array_buffer.create_buffer(rt, null_value, size, size, 0);
-    const bytes = typed_array_buffer.bytes_of(typed_array_buffer.buffer_of(buffer));
-    const store: *node_histogram.Store = @ptrCast(@alignCast(bytes.ptr));
-    var ewma_alpha: f64 = 0;
-    if (half_life > 0) {
-        ewma_alpha = 1.0 - node_histogram.exp_rounded(-@log(@as(f64, 2.0)) / half_life);
-    }
-    store.* = .{
-        .exceeds = 0,
-        .prev = 0,
-        .reset_count = 0,
-        .ewma_alpha = ewma_alpha,
-        .threshold = threshold,
-        .ewma_mean = 0,
-        .ewma_variance = 0,
-        .ewma_error_rate = 0,
-        .ewma_initialized = 0,
-        .header = header,
-    };
-    const held = node_shared.make_state(rt);
-    set_field(rt, held, "kind", text(rt, kind));
-    set_field(rt, held, "storeBuffer", buffer);
-    set_field(rt, held, "chunkData", node_shared.make_array(rt));
-    set_field(rt, held, "chunkStart", number_value(now_milliseconds(rt)));
-    set_field(rt, held, "lowest", number_value(@floatFromInt(lowest)));
-    set_field(rt, held, "highest", number_value(@floatFromInt(highest)));
-    set_field(rt, held, "figures", number_value(@floatFromInt(figures)));
-    set_field(rt, held, "enabled", boolean_value(false));
-    set_field(rt, held, "timer", null_value);
-    set_field(rt, held, "resolution", number_value(10));
-    set_field(rt, held, "lastTick", number_value(0));
-    set_field(rt, held, "samplePerIteration", boolean_value(false));
-    set_field(rt, held, "chunks", number_value(0));
-    set_field(rt, held, "chunkDuration", number_value(0));
-    set_field(rt, held, "recordsPerChunk", number_value(0));
-    assert(value_module.is_object(held));
-    return held;
-}
-
-//
-// Returns the bucket-count store a histogram's held state keeps, the store
-// node-histogram.zig records into and reads its readings from.
-//
-pub fn histogram_store(rt: *Runtime, held: Value) Thrown!*node_histogram.Store {
-    assert(value_module.is_object(held));
-    const buffer = try field(rt, held, "storeBuffer");
-    assert(value_module.is_object(buffer));
-    const bytes = typed_array_buffer.bytes_of(typed_array_buffer.buffer_of(buffer));
-    assert(bytes.len >= @sizeOf(node_histogram.Store));
-    return @ptrCast(@alignCast(bytes.ptr));
-}
-
-//
-// Copies the whole store of `held`, bucket counts, exceeding and reset
-// counts and exponentially weighted readings, into the store of `made_held`,
-// which was made with the same lowest, highest and figures, as a snapshot
-// of a histogram holds them.
-//
-pub fn copy_histogram_store(rt: *Runtime, held: Value, made_held: Value) Thrown!void {
-    assert(value_module.is_object(held));
-    assert(value_module.is_object(made_held));
-    const buffer = try field(rt, held, "storeBuffer");
-    const made_buffer = try field(rt, made_held, "storeBuffer");
-    const bytes = typed_array_buffer.bytes_of(typed_array_buffer.buffer_of(buffer));
-    const made_bytes = typed_array_buffer.bytes_of(typed_array_buffer.buffer_of(made_buffer));
-    assert(bytes.len == made_bytes.len);
-    @memcpy(made_bytes, bytes);
-    assert(made_bytes.len == bytes.len);
-}
-
-//
-// Makes a histogram instance of the class `class_name` names, holding `held`
-// as its state. A recordable histogram holds its constructor as an enumerable
-// own property, as node's does.
-//
-pub fn create_histogram_instance(
-    rt: *Runtime,
-    state: Value,
-    class_name: []const u8,
-    held: Value,
-) Thrown!Value {
-    assert(class_name.len > 0);
-    assert(value_module.is_object(held));
-    const constructor = try node_shared.state_get(rt, state, class_name);
-    const prototype = try prototype_of(rt, constructor);
-    const instance = object.create_object(rt, prototype);
-    if (std.mem.eql(u8, class_name, "RecordableHistogram")) {
-        node_shared.define_data(
-            rt,
-            instance,
-            "constructor",
-            constructor,
-            attribute.default_data,
-        );
-        try define_symbol_data(
-            rt,
-            state,
-            instance,
-            "recordableSymbol",
-            boolean_value(true),
-        );
-    }
-    if (std.mem.eql(u8, class_name, "ELDHistogram")) {
-        try define_symbol_data(rt, state, instance, "enabledSymbol", boolean_value(false));
-    }
-    if (std.mem.eql(u8, class_name, "SlidingWindowHistogram")) {
-        const handle = object.create_plain_object(rt);
-        try define_symbol_data(rt, state, instance, "slidingHandleSymbol", handle);
-    } else {
-        const handle = object.create_plain_object(rt);
-        try define_symbol_data(rt, state, instance, "handleSymbol", handle);
-    }
-    assert(value_module.is_object(instance));
-    return register_state(rt, state, "histogramsState", instance, held);
-}
-
-//
-// Throws ERR_INVALID_ARG_TYPE unless `value` is a histogram of the kind the
-// argument `name` must hold: a recordable histogram where `name` names an
-// option or another histogram to add, and any histogram otherwise. The
-// expected text names the class, as node's errors do.
-//
-pub fn validate_histogram(
-    rt: *Runtime,
-    state: Value,
-    value: Value,
-    name: []const u8,
-) Thrown!void {
-    assert(name.len > 0);
-    const held = histogram_state_of(rt, state, value);
-    if (held == null_value) {
-        return throw_invalid_arg_type(rt, state, name, "RecordableHistogram", value);
-    }
-    const kind = try field(rt, held, "kind");
-    if (!string.equals_latin1(rt, kind, "recordable")) {
-        return throw_invalid_arg_type(rt, state, name, "RecordableHistogram", value);
-    }
-    assert(value_module.is_object(held));
-}
-
-//
-// Returns the held state of a histogram value, or null where the value is not
-// a histogram this module made.
-//
-pub fn histogram_state_of(rt: *Runtime, state: Value, value: Value) Value {
-    assert(value_module.is_object(state));
-    if (!value_module.is_object(value)) {
-        return null_value;
-    }
-    const map = node_shared.state_get(rt, state, "histogramsState") catch unreachable;
-    const held = node_shared.call_weak_map(rt, map, "get", &.{value}) catch unreachable;
-    if (held == undefined_value) {
-        return null_value;
-    }
-    assert(value_module.is_object(held));
-    return held;
-}
-
-//
-// Returns the held state of `this` as a histogram, throwing ERR_INVALID_THIS
-// for Histogram where `this` is not one of the histograms the Histogram
-// methods serve: a recordable, event loop delay or snapshot histogram, not
-// a sliding window one.
-//
-pub fn this_histogram(rt: *Runtime, state: Value, this: Value) Thrown!Value {
-    assert(value_module.is_object(state));
-    const held = histogram_state_of(rt, state, this);
-    if (held == null_value) {
-        return node_shared.throw_invalid_this(rt, state, "Histogram");
-    }
-    const kind = try field(rt, held, "kind");
-    if (string.equals_latin1(rt, kind, "sliding")) {
-        return node_shared.throw_invalid_this(rt, state, "Histogram");
-    }
-    assert(value_module.is_object(held));
-    return held;
-}
-
-//
-// Returns the held state of `this` as a histogram of the kind the class
-// `class_name` names, throwing ERR_INVALID_THIS for that class where `this`
-// is not one, as node's recordable, event loop delay and sliding window
-// methods check their brands.
-//
-pub fn this_histogram_kind(
-    rt: *Runtime,
-    state: Value,
-    this: Value,
-    class_name: []const u8,
-) Thrown!Value {
-    assert(class_name.len > 0);
-    const held = histogram_state_of(rt, state, this);
-    if (held == null_value) {
-        return node_shared.throw_invalid_this(rt, state, class_name);
-    }
-    const kind = try field(rt, held, "kind");
-    var wanted: []const u8 = "recordable";
-    if (std.mem.eql(u8, class_name, "ELDHistogram")) {
-        wanted = "eld";
-    }
-    if (std.mem.eql(u8, class_name, "SlidingWindowHistogram")) {
-        wanted = "sliding";
-    }
-    if (!string.equals_latin1(rt, kind, wanted)) {
-        return node_shared.throw_invalid_this(rt, state, class_name);
-    }
-    assert(value_module.is_object(held));
-    return held;
-}
-
-//
-// Returns whether a value is a histogram the Histogram methods serve, as
-// node's isHistogram gives: a recordable, event loop delay or snapshot
-// histogram, not a sliding window one or another value.
-//
-pub fn is_histogram(rt: *Runtime, state: Value, value: Value) Thrown!bool {
-    assert(value_module.is_object(state));
-    const held = histogram_state_of(rt, state, value);
-    if (held == null_value) {
-        return false;
-    }
-    const kind = try field(rt, held, "kind");
-    const sliding = string.equals_latin1(rt, kind, "sliding");
-    assert(value_module.is_object(held));
-    return !sliding;
-}
-
-//
-// Returns a number argument checked as node's validateNumber checks it:
-// ERR_INVALID_ARG_TYPE where it is not a number.
-//
-pub fn validate_number(
-    rt: *Runtime,
-    state: Value,
-    value: Value,
-    name: []const u8,
-) Thrown!f64 {
-    assert(name.len > 0);
-    if (!value_module.is_number(value)) {
-        return throw_invalid_arg_type(rt, state, name, "number", value);
-    }
-    const number = value_module.to_number_unchecked(value);
-    assert(number == number or std.math.isNan(number));
-    return number;
-}
-
-//
-// Returns an integer argument checked as node's validateInteger checks it:
-// ERR_INVALID_ARG_TYPE where it is not a number, ERR_OUT_OF_RANGE for an
-// integer where it is not one, and ERR_OUT_OF_RANGE for the range `range`
-// names where it is outside the least and greatest values given.
-//
-pub fn validate_integer(
-    rt: *Runtime,
-    state: Value,
-    value: Value,
-    name: []const u8,
-    least: f64,
-    greatest: f64,
-    range: []const u8,
-) Thrown!f64 {
-    assert(name.len > 0);
-    assert(range.len > 0);
-    const number = try validate_number(rt, state, value, name);
-    if (number != @floor(number)) {
-        return throw_out_of_range(rt, state, name, "an integer", value);
-    }
-    if (!std.math.isFinite(number)) {
-        return throw_out_of_range(rt, state, name, "an integer", value);
-    }
-    if (number < least) {
-        return throw_out_of_range(rt, state, name, range, value);
-    }
-    if (number > greatest) {
-        return throw_out_of_range(rt, state, name, range, value);
-    }
-    assert(number >= least);
-    return number;
-}
-
-//
-// Returns the values a histogram holds, as an array of numbers from
-// smallest to largest: each recorded bucket gives its middle value, the
-// median equivalent value node's statistics take a bucket's values as, as
-// many times as the bucket's count. A sliding window histogram gives the
-// values its chunks hold, oldest first. The statistics that read values by
-// index, such as the confidence intervals and the two-sample tests, read
-// this array, as node's read its buckets.
-//
-pub fn histogram_values(rt: *Runtime, held: Value) Thrown!Value {
-    assert(value_module.is_object(held));
-    const values = node_shared.make_array(rt);
-    const kind = try field(rt, held, "kind");
-    if (string.equals_latin1(rt, kind, "sliding")) {
-        const chunk_data = try field(rt, held, "chunkData");
-        const chunk_count = try node_shared.array_length(rt, chunk_data);
-        var chunk_index: u64 = 0;
-        while (chunk_index < chunk_count) : (chunk_index += 1) {
-            const chunk = try node_shared.array_at(rt, chunk_data, chunk_index);
-            const count = try node_shared.array_length(rt, chunk);
-            var index: u64 = 0;
-            while (index < count) : (index += 1) {
-                const item = try node_shared.array_at(rt, chunk, index);
-                _ = try node_shared.array_push(rt, values, number_value(bigint.to_number(item)));
-            }
-        }
-        assert(chunk_index == chunk_count);
-        return values;
-    }
-    const store = try histogram_store(rt, held);
-    const view = node_histogram.view_of(store);
-    var iter = hdr.Iter.init_recorded(view);
-    while (iter.next()) {
-        const middle = hdr.median_equivalent_value(view.header, iter.value);
-        var copies: i64 = 0;
-        while (copies < iter.count) : (copies += 1) {
-            _ = try node_shared.array_push(rt, values, number_value(@floatFromInt(middle)));
-        }
-    }
-    assert(value_module.is_object(values));
-    return values;
-}
-
-//
-// Returns a copy of a histogram's values sorted from smallest to largest, for
-// the readings that order the values, such as the percentiles and the
-// smallest and largest values.
-//
-pub fn sorted_histogram_values(rt: *Runtime, held: Value) Thrown!Value {
-    assert(value_module.is_object(held));
-    const values = try histogram_values(rt, held);
-    const copy = try node_shared.array_copy(rt, values);
-    const count = try node_shared.array_length(rt, copy);
-    var index: u64 = 1;
-    while (index < count) : (index += 1) {
-        const item = try node_shared.array_at(rt, copy, index);
-        const number = value_module.to_number_unchecked(item);
-        var at = index;
-        while (at > 0) {
-            const before = try node_shared.array_at(rt, copy, at - 1);
-            if (value_module.to_number_unchecked(before) <= number) {
-                break;
-            }
-            try node_shared.array_set(rt, copy, at, before);
-            at -= 1;
-        }
-        try node_shared.array_set(rt, copy, at, item);
-    }
-    assert(try node_shared.array_length(rt, copy) == count);
-    return copy;
-}
-
-//
-// The statistics of a histogram's values, worked out by histogram_stats: how
-// many values there are, their smallest, largest and mean values, and the
-// population standard deviation, skewness and kurtosis. An empty histogram
-// has the smallest value node gives, a mean and standard deviation of NaN,
-// and skewness and kurtosis of zero.
-//
-pub const HistogramStats = struct {
-    //
-    // How many values the histogram holds.
-    //
-    count: f64,
-
-    //
-    // The smallest value, or the value node gives for an empty histogram.
-    //
-    min: f64,
-
-    //
-    // The largest value, or zero for an empty histogram.
-    //
-    max: f64,
-
-    //
-    // The mean value, or NaN for an empty histogram.
-    //
-    mean: f64,
-
-    //
-    // The population standard deviation, or NaN for an empty histogram.
-    //
-    stddev: f64,
-
-    //
-    // The skewness of the values, or zero where it is not defined.
-    //
-    skewness: f64,
-
-    //
-    // The excess kurtosis of the values, or zero where it is not defined.
-    //
-    kurtosis: f64,
-};
-
-//
-// Works out the statistics of a histogram from its bucket counts, as
-// node's histogram gives them: the count, the lowest and highest values of
-// the buckets recorded into, and the mean, standard deviation, skewness
-// and kurtosis of the buckets' middle values. Skewness is zero for fewer
-// than three values and kurtosis zero for fewer than four, as node's are.
-//
-pub fn histogram_stats(rt: *Runtime, held: Value) Thrown!HistogramStats {
-    assert(value_module.is_object(held));
-    const store = try histogram_store(rt, held);
-    const view = node_histogram.view_of(store);
-    var stats = HistogramStats{
-        .count = @floatFromInt(store.header.total_count),
-        .min = @floatFromInt(hdr.min(view)),
-        .max = @floatFromInt(hdr.max(view)),
-        .mean = hdr.mean(view),
-        .stddev = hdr.stddev(view),
-        .skewness = 0,
-        .kurtosis = 0,
-    };
-    if (store.header.total_count >= 3) {
-        const result = node_histogram.moments(store, 3);
-        if (result.variance != 0) {
-            stats.skewness = result.moment / (result.variance * @sqrt(result.variance));
-        }
-    }
-    if (store.header.total_count >= 4) {
-        const result = node_histogram.moments(store, 4);
-        if (result.variance != 0) {
-            stats.kurtosis = result.moment / (result.variance * result.variance) - 3.0;
-        }
-    }
-    assert(stats.count >= 0);
-    assert(stats.max >= 0);
-    return stats;
-}
-
-//
-// Returns the value at percentile `percentile` of a sorted array of values,
-// as node's histogram gives it: the value the percentile count reaches, with
-// percentile zero giving the smallest value and an empty histogram giving
-// zero.
-//
-pub fn percentile_of_sorted(sorted: []const f64, percentile: f64) f64 {
-    assert(percentile >= 0);
-    assert(percentile <= 100);
-    if (sorted.len == 0) {
-        return 0;
-    }
-    if (percentile == 0) {
-        return sorted[0];
-    }
-    const count: f64 = @floatFromInt(sorted.len);
-    var index = @ceil(percentile / 100.0 * count) - 1;
-    if (index < 0) {
-        index = 0;
-    }
-    if (index >= count) {
-        index = count - 1;
-    }
-    const at: usize = @intFromFloat(index);
-    assert(at < sorted.len);
-    return sorted[at];
-}
-
-//
-// Returns the sorted values of a histogram as a slice of numbers in memory
-// the caller frees with the runtime's system allocator, for the statistics
-// that read the values by index.
-//
-pub fn sorted_values_slice(rt: *Runtime, held: Value) Thrown![]f64 {
-    assert(value_module.is_object(held));
-    const sorted = try sorted_histogram_values(rt, held);
-    const count = try node_shared.array_length(rt, sorted);
-    const gpa = runtime_state.system_allocator(rt);
-    const made = gpa.alloc(f64, @intCast(count)) catch {
-        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-    };
-    var index: u64 = 0;
-    while (index < count) : (index += 1) {
-        const item = try node_shared.array_at(rt, sorted, index);
-        made[@intCast(index)] = value_module.to_number_unchecked(item);
-    }
-    assert(made.len == count);
-    return made;
-}
-
-//
-// Frees a slice sorted_values_slice made.
-//
-pub fn free_values_slice(rt: *Runtime, values: []f64) void {
-    assert(values.len <= 0xffff_ffff);
-    const gpa = runtime_state.system_allocator(rt);
-    gpa.free(values);
-    assert(values.len <= 0xffff_ffff);
-}
-
-//
-// A getter of a histogram reading, named in its second slot: count, min, max,
-// mean, exceeds, stddev, skewness, kurtosis and resetCount as numbers, the
-// BigInt forms as bigints of the same readings, the percentiles as a Map, and
-// the exponentially weighted readings the store keeps. Each read gives the
-// reading node's histogram gives for its bucket counts.
-//
-pub fn histogram_getter_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    const name = slot_name(rt, call);
-    assert(name.len > 0);
-    const held = try this_histogram(rt, state, call.this);
-    const store = try histogram_store(rt, held);
-    const view = node_histogram.view_of(store);
-    if (std.mem.eql(u8, name, "count")) {
-        return number_value(@floatFromInt(store.header.total_count));
-    }
-    if (std.mem.eql(u8, name, "countBigInt")) {
-        return bigint.from_integer(rt, store.header.total_count);
-    }
-    if (std.mem.eql(u8, name, "min")) {
-        return number_value(@floatFromInt(hdr.min(view)));
-    }
-    if (std.mem.eql(u8, name, "minBigInt")) {
-        return bigint.from_integer(rt, hdr.min(view));
-    }
-    if (std.mem.eql(u8, name, "max")) {
-        return number_value(@floatFromInt(hdr.max(view)));
-    }
-    if (std.mem.eql(u8, name, "maxBigInt")) {
-        return bigint.from_integer(rt, hdr.max(view));
-    }
-    if (std.mem.eql(u8, name, "mean")) {
-        return number_value(hdr.mean(view));
-    }
-    if (std.mem.eql(u8, name, "stddev")) {
-        return number_value(hdr.stddev(view));
-    }
-    if (std.mem.eql(u8, name, "skewness") or std.mem.eql(u8, name, "kurtosis")) {
-        const stats = try histogram_stats(rt, held);
-        if (std.mem.eql(u8, name, "skewness")) {
-            return number_value(stats.skewness);
-        }
-        return number_value(stats.kurtosis);
-    }
-    if (std.mem.eql(u8, name, "exceeds")) {
-        return number_value(@floatFromInt(store.exceeds));
-    }
-    if (std.mem.eql(u8, name, "exceedsBigInt")) {
-        return bigint.from_integer(rt, store.exceeds);
-    }
-    if (std.mem.eql(u8, name, "resetCount")) {
-        return number_value(@floatFromInt(store.reset_count));
-    }
-    if (std.mem.eql(u8, name, "percentiles")) {
-        return percentiles_map(rt, state, held, false);
-    }
-    if (std.mem.eql(u8, name, "percentilesBigInt")) {
-        return percentiles_map(rt, state, held, true);
-    }
-    if (std.mem.eql(u8, name, "ewmaMean")) {
-        var value: f64 = 0;
-        if (store.ewma_initialized != 0) {
-            value = store.ewma_mean;
-        }
-        return number_value(value);
-    }
-    if (std.mem.eql(u8, name, "ewmaStddev")) {
-        var value: f64 = 0;
-        if (store.ewma_initialized != 0) {
-            value = @sqrt(store.ewma_variance);
-        }
-        return number_value(value);
-    }
-    if (std.mem.eql(u8, name, "ewmaErrorRate")) {
-        var value: f64 = 0;
-        if (store.ewma_initialized != 0) {
-            value = store.ewma_error_rate;
-        }
-        return number_value(value);
-    }
-    return errors.throw_type_error(rt, "The histogram reading has no implementation.");
-}
-
-//
-// Makes the percentiles Map of a histogram, walking its buckets as node's
-// percentiles iterator walks them: percentile zero, then fifty,
-// seventy-five, and each next halfway to one hundred, then one hundred. An
-// empty histogram holds only one hundred mapped to zero. The values are
-// bigints where `bigint_values` is set.
-//
-pub fn percentiles_map(
-    rt: *Runtime,
-    state: Value,
-    held: Value,
-    bigint_values: bool,
-) Thrown!Value {
-    assert(value_module.is_object(state));
-    const store = try histogram_store(rt, held);
-    const made = try node_shared.make_map(rt);
-    var iter = hdr.Iter.init_percentiles(node_histogram.view_of(store), 1);
-    while (iter.next()) {
-        var shown = number_value(@floatFromInt(iter.value));
-        if (bigint_values) {
-            shown = bigint.from_integer(rt, iter.value);
-        }
-        const pair = &.{ number_value(iter.percentile), shown };
-        _ = try node_shared.call_map(rt, made, "set", pair);
-    }
-    assert(value_module.is_object(made));
-    return made;
-}
-
-//
-// A method of a histogram, named in its second slot: the recordable methods,
-// the event loop delay enable and disable, the sliding window methods, and
-// the Histogram readings and statistics. Each method checks its arguments as
-// node checks them and throws node's errors.
-//
-pub fn histogram_method_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    const name = slot_name(rt, call);
-    assert(name.len > 0);
-    if (std.mem.eql(u8, name, "toJSON")) {
-        return histogram_to_json(rt, state, call.this);
-    }
-    const class_value = define.slots_of(call.callee)[2];
-    var class_name: []const u8 = "Histogram";
-    if (value_module.is_string(class_value)) {
-        class_name = name_bytes(rt, class_value);
-    }
-    var held = undefined_value;
-    if (std.mem.eql(u8, class_name, "Histogram")) {
-        held = try this_histogram(rt, state, call.this);
-    } else {
-        held = try this_histogram_kind(rt, state, call.this, class_name);
-    }
-    if (std.mem.eql(u8, name, "record")) {
-        const value = try validate_record_argument(rt, state, argument(call, 0));
-        try record_histogram_value(rt, state, call.this, value);
-        return undefined_value;
-    }
-    if (std.mem.eql(u8, name, "recordDelta")) {
-        return record_delta(rt, state, call.this, held);
-    }
-    if (std.mem.eql(u8, name, "recordCorrected")) {
-        return record_corrected(rt, state, call.this, call);
-    }
-    if (std.mem.eql(u8, name, "add")) {
-        return add_histogram(rt, state, held, argument(call, 0), true);
-    }
-    if (std.mem.eql(u8, name, "subtract")) {
-        return add_histogram(rt, state, held, argument(call, 0), false);
-    }
-    if (std.mem.eql(u8, name, "enable")) {
-        return enable_eld(rt, state, call.this, held);
-    }
-    if (std.mem.eql(u8, name, "disable")) {
-        return disable_eld(rt, state, held);
-    }
-    if (std.mem.eql(u8, name, "reset")) {
-        return reset_histogram(rt, state, held);
-    }
-    if (std.mem.eql(u8, name, "snapshot")) {
-        return histogram_snapshot(rt, state, held);
-    }
-    if (std.mem.eql(u8, name, "percentile")) {
-        const percentile = try validate_percentile(rt, state, argument(call, 0));
-        const store = try histogram_store(rt, held);
-        const value = hdr.value_at_percentile(node_histogram.view_of(store), percentile);
-        return number_value(@floatFromInt(value));
-    }
-    if (std.mem.eql(u8, name, "percentileBigInt")) {
-        const percentile = try validate_percentile(rt, state, argument(call, 0));
-        const store = try histogram_store(rt, held);
-        const value = hdr.value_at_percentile(node_histogram.view_of(store), percentile);
-        return bigint.from_integer(rt, value);
-    }
-    if (std.mem.eql(u8, name, "percentilesAt")) {
-        return percentiles_at(rt, state, held, argument(call, 0));
-    }
-    if (std.mem.eql(u8, name, "cdf")) {
-        return histogram_cdf(rt, state, held, argument(call, 0), false);
-    }
-    if (std.mem.eql(u8, name, "ccdf")) {
-        return histogram_cdf(rt, state, held, argument(call, 0), true);
-    }
-    if (std.mem.eql(u8, name, "countAt")) {
-        return histogram_count_at(rt, state, held, argument(call, 0));
-    }
-    if (std.mem.eql(u8, name, "meanCI")) {
-        return histogram_mean_ci(rt, state, held, argument(call, 0));
-    }
-    if (std.mem.eql(u8, name, "percentileCI")) {
-        return histogram_percentile_ci(rt, state, held, call);
-    }
-    if (std.mem.eql(u8, name, "burnRate")) {
-        return histogram_burn_rate(rt, state, held, argument(call, 0));
-    }
-    if (std.mem.eql(u8, name, "linearBuckets")) {
-        return histogram_linear_buckets(rt, state, held, argument(call, 0));
-    }
-    if (std.mem.eql(u8, name, "logBuckets")) {
-        return histogram_log_buckets(rt, state, held, call);
-    }
-    if (std.mem.eql(u8, name, "export")) {
-        return histogram_export(rt, held);
-    }
-    if (std.mem.eql(u8, name, "qrde")) {
-        return histogram_qrde(rt, state, held, argument(call, 0));
-    }
-    if (std.mem.eql(u8, name, "diff")) {
-        return histogram_diff(rt, state, held, argument(call, 0));
-    }
-    const compare_names = [_][]const u8{
-        "ksTest", "welchTest", "mannWhitneyTest", "cohensD", "cliffsD",
-    };
-    for (compare_names) |compare_name| {
-        if (std.mem.eql(u8, name, compare_name)) {
-            return histogram_compare(rt, state, held, call, compare_name);
-        }
-    }
-    return errors.throw_type_error(rt, "The histogram method has no implementation.");
-}
-
-//
-// Returns the value a record call gives for argument `name`, checked as node
-// checks it: a number, an integer, and from zero to the largest safe
-// integer, throwing ERR_INVALID_ARG_TYPE or ERR_OUT_OF_RANGE where it is
-// not.
-//
-pub fn validate_record_value(
-    rt: *Runtime,
-    state: Value,
-    value: Value,
-    name: []const u8,
-) Thrown!i64 {
-    assert(name.len > 0);
-    const range = ">= 0 && <= 9007199254740991";
-    const number = try validate_integer(rt, state, value, name, 0, 9007199254740991.0, range);
-    assert(number >= 0);
-    return @intFromFloat(number);
-}
-
-//
-// Returns the value a record call gives, checked as node checks it: a
-// bigint from zero to the largest signed 64-bit integer, where a negative
-// or too large bigint throws the RangeError node throws, and otherwise a
-// number checked as validate_record_value checks it under the name val.
-//
-pub fn validate_record_argument(rt: *Runtime, state: Value, value: Value) Thrown!i64 {
-    assert(value_module.is_object(state));
-    if (value_module.is_bigint(value)) {
-        return bigint_record_value(rt, value);
-    }
-    return validate_record_value(rt, state, value, "val");
-}
-
-//
-// Returns a bigint record value as a signed 64-bit integer, throwing the
-// RangeError with code ERR_OUT_OF_RANGE node throws where it is below zero
-// or above the largest value a histogram records.
-//
-pub fn bigint_record_value(rt: *Runtime, value: Value) Thrown!i64 {
-    assert(value_module.is_bigint(value));
-    const integer = node_histogram.bigint_to_int64(value);
-    if (integer == null) {
-        const message = text(rt, "value is out of range");
-        return throw_coded(rt, "RangeError", "ERR_OUT_OF_RANGE", message);
-    }
-    if (integer.? < 0) {
-        const message = text(rt, "value is out of range");
-        return throw_coded(rt, "RangeError", "ERR_OUT_OF_RANGE", message);
-    }
-    assert(integer.? >= 0);
-    return integer.?;
-}
-
-//
-// Records a value in a histogram's bucket counts, as node's histogram
-// records it: a value above the highest the histogram records counts as
-// exceeding and is not kept, and the exponentially weighted readings fold
-// in a kept value. A sliding window histogram keeps the value in its
-// current chunk instead, moving to a new chunk where the current one is
-// full or its time has passed and dropping the oldest chunk beyond the
-// chunk count, as node's window does; a value above its highest counts as
-// exceeding there too.
-//
-pub fn record_histogram_value(
-    rt: *Runtime,
-    state: Value,
-    instance: Value,
-    value: i64,
-) Thrown!void {
-    assert(value >= 0);
-    assert(value_module.is_object(instance));
-    const held = histogram_state_of(rt, state, instance);
-    assert(value_module.is_object(held));
-    const kind = try field(rt, held, "kind");
-    if (string.equals_latin1(rt, kind, "sliding")) {
-        const store = try histogram_store(rt, held);
-        if (value > store.header.highest_trackable_value) {
-            store.exceeds += 1;
-            return;
-        }
-        try record_sliding_value(rt, held, value);
-        return;
-    }
-    const store = try histogram_store(rt, held);
-    node_histogram.record_value(store, value);
-    assert(store.header.total_count >= 0);
-}
-
-//
-// Records a value in a sliding window histogram's current chunk, as a
-// bigint so a value above the largest safe integer keeps its exact value
-// for the snapshot.
-//
-pub fn record_sliding_value(rt: *Runtime, held: Value, value: i64) Thrown!void {
-    assert(value >= 0);
-    try rotate_sliding_chunks(rt, held, false);
-    const chunk_data = try field(rt, held, "chunkData");
-    const chunk_count = try node_shared.array_length(rt, chunk_data);
-    var current = node_shared.make_array(rt);
-    if (chunk_count == 0) {
-        _ = try node_shared.array_push(rt, chunk_data, current);
-    } else {
-        current = try node_shared.array_at(rt, chunk_data, chunk_count - 1);
-    }
-    _ = try node_shared.array_push(rt, current, bigint.from_integer(rt, value));
-    assert(value_module.is_object(current));
-}
-
-//
-// Moves a sliding window histogram to a new chunk where its current chunk
-// holds the records a chunk holds, or where the chunk duration has passed
-// since the current chunk began, dropping the oldest chunks beyond the
-// chunk count. Where `for_snapshot` is set, the time rotation alone is
-// applied, as a snapshot reads the window at its time.
-//
-pub fn rotate_sliding_chunks(rt: *Runtime, held: Value, for_snapshot: bool) Thrown!void {
-    assert(value_module.is_object(held));
-    const chunks = try number_field(rt, held, "chunks");
-    const chunk_duration = try number_field(rt, held, "chunkDuration");
-    const records_per_chunk = try number_field(rt, held, "recordsPerChunk");
-    const chunk_data = try field(rt, held, "chunkData");
-    if (chunk_duration > 0) {
-        const started = try number_field(rt, held, "chunkStart");
-        const elapsed = now_milliseconds(rt) - started;
-        if (elapsed >= chunk_duration) {
-            var periods = @floor(elapsed / chunk_duration);
-            if (periods > chunks) {
-                periods = chunks;
-            }
-            var step: f64 = 0;
-            while (step < periods) : (step += 1) {
-                _ = try node_shared.array_push(rt, chunk_data, node_shared.make_array(rt));
-            }
-            set_field(
-                rt,
-                held,
-                "chunkStart",
-                number_value(started + periods * chunk_duration),
-            );
-            try trim_chunk_data(rt, held);
-        }
-        return;
-    }
-    if (for_snapshot) {
-        return;
-    }
-    if (records_per_chunk <= 0) {
-        return;
-    }
-    const chunk_count = try node_shared.array_length(rt, chunk_data);
-    if (chunk_count == 0) {
-        return;
-    }
-    const current = try node_shared.array_at(rt, chunk_data, chunk_count - 1);
-    const current_count = try node_shared.array_length(rt, current);
-    if (@as(f64, @floatFromInt(current_count)) >= records_per_chunk) {
-        _ = try node_shared.array_push(rt, chunk_data, node_shared.make_array(rt));
-        try trim_chunk_data(rt, held);
-    }
-    assert(chunks >= 1);
-}
-
-//
-// Drops the oldest chunks of a sliding window histogram beyond its chunk
-// count.
-//
-pub fn trim_chunk_data(rt: *Runtime, held: Value) Thrown!void {
-    assert(value_module.is_object(held));
-    const chunks = try number_field(rt, held, "chunks");
-    const chunk_data = try field(rt, held, "chunkData");
-    const count = try node_shared.array_length(rt, chunk_data);
-    if (@as(f64, @floatFromInt(count)) <= chunks) {
-        return;
-    }
-    const drop = count - @as(u64, @intFromFloat(chunks));
-    var index: u64 = 0;
-    while (index + drop < count) : (index += 1) {
-        const moved = try node_shared.array_at(rt, chunk_data, index + drop);
-        try node_shared.array_set(rt, chunk_data, index, moved);
-    }
-    const kept = count - drop;
-    try node_shared.set_property(rt, chunk_data, "length", number_value(@floatFromInt(kept)));
-    assert(kept < count);
-}
-
-//
-// Applies the time rotation of a sliding window histogram before its
-// snapshot reads the window. Other histograms keep every value.
-//
-pub fn trim_sliding_window(rt: *Runtime, held: Value) Thrown!void {
-    assert(value_module.is_object(held));
-    const kind = try field(rt, held, "kind");
-    if (!string.equals_latin1(rt, kind, "sliding")) {
-        return;
-    }
-    try rotate_sliding_chunks(rt, held, true);
-    assert(value_module.is_object(held));
-}
-
-//
-// recordDelta(): records the nanoseconds since recordDelta last read the
-// clock and returns undefined. The first call after the histogram was made
-// or reset only reads the clock and records no value, as node's does.
-//
-pub fn record_delta(rt: *Runtime, state: Value, instance: Value, held: Value) Thrown!Value {
-    assert(value_module.is_object(instance));
-    const store = try histogram_store(rt, held);
-    const now = platform_module.monotonic_nanoseconds(&rt.platform);
-    if (store.prev > 0) {
-        assert(now >= store.prev);
-        const delta: i64 = @intCast(now - store.prev);
-        try record_histogram_value(rt, state, instance, delta);
-    }
-    store.prev = now;
-    assert(store.prev == now);
-    return undefined_value;
-}
-
-//
-// recordCorrected(value, expectedInterval): records the value, and the
-// values the expected interval would have given below it, as node's
-// corrected recording does for a stalled interval, and returns undefined. A
-// bigint value takes a bigint interval and a number value a number
-// interval, each checked as node checks them, the interval from one. A
-// value above the highest the histogram records counts as exceeding, as
-// node's corrected recording counts it.
-//
-pub fn record_corrected(
-    rt: *Runtime,
-    state: Value,
-    instance: Value,
-    call: *const NativeCall,
-) Thrown!Value {
-    assert(value_module.is_object(instance));
-    const given_value = argument(call, 0);
-    const given_interval = argument(call, 1);
-    var value: i64 = 0;
-    var interval: i64 = 0;
-    if (value_module.is_bigint(given_value)) {
-        value = try bigint_record_value(rt, given_value);
-        if (!value_module.is_bigint(given_interval)) {
-            return throw_invalid_arg_type(
-                rt,
-                state,
-                "expectedInterval",
-                "bigint",
-                given_interval,
-            );
-        }
-        const given = node_histogram.bigint_to_int64(given_interval);
-        if (given == null or given.? < 1) {
-            const message = text(rt, "expected_interval is out of range");
-            return throw_coded(rt, "RangeError", "ERR_OUT_OF_RANGE", message);
-        }
-        interval = given.?;
-    } else {
-        value = try validate_record_value(rt, state, given_value, "val");
-        const range = ">= 1 && <= 9007199254740991";
-        const number = try validate_integer(
-            rt,
-            state,
-            given_interval,
-            "expectedInterval",
-            1,
-            9007199254740991.0,
-            range,
-        );
-        interval = @intFromFloat(number);
-    }
-    const held = histogram_state_of(rt, state, instance);
-    const store = try histogram_store(rt, held);
-    if (!hdr.record_corrected_value(node_histogram.view_of(store), value, interval)) {
-        store.exceeds += 1;
-    } else {
-        node_histogram.update_ewma(store, @floatFromInt(value));
-    }
-    assert(interval >= 1);
-    return undefined_value;
-}
-
-//
-// add(other) and subtract(other): adds the other recordable histogram's
-// bucket counts and exceeding count to this one's, or takes its bucket
-// counts from this one's, stopping each bucket at zero and counting a
-// reset, as node's do. The other value is read for its recordable handle
-// first, so null and undefined throw the property TypeError node throws,
-// and a value that is not a recordable histogram throws
-// ERR_INVALID_ARG_TYPE. Returns undefined.
-//
-pub fn add_histogram(
-    rt: *Runtime,
-    state: Value,
-    held: Value,
-    other: Value,
-    adding: bool,
-) Thrown!Value {
-    assert(value_module.is_object(held));
-    try validate_recordable_other(rt, state, other);
-    const other_held = histogram_state_of(rt, state, other);
-    const store = try histogram_store(rt, held);
-    const other_store = try histogram_store(rt, other_held);
-    if (adding) {
-        store.exceeds += other_store.exceeds;
-        if (other_store.prev > store.prev) {
-            store.prev = other_store.prev;
-        }
-        _ = hdr.add(node_histogram.view_of(store), node_histogram.view_of(other_store));
-    } else {
-        const view = node_histogram.view_of(store);
-        const from = node_histogram.view_of(other_store);
-        const length = @min(view.counts.len, from.counts.len);
-        for (0..length) |position| {
-            view.counts[position] = @max(view.counts[position] - from.counts[position], 0);
-        }
-        hdr.reset_internal_counters(view);
-        store.reset_count += 1;
-        if (store.exceeds > other_store.exceeds) {
-            store.exceeds -= other_store.exceeds;
-        } else {
-            store.exceeds = 0;
-        }
-    }
-    assert(store.header.total_count >= 0);
-    return undefined_value;
-}
-
-//
-// Throws where `other` is not a recordable histogram, reading its
-// Symbol(kRecordable) property first as node reads it, so null and
-// undefined throw the property TypeError and another value throws
-// ERR_INVALID_ARG_TYPE naming other.
-//
-pub fn validate_recordable_other(rt: *Runtime, state: Value, other: Value) Thrown!void {
-    assert(value_module.is_object(state));
-    if (other == null_value) {
-        const message = "Cannot read properties of null (reading 'Symbol(kRecordable)')";
-        return errors.throw_type_error(rt, message);
-    }
-    if (other == undefined_value) {
-        const message = "Cannot read properties of undefined (reading 'Symbol(kRecordable)')";
-        return errors.throw_type_error(rt, message);
-    }
-    try validate_histogram(rt, state, other, "other");
-    assert(other != value_module.empty_value);
-}
-
-//
-// reset(): empties the histogram's bucket counts, clears its exceeding
-// count and exponentially weighted readings and counts the reset, returning
-// undefined, as node's does. A sliding window histogram drops its chunks.
-// An event loop delay histogram keeps running where it was enabled.
-//
-pub fn reset_histogram(rt: *Runtime, state: Value, held: Value) Thrown!Value {
-    assert(value_module.is_object(state));
-    assert(value_module.is_object(held));
-    const store = try histogram_store(rt, held);
-    hdr.reset(node_histogram.view_of(store));
-    store.reset_count += 1;
-    store.exceeds = 0;
-    store.prev = 0;
-    store.ewma_mean = 0;
-    store.ewma_variance = 0;
-    store.ewma_error_rate = 0;
-    store.ewma_initialized = 0;
-    set_field(rt, held, "chunkData", node_shared.make_array(rt));
-    set_field(rt, held, "chunkStart", number_value(now_milliseconds(rt)));
-    assert(store.header.total_count == 0);
-    return undefined_value;
-}
-
-//
-// snapshot(): a Histogram holding the bucket counts, exceeding and reset
-// counts and exponentially weighted readings this histogram holds now,
-// which later recording does not change. A sliding window snapshot counts
-// the values in its window into a histogram with the window's settings and
-// its exceeding count.
-//
-pub fn histogram_snapshot(rt: *Runtime, state: Value, held: Value) Thrown!Value {
-    assert(value_module.is_object(held));
-    try trim_sliding_window(rt, held);
-    const store = try histogram_store(rt, held);
-    const made_held = try make_histogram_state(
-        rt,
-        "snapshot",
-        store.header.lowest_discernible_value,
-        store.header.highest_trackable_value,
-        store.header.significant_figures,
-        0,
-        0,
-    );
-    const kind = try field(rt, held, "kind");
-    if (string.equals_latin1(rt, kind, "sliding")) {
-        const made_store = try histogram_store(rt, made_held);
-        const chunk_data = try field(rt, held, "chunkData");
-        const chunk_count = try node_shared.array_length(rt, chunk_data);
-        var chunk_index: u64 = 0;
-        while (chunk_index < chunk_count) : (chunk_index += 1) {
-            const chunk = try node_shared.array_at(rt, chunk_data, chunk_index);
-            const count = try node_shared.array_length(rt, chunk);
-            var index: u64 = 0;
-            while (index < count) : (index += 1) {
-                const item = try node_shared.array_at(rt, chunk, index);
-                const value = node_histogram.bigint_to_int64(item).?;
-                node_histogram.record_value(made_store, value);
-            }
-        }
-        made_store.exceeds = store.exceeds;
-        made_store.reset_count = store.reset_count;
-    } else {
-        try copy_histogram_store(rt, held, made_held);
-    }
-    const made = try create_histogram_instance(rt, state, "Histogram", made_held);
-    assert(value_module.is_object(made));
-    return made;
-}
-
-//
-// diff(other): a Histogram of the bucket counts this histogram holds
-// beyond the other histogram's, throwing ERR_INVALID_ARG_TYPE where the
-// other value is not a histogram and ERR_INVALID_ARG_VALUE where a bucket
-// of the other holds more than this one's, without changing this
-// histogram, as node's diff does.
-//
-pub fn histogram_diff(rt: *Runtime, state: Value, held: Value, other: Value) Thrown!Value {
-    assert(value_module.is_object(held));
-    if (!try is_histogram(rt, state, other)) {
-        return throw_invalid_arg_type(rt, state, "other", "Histogram", other);
-    }
-    const other_held = histogram_state_of(rt, state, other);
-    const store = try histogram_store(rt, held);
-    const other_store = try histogram_store(rt, other_held);
-    const view = node_histogram.view_of(store);
-    const from = node_histogram.view_of(other_store);
-    const length = @min(view.counts.len, from.counts.len);
-    for (0..length) |position| {
-        if (from.counts[position] > view.counts[position]) {
-            const message = text(rt, "other contains values that are not in the histogram");
-            return throw_coded(rt, "TypeError", "ERR_INVALID_ARG_VALUE", message);
-        }
-    }
-    if (from.counts.len > view.counts.len) {
-        for (view.counts.len..from.counts.len) |position| {
-            if (from.counts[position] > 0) {
-                const message = text(rt, "other contains values that are not in the histogram");
-                return throw_coded(rt, "TypeError", "ERR_INVALID_ARG_VALUE", message);
-            }
-        }
-    }
-    const snapshot = try histogram_snapshot(rt, state, held);
-    const snapshot_held = histogram_state_of(rt, state, snapshot);
-    const snapshot_store = try histogram_store(rt, snapshot_held);
-    const snapshot_view = node_histogram.view_of(snapshot_store);
-    for (0..length) |position| {
-        snapshot_view.counts[position] -= from.counts[position];
-    }
-    hdr.reset_internal_counters(snapshot_view);
-    snapshot_store.exceeds = 0;
-    snapshot_store.ewma_mean = 0;
-    snapshot_store.ewma_variance = 0;
-    snapshot_store.ewma_error_rate = 0;
-    snapshot_store.ewma_initialized = 0;
-    assert(value_module.is_object(snapshot));
-    return snapshot;
-}
-
-//
-// Returns the percentile a percentile call gives, checked as node checks it:
-// a number, and above zero and at most one hundred, throwing
-// ERR_INVALID_ARG_TYPE or ERR_OUT_OF_RANGE where it is not.
-//
-pub fn validate_percentile(rt: *Runtime, state: Value, value: Value) Thrown!f64 {
-    assert(value_module.is_object(state));
-    if (!value_module.is_number(value)) {
-        return throw_invalid_arg_type(rt, state, "percentile", "number", value);
-    }
-    const number = value_module.to_number_unchecked(value);
-    if (!(number > 0)) {
-        return throw_out_of_range(rt, state, "percentile", "> 0 && <= 100", value);
-    }
-    if (number > 100) {
-        return throw_out_of_range(rt, state, "percentile", "> 0 && <= 100", value);
-    }
-    assert(number > 0);
-    assert(number <= 100);
-    return number;
-}
-
-//
-// percentilesAt(percentiles): a Map of each percentile in the array to the
-// value at it, keyed in ascending percentile order. The argument must be an
-// array, and each percentile is checked in index order before the Map is
-// made, as node checks them.
-//
-pub fn percentiles_at(
-    rt: *Runtime,
-    state: Value,
-    held: Value,
-    percentiles: Value,
-) Thrown!Value {
-    assert(value_module.is_object(held));
-    if (!object.is_array(percentiles)) {
-        return throw_invalid_arg_type(rt, state, "percentiles", "Array", percentiles);
-    }
-    const count = try node_shared.array_length(rt, percentiles);
-    const checked = node_shared.make_array(rt);
-    var index: u64 = 0;
-    while (index < count) : (index += 1) {
-        const item = try node_shared.array_at(rt, percentiles, index);
-        var name_buffer: [32]u8 = undefined;
-        const name = std.fmt.bufPrint(
-            &name_buffer,
-            "percentiles[{d}]",
-            .{index},
-        ) catch unreachable;
-        if (!value_module.is_number(item)) {
-            return throw_invalid_arg_type(rt, state, name, "number", item);
-        }
-        const number = value_module.to_number_unchecked(item);
-        if (!(number > 0)) {
-            return throw_out_of_range(rt, state, name, "> 0 && <= 100", item);
-        }
-        if (number > 100) {
-            return throw_out_of_range(rt, state, name, "> 0 && <= 100", item);
-        }
-        _ = try node_shared.array_push(rt, checked, item);
-    }
-    const sorted_percentiles = try sorted_number_array(rt, checked);
-    const store = try histogram_store(rt, held);
-    const view = node_histogram.view_of(store);
-    const made = try node_shared.make_map(rt);
-    index = 0;
-    while (index < count) : (index += 1) {
-        const item = try node_shared.array_at(rt, sorted_percentiles, index);
-        const percentile = value_module.to_number_unchecked(item);
-        const value = hdr.value_at_percentile(view, percentile);
-        const pair = &.{ item, number_value(@floatFromInt(value)) };
-        _ = try node_shared.call_map(rt, made, "set", pair);
-    }
-    assert(value_module.is_object(made));
-    return made;
-}
-
-//
-// Returns a copy of an array of numbers sorted from smallest to largest.
-//
-pub fn sorted_number_array(rt: *Runtime, list: Value) Thrown!Value {
-    assert(value_module.is_object(list));
-    const copy = try node_shared.array_copy(rt, list);
-    const count = try node_shared.array_length(rt, copy);
-    var index: u64 = 1;
-    while (index < count) : (index += 1) {
-        const item = try node_shared.array_at(rt, copy, index);
-        const number = value_module.to_number_unchecked(item);
-        var at = index;
-        while (at > 0) {
-            const before = try node_shared.array_at(rt, copy, at - 1);
-            if (value_module.to_number_unchecked(before) <= number) {
-                break;
-            }
-            try node_shared.array_set(rt, copy, at, before);
-            at -= 1;
-        }
-        try node_shared.array_set(rt, copy, at, item);
-    }
-    assert(try node_shared.array_length(rt, copy) == count);
-    return copy;
-}
-
-//
-// cdf(value) and ccdf(value): the fraction of the histogram's values in
-// buckets at or below the value, or above it for ccdf, as node's histogram
-// counts its buckets. The value must be a number, taken as the integer the
-// native histogram takes it as.
-//
-pub fn histogram_cdf(
-    rt: *Runtime,
-    state: Value,
-    held: Value,
-    value: Value,
-    complementary: bool,
-) Thrown!Value {
-    assert(value_module.is_object(held));
-    if (!value_module.is_number(value)) {
-        return throw_invalid_arg_type(rt, state, "value", "number", value);
-    }
-    const number = value_module.to_number_unchecked(value);
-    const store = try histogram_store(rt, held);
-    var fraction = node_histogram.cdf_of(store, hdr.to_int64(number));
-    if (complementary) {
-        fraction = 1 - fraction;
-    }
-    assert(fraction >= 0);
-    assert(fraction <= 1);
-    return number_value(fraction);
-}
-
-//
-// countAt(value): how many of the histogram's values fall in the bucket of
-// the value, as node's histogram counts it. The value must be a number,
-// taken as the integer the native histogram takes it as.
-//
-pub fn histogram_count_at(
-    rt: *Runtime,
-    state: Value,
-    held: Value,
-    value: Value,
-) Thrown!Value {
-    assert(value_module.is_object(held));
-    if (!value_module.is_number(value)) {
-        return throw_invalid_arg_type(rt, state, "value", "number", value);
-    }
-    const number = value_module.to_number_unchecked(value);
-    const store = try histogram_store(rt, held);
-    const found = hdr.count_at_value(node_histogram.view_of(store), hdr.to_int64(number));
-    assert(found >= 0);
-    return number_value(@floatFromInt(found));
-}
-
-//
-// meanCI(options): an object with no prototype of the mean and the lower and
-// upper ends of its confidence interval at the confidence options.confidence
-// gives, ninety-five percent by default, from the sample standard deviation
-// and the t value of the count, as node's gives it. The options and the
-// confidence are checked as node checks them.
-//
-pub fn histogram_mean_ci(
-    rt: *Runtime,
-    state: Value,
-    held: Value,
-    given_options: Value,
-) Thrown!Value {
-    assert(value_module.is_object(held));
-    const confidence = try confidence_option(rt, state, given_options);
-    const stats = try histogram_stats(rt, held);
-    var half_width = std.math.nan(f64);
-    if (stats.count > 1) {
-        const sample_variance = stats.stddev * stats.stddev * stats.count / (stats.count - 1);
-        const standard_error = @sqrt(sample_variance / stats.count);
-        half_width = t_value_confidence(stats.count - 1, confidence) * standard_error;
-    }
-    const made = object.create_object(rt, null_value);
-    node_shared.define_data(rt, made, "mean", number_value(stats.mean), attribute.default_data);
-    node_shared.define_data(
-        rt,
-        made,
-        "lower",
-        number_value(stats.mean - half_width),
-        attribute.default_data,
-    );
-    node_shared.define_data(
-        rt,
-        made,
-        "upper",
-        number_value(stats.mean + half_width),
-        attribute.default_data,
-    );
-    assert(value_module.is_object(made));
-    return made;
-}
-
-//
-// Returns the confidence an options argument gives, ninety-five percent by
-// default, checking the options and the confidence as node checks them: an
-// options object, a number confidence, and above zero and below one.
-//
-pub fn confidence_option(rt: *Runtime, state: Value, given_options: Value) Thrown!f64 {
-    assert(value_module.is_object(state));
-    var options = given_options;
-    if (options == undefined_value) {
-        options = object.create_plain_object(rt);
-    }
-    try validate_options_object(rt, state, options);
-    const given = try node_shared.property(rt, options, "confidence");
-    if (given == undefined_value) {
-        return 0.95;
-    }
-    const confidence = try validate_number(rt, state, given, "options.confidence");
-    if (!(confidence > 0)) {
-        return throw_out_of_range(rt, state, "options.confidence", "> 0 && < 1", given);
-    }
-    if (confidence >= 1) {
-        return throw_out_of_range(rt, state, "options.confidence", "> 0 && < 1", given);
-    }
-    assert(confidence > 0);
-    assert(confidence < 1);
-    return confidence;
-}
-
-//
-// Returns the two-sided t value for the degrees of freedom and confidence
-// given, from the t distribution as node computes it: the quantile at
-// (1 + confidence) / 2 of the distribution with those degrees of freedom.
-//
-pub fn t_value_confidence(degrees: f64, confidence: f64) f64 {
-    assert(degrees >= 1);
-    assert(confidence > 0);
-    assert(confidence < 1);
-    const value = t_quantile((1 + confidence) / 2, degrees);
-    assert(value > 0);
-    return value;
-}
-
-//
-// Returns the two-sided ninety-five percent t value for the degrees of
-// freedom given, from the t distribution.
-//
-pub fn t_value(degrees: f64) f64 {
-    assert(degrees >= 1);
-    const value = t_quantile(0.975, degrees);
-    assert(value > 0);
-    return value;
-}
-
-//
-// Returns the quantile of the t distribution with `degrees` degrees of
-// freedom at `probability`, above one half, by bisection on t_cdf between
-// zero and a bound doubled until it passes the probability.
-//
-pub fn t_quantile(probability: f64, degrees: f64) f64 {
-    assert(probability > 0.5);
-    assert(probability < 1);
-    assert(degrees >= 1);
-    var low: f64 = 0;
-    var high: f64 = 1;
-    while (t_cdf(high, degrees) < probability) {
-        low = high;
-        high *= 2;
-        assert(high < 1e15);
-    }
-    var step: u64 = 0;
-    while (step < 200) : (step += 1) {
-        const middle = (low + high) / 2;
-        if (t_cdf(middle, degrees) < probability) {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    const value = (low + high) / 2;
-    assert(value >= 0);
-    return value;
-}
-
-//
-// Returns the cumulative probability of the t distribution with `degrees`
-// degrees of freedom at `value`, which is not below zero, through the
-// regularized incomplete beta function of degrees / (degrees + value^2).
-//
-pub fn t_cdf(value: f64, degrees: f64) f64 {
-    assert(value >= 0);
-    assert(degrees >= 1);
-    const x = degrees / (degrees + value * value);
-    const beta = incomplete_beta(x, degrees / 2, 0.5);
-    const probability = 1 - beta / 2;
-    assert(probability >= 0.5);
-    assert(probability <= 1);
-    return probability;
-}
-
-//
-// Returns the regularized incomplete beta function at `x` for the parameters
-// `a` and `b`, by the continued fraction of incomplete_beta_fraction on the
-// side of x where it converges quickly, as the standard evaluation does.
-//
-pub fn incomplete_beta(x: f64, a: f64, b: f64) f64 {
-    assert(x >= 0);
-    assert(x <= 1);
-    assert(a > 0);
-    assert(b > 0);
-    if (x == 0) {
-        return 0;
-    }
-    if (x == 1) {
-        return 1;
-    }
-    const front = @exp(log_gamma(a + b) - log_gamma(a) - log_gamma(b) +
-        a * @log(x) + b * @log(1 - x));
-    var value: f64 = undefined;
-    if (x < (a + 1) / (a + b + 2)) {
-        value = front * incomplete_beta_fraction(x, a, b) / a;
-    } else {
-        value = 1 - front * incomplete_beta_fraction(1 - x, b, a) / b;
-    }
-    assert(value >= -0.001);
-    assert(value <= 1.001);
-    return value;
-}
-
-//
-// Returns the continued fraction the incomplete beta evaluation multiplies
-// by, by the modified Lentz method to a relative change below 3e-14.
-//
-pub fn incomplete_beta_fraction(x: f64, a: f64, b: f64) f64 {
-    assert(x > 0);
-    assert(x < 1);
-    assert(a > 0);
-    assert(b > 0);
-    const tiny = 1e-300;
-    var c: f64 = 1;
-    var d = 1 - (a + b) * x / (a + 1);
-    if (@abs(d) < tiny) {
-        d = tiny;
-    }
-    d = 1 / d;
-    var fraction = d;
-    var step: f64 = 1;
-    while (step <= 500) : (step += 1) {
-        const even = step * (b - step) * x / ((a + 2 * step - 1) * (a + 2 * step));
-        d = 1 + even * d;
-        if (@abs(d) < tiny) {
-            d = tiny;
-        }
-        c = 1 + even / c;
-        if (@abs(c) < tiny) {
-            c = tiny;
-        }
-        d = 1 / d;
-        fraction *= d * c;
-        const odd = -(a + step) * (a + b + step) * x /
-            ((a + 2 * step) * (a + 2 * step + 1));
-        d = 1 + odd * d;
-        if (@abs(d) < tiny) {
-            d = tiny;
-        }
-        c = 1 + odd / c;
-        if (@abs(c) < tiny) {
-            c = tiny;
-        }
-        d = 1 / d;
-        const change = d * c;
-        fraction *= change;
-        if (@abs(change - 1) < 3e-14) {
-            break;
-        }
-    }
-    assert(fraction == fraction);
-    return fraction;
-}
-
-//
-// Node's continued fraction of the regularized incomplete beta function, by Lentz's
-// modified method with its limits: values below 1e-30 lifted to it, at most 200 steps,
-// and a step within 3e-12 of one ending it.
-//
-pub fn beta_continued_fraction(a: f64, b: f64, x: f64) f64 {
-    const tiny = 1e-30;
-    const qab = a + b;
-    const qap = a + 1;
-    const qam = a - 1;
-    var c: f64 = 1;
-    var d = 1 - qab * x / qap;
-    if (@abs(d) < tiny) {
-        d = tiny;
-    }
-    d = 1 / d;
-    var h = d;
-    var m: f64 = 1;
-    while (m <= 200) : (m += 1) {
-        const m2 = 2 * m;
-        var aa = m * (b - m) * x / ((qam + m2) * (a + m2));
-        d = 1 + aa * d;
-        if (@abs(d) < tiny) {
-            d = tiny;
-        }
-        c = 1 + aa / c;
-        if (@abs(c) < tiny) {
-            c = tiny;
-        }
-        d = 1 / d;
-        h *= d * c;
-        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
-        d = 1 + aa * d;
-        if (@abs(d) < tiny) {
-            d = tiny;
-        }
-        c = 1 + aa / c;
-        if (@abs(c) < tiny) {
-            c = tiny;
-        }
-        d = 1 / d;
-        const change = d * c;
-        h *= change;
-        if (@abs(change - 1) <= 3e-12) {
-            break;
-        }
-    }
-    return h;
-}
-
-//
-// Node's regularized incomplete beta function I_x(a, b) for shapes it works out
-// exactly: the front factor from the log gamma function and the continued fraction on
-// the side of the symmetry point (a + 1) / (a + b + 2) where it converges.
-//
-pub fn regularized_incomplete_beta(a: f64, b: f64, x: f64) f64 {
-    if (x <= 0) {
-        return 0;
-    }
-    if (x >= 1) {
-        return 1;
-    }
-    const sum = a + b;
-    const log_normalization = std.math.lgamma(f64, sum) - std.math.lgamma(f64, a) -
-        std.math.lgamma(f64, b);
-    const front = @exp(log_normalization + a * @log(x) + b * @log(1 - x));
-    if (x < (a + 1) / (sum + 2)) {
-        return front * beta_continued_fraction(a, b, x) / a;
-    }
-    return 1 - front * beta_continued_fraction(b, a, 1 - x) / b;
-}
-
-//
-// Node's binomial distribution function P(X <= k) for X ~ Binomial(n, p), through
-// I_{1-p}(n - k, k + 1).
-//
-pub fn binomial_cdf(k: i64, n: i64, p: f64) f64 {
-    if (k < 0) {
-        return 0;
-    }
-    if (k >= n) {
-        return 1;
-    }
-    return regularized_incomplete_beta(@floatFromInt(n - k), @floatFromInt(k + 1), 1 - p);
-}
-
-//
-// Node's Student's t distribution function P(T <= t) for `degrees` degrees of freedom,
-// through I_x(1/2, df/2) where t squared is below df and I_x(df/2, 1/2) elsewhere.
-//
-pub fn student_t_cdf(t: f64, degrees: f64) f64 {
-    const squared = t * t;
-    const denominator = degrees + squared;
-    if (squared < degrees) {
-        const ibeta = regularized_incomplete_beta(0.5, degrees / 2, squared / denominator);
-        if (t >= 0) {
-            return 0.5 + 0.5 * ibeta;
-        }
-        return 0.5 - 0.5 * ibeta;
-    }
-    const ibeta = regularized_incomplete_beta(degrees / 2, 0.5, degrees / denominator);
-    if (t >= 0) {
-        return 1 - 0.5 * ibeta;
-    }
-    return 0.5 * ibeta;
-}
-
-//
-// Node's positive t quantile for an upper-tail probability `p`: a bound doubled from one
-// until the lower tail at its negative falls to p, then 100 bisection steps.
-//
-pub fn student_t_upper_quantile(p: f64, degrees: f64) f64 {
-    var low: f64 = 0;
-    var high: f64 = 1;
-    while (student_t_cdf(-high, degrees) > p) {
-        high *= 2;
-    }
-    var step: u32 = 0;
-    while (step < 100) : (step += 1) {
-        const middle = (low + high) / 2;
-        if (student_t_cdf(-middle, degrees) > p) {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    return (low + high) / 2;
-}
-
-//
-// Returns the natural logarithm of the gamma function at `value`, above
-// zero, by the Lanczos approximation with the reflection formula below one
-// half.
-//
-pub fn log_gamma(value: f64) f64 {
-    assert(value > 0);
-    const coefficients = [_]f64{
-        0.99999999999980993, 676.5203681218851, -1259.1392167224028,
-        771.32342877765313, -176.61502916214059, 12.507343278686905,
-        -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7,
-    };
-    if (value < 0.5) {
-        const reflected = @log(std.math.pi) - @log(@sin(std.math.pi * value)) -
-            log_gamma(1 - value);
-        assert(reflected == reflected);
-        return reflected;
-    }
-    const shifted = value - 1;
-    var sum = coefficients[0];
-    var index: usize = 1;
-    while (index < coefficients.len) : (index += 1) {
-        sum += coefficients[index] / (shifted + @as(f64, @floatFromInt(index)));
-    }
-    const t = shifted + 7.5;
-    const result = 0.5 * @log(2 * std.math.pi) + (shifted + 0.5) * @log(t) - t + @log(sum);
-    assert(result == result);
-    return result;
-}
-
-//
-// percentileCI(percentile, options): an object with no prototype of the
-// value at the percentile and the lower and upper values of its confidence
-// interval at the confidence options.confidence gives, taken from the order
-// statistics around the percentile count. The percentile is checked before
-// the options, as node checks them.
-//
-pub fn histogram_percentile_ci(
-    rt: *Runtime,
-    state: Value,
-    held: Value,
-    call: *const NativeCall,
-) Thrown!Value {
-    assert(value_module.is_object(held));
-    const percentile = try validate_percentile(rt, state, argument(call, 0));
-    const confidence = try confidence_option(rt, state, argument(call, 1));
-    const store = try histogram_store(rt, held);
-    const view = node_histogram.view_of(store);
-    const at: f64 = @floatFromInt(hdr.value_at_percentile(view, percentile));
-    var lower = at;
-    var upper = at;
-    const n = store.header.total_count;
-    if (n >= 2) {
-        // Node's order statistics: the lower rank is the largest j whose binomial
-        // probability of fewer than j values below the percentile is at most alpha / 2,
-        // and the upper rank the smallest k whose is at least 1 - alpha / 2, each found
-        // by binary search over [0, n].
-        const p = percentile / 100.0;
-        const alpha = 1 - confidence;
-        var low: i64 = 0;
-        var high: i64 = n;
-        while (low < high) {
-            const middle = low + @divTrunc(high - low + 1, 2);
-            if (binomial_cdf(middle - 1, n, p) <= alpha / 2) {
-                low = middle;
-            } else {
-                high = middle - 1;
-            }
-        }
-        const count: f64 = @floatFromInt(n);
-        const lower_percentile = @as(f64, @floatFromInt(low)) / count * 100.0;
-        low = 0;
-        high = n;
-        while (low < high) {
-            const middle = low + @divTrunc(high - low, 2);
-            if (binomial_cdf(middle - 1, n, p) >= 1 - alpha / 2) {
-                high = middle;
-            } else {
-                low = middle + 1;
-            }
-        }
-        const upper_percentile = @as(f64, @floatFromInt(low)) / count * 100.0;
-        lower = @floatFromInt(hdr.value_at_percentile(view, lower_percentile));
-        upper = @floatFromInt(hdr.value_at_percentile(view, upper_percentile));
-    }
-    const made = object.create_object(rt, null_value);
-    node_shared.define_data(rt, made, "value", number_value(at), attribute.default_data);
-    node_shared.define_data(rt, made, "lower", number_value(lower), attribute.default_data);
-    node_shared.define_data(rt, made, "upper", number_value(upper), attribute.default_data);
-    assert(lower <= upper);
-    return made;
-}
-
-//
-// burnRate(sloTarget): the exponentially weighted error rate over the
-// error budget the service level objective target leaves, 1 - sloTarget,
-// which must be above zero and below one, as node's gives it. A histogram
-// with no weighted error rate gives zero.
-//
-pub fn histogram_burn_rate(
-    rt: *Runtime,
-    state: Value,
-    held: Value,
-    value: Value,
-) Thrown!Value {
-    assert(value_module.is_object(held));
-    if (!value_module.is_number(value)) {
-        return throw_invalid_arg_type(rt, state, "sloTarget", "number", value);
-    }
-    const number = value_module.to_number_unchecked(value);
-    if (!(number > 0)) {
-        return throw_out_of_range(rt, state, "sloTarget", "> 0 && < 1", value);
-    }
-    if (number >= 1) {
-        return throw_out_of_range(rt, state, "sloTarget", "> 0 && < 1", value);
-    }
-    const store = try histogram_store(rt, held);
-    var error_rate: f64 = 0;
-    if (store.ewma_initialized != 0) {
-        error_rate = store.ewma_error_rate;
-    }
-    assert(number > 0);
-    assert(number < 1);
-    return number_value(error_rate / (1 - number));
-}
-
-//
-// linearBuckets(stepSize): a Map of each bucket's upper end to how many
-// values fall in it, the buckets stepping by stepSize from the smallest
-// value's bucket, as node's gives it. The step size is checked as a record
-// value above zero.
-//
-pub fn histogram_linear_buckets(
-    rt: *Runtime,
-    state: Value,
-    held: Value,
-    step: Value,
-) Thrown!Value {
-    assert(value_module.is_object(held));
-    const step_size = try validate_bucket_size(rt, state, step, "stepSize");
-    const sorted = try sorted_values_slice(rt, held);
-    defer free_values_slice(rt, sorted);
-    const made = try node_shared.make_map(rt);
-    // HdrHistogram's linear iterator, which node walks, reports every step from the first
-    // up to the one holding the largest value, the empty ones with a count of zero.
-    var index: usize = 0;
-    var bucket = step_size;
-    while (index < sorted.len) {
-        var count: f64 = 0;
-        while (index < sorted.len and sorted[index] <= bucket) {
-            count += 1;
-            index += 1;
-        }
-        const pair = &.{ number_value(bucket), number_value(count) };
-        _ = try node_shared.call_map(rt, made, "set", pair);
-        bucket += step_size;
-    }
-    assert(value_module.is_object(made));
-    return made;
-}
-
-//
-// logBuckets(firstBucket, logBase): a Map of each bucket's upper end to how
-// many values fall in it, the buckets growing by logBase from firstBucket,
-// as node's gives it.
-//
-pub fn histogram_log_buckets(
-    rt: *Runtime,
-    state: Value,
-    held: Value,
-    call: *const NativeCall,
-) Thrown!Value {
-    assert(value_module.is_object(held));
-    const first = try validate_bucket_size(rt, state, argument(call, 0), "firstBucket");
-    const base_value = argument(call, 1);
-    const base = try validate_number(rt, state, base_value, "base");
-    if (base <= 1) {
-        return throw_out_of_range(rt, state, "base", "> 1", base_value);
-    }
-    if (std.math.isNan(base)) {
-        return node_shared.make_map(rt);
-    }
-    const sorted = try sorted_values_slice(rt, held);
-    defer free_values_slice(rt, sorted);
-    const made = try node_shared.make_map(rt);
-    var bucket = first;
-    var index: usize = 0;
-    // As the linear buckets, every bucket from the first up to the one holding the largest
-    // value is reported, the empty ones with a count of zero, as HdrHistogram's log
-    // iterator gives them.
-    while (index < sorted.len) {
-        var count: f64 = 0;
-        while (index < sorted.len) {
-            if (sorted[index] > bucket) {
-                break;
-            }
-            count += 1;
-            index += 1;
-        }
-        const pair = &.{ number_value(bucket), number_value(count) };
-        _ = try node_shared.call_map(rt, made, "set", pair);
-        bucket *= base;
-    }
-    assert(base > 1);
-    return made;
-}
-
-//
-// Returns a bucket size argument, checked as node checks it: a number, an
-// integer, and from one to the largest safe integer.
-//
-pub fn validate_bucket_size(
-    rt: *Runtime,
-    state: Value,
-    value: Value,
-    name: []const u8,
-) Thrown!f64 {
-    assert(name.len > 0);
-    if (!value_module.is_number(value)) {
-        return throw_invalid_arg_type(rt, state, name, "number", value);
-    }
-    const range = ">= 1 && <= 9007199254740991";
-    const number = try validate_integer(rt, state, value, name, 1, 9007199254740991.0, range);
-    assert(number >= 1);
-    return number;
-}
-
-//
-// A comparison of this histogram with another, named by `name`: ksTest gives
-// the largest difference between the two cumulative distributions, welchTest
-// gives Welch's t test of the means, mannWhitneyTest gives the Mann-Whitney
-// U test, and cohensD and cliffsD give the effect sizes. The other value
-// must be a histogram, throwing ERR_INVALID_ARG_TYPE where it is not. The
-// p-values come from the normal approximation.
-//
-pub fn histogram_compare(
-    rt: *Runtime,
-    state: Value,
-    held: Value,
-    call: *const NativeCall,
-    name: []const u8,
-) Thrown!Value {
-    assert(name.len > 0);
-    const other = argument(call, 0);
-    if (!try is_histogram(rt, state, other)) {
-        return throw_invalid_arg_type(rt, state, "other", "Histogram", other);
-    }
-    const other_held = histogram_state_of(rt, state, other);
-    const mine = try sorted_values_slice(rt, held);
-    defer free_values_slice(rt, mine);
-    const theirs = try sorted_values_slice(rt, other_held);
-    defer free_values_slice(rt, theirs);
-    if (std.mem.eql(u8, name, "ksTest")) {
-        return number_value(ks_statistic(mine, theirs));
-    }
-    if (std.mem.eql(u8, name, "cliffsD")) {
-        return number_value(cliffs_delta(mine, theirs));
-    }
-    const my_stats = try histogram_stats(rt, held);
-    const their_stats = try histogram_stats(rt, other_held);
-    if (std.mem.eql(u8, name, "cohensD")) {
-        return number_value(cohens_d(my_stats, their_stats));
-    }
-    if (std.mem.eql(u8, name, "mannWhitneyTest")) {
-        return mann_whitney(rt, mine, theirs);
-    }
-    const confidence = try confidence_option(rt, state, argument(call, 1));
-    return welch_test(rt, my_stats, their_stats, confidence);
-}
-
-//
-// Returns the Kolmogorov-Smirnov statistic of two sorted value lists: the
-// largest difference between their cumulative fractions.
-//
-pub fn ks_statistic(mine: []const f64, theirs: []const f64) f64 {
-    assert(mine.len <= 0xffff_ffff);
-    assert(theirs.len <= 0xffff_ffff);
-    if (mine.len == 0 or theirs.len == 0) {
-        return 0;
-    }
-    var largest: f64 = 0;
-    var my_index: usize = 0;
-    var their_index: usize = 0;
-    while (my_index < mine.len or their_index < theirs.len) {
-        var next = std.math.inf(f64);
-        if (my_index < mine.len) {
-            next = @min(next, mine[my_index]);
-        }
-        if (their_index < theirs.len) {
-            next = @min(next, theirs[their_index]);
-        }
-        while (my_index < mine.len and mine[my_index] <= next) {
-            my_index += 1;
-        }
-        while (their_index < theirs.len and theirs[their_index] <= next) {
-            their_index += 1;
-        }
-        const difference = @abs(
-            @as(f64, @floatFromInt(my_index)) / @as(f64, @floatFromInt(mine.len)) -
-                @as(f64, @floatFromInt(their_index)) / @as(f64, @floatFromInt(theirs.len)),
-        );
-        if (difference > largest) {
-            largest = difference;
-        }
-    }
-    assert(largest >= 0);
-    assert(largest <= 1);
-    return largest;
-}
-
-//
-// Returns Cliff's delta of two value lists: how much oftener a value of the
-// first list is greater than a value of the second than the other way round,
-// from -1 to 1.
-//
-pub fn cliffs_delta(mine: []const f64, theirs: []const f64) f64 {
-    assert(mine.len <= 0xffff_ffff);
-    assert(theirs.len <= 0xffff_ffff);
-    if (mine.len == 0 or theirs.len == 0) {
-        return 0;
-    }
-    var greater: f64 = 0;
-    var less: f64 = 0;
-    for (mine) |my_value| {
-        for (theirs) |their_value| {
-            if (my_value > their_value) {
-                greater += 1;
-            }
-            if (my_value < their_value) {
-                less += 1;
-            }
-        }
-    }
-    const pairs = @as(f64, @floatFromInt(mine.len)) * @as(f64, @floatFromInt(theirs.len));
-    const delta = (greater - less) / pairs;
-    assert(delta >= -1);
-    assert(delta <= 1);
-    return delta;
-}
-
-//
-// Returns Cohen's d of two histograms' statistics: the difference of the
-// means over the pooled standard deviation.
-//
-pub fn cohens_d(mine: HistogramStats, theirs: HistogramStats) f64 {
-    assert(mine.count >= 0);
-    assert(theirs.count >= 0);
-    if (mine.count < 2 or theirs.count < 2) {
-        return 0;
-    }
-    const my_variance = mine.stddev * mine.stddev * mine.count / (mine.count - 1);
-    const their_variance = theirs.stddev * theirs.stddev * theirs.count / (theirs.count - 1);
-    const pooled = @sqrt(
-        ((mine.count - 1) * my_variance + (theirs.count - 1) * their_variance) /
-            (mine.count + theirs.count - 2),
-    );
-    if (pooled == 0) {
-        return 0;
-    }
-    const result = @abs(mine.mean - theirs.mean) / pooled;
-    assert(result >= 0);
-    return result;
-}
-
-//
-// Makes the Mann-Whitney U test result of two value lists: the U statistic,
-// its z score and the p-value from the normal approximation, in node's
-// object fields.
-//
-pub fn mann_whitney(rt: *Runtime, mine: []const f64, theirs: []const f64) Thrown!Value {
-    assert(mine.len <= 0xffff_ffff);
-    assert(theirs.len <= 0xffff_ffff);
-    var wins: f64 = 0;
-    for (mine) |my_value| {
-        for (theirs) |their_value| {
-            if (my_value > their_value) {
-                wins += 1;
-            }
-            if (my_value == their_value) {
-                wins += 0.5;
-            }
-        }
-    }
-    const my_count: f64 = @floatFromInt(mine.len);
-    const their_count: f64 = @floatFromInt(theirs.len);
-    const u_statistic = wins;
-    var z_score: f64 = 0;
-    if (my_count > 0 and their_count > 0) {
-        const mean_u = my_count * their_count / 2;
-        const spread = @sqrt(my_count * their_count * (my_count + their_count + 1) / 12);
-        if (spread > 0) {
-            z_score = (u_statistic - mean_u) / spread;
-        }
-    }
-    const made = object.create_object(rt, null_value);
-    node_shared.define_data(
-        rt,
-        made,
-        "uStatistic",
-        number_value(u_statistic),
-        attribute.default_data,
-    );
-    node_shared.define_data(rt, made, "zScore", number_value(z_score), attribute.default_data);
-    node_shared.define_data(
-        rt,
-        made,
-        "pValue",
-        number_value(normal_p_value(z_score)),
-        attribute.default_data,
-    );
-    assert(u_statistic >= 0);
-    return made;
-}
-
-//
-// Makes Welch's t test result of two histograms' statistics: the t
-// statistic, the degrees of freedom, the p-value from the normal
-// approximation, and the confidence interval of the difference of the means,
-// in node's object fields.
-//
-pub fn welch_test(
-    rt: *Runtime,
-    mine: HistogramStats,
-    theirs: HistogramStats,
-    confidence: f64,
-) Thrown!Value {
-    assert(mine.count >= 0);
-    assert(theirs.count >= 0);
-    var t_statistic: f64 = 0;
-    var degrees: f64 = 0;
-    var difference: f64 = 0;
-    var half_width: f64 = 0;
-    var p_value: f64 = 1;
-    if (mine.count > 1 and theirs.count > 1) {
-        const my_variance = mine.stddev * mine.stddev * mine.count / (mine.count - 1);
-        const their_variance = theirs.stddev * theirs.stddev * theirs.count / (theirs.count - 1);
-        const my_term = my_variance / mine.count;
-        const their_term = their_variance / theirs.count;
-        const spread = @sqrt(my_term + their_term);
-        difference = mine.mean - theirs.mean;
-        if (spread > 0) {
-            t_statistic = difference / spread;
-            degrees = (my_term + their_term) * (my_term + their_term) /
-                (my_term * my_term / (mine.count - 1) +
-                    their_term * their_term / (theirs.count - 1));
-            p_value = 2 * student_t_cdf(-@abs(t_statistic), degrees);
-            half_width = student_t_upper_quantile((1 - confidence) / 2, degrees) * spread;
-        }
-    }
-    const made = object.create_object(rt, null_value);
-    node_shared.define_data(
-        rt,
-        made,
-        "tStatistic",
-        number_value(t_statistic),
-        attribute.default_data,
-    );
-    node_shared.define_data(
-        rt,
-        made,
-        "degreesOfFreedom",
-        number_value(degrees),
-        attribute.default_data,
-    );
-    node_shared.define_data(
-        rt,
-        made,
-        "pValue",
-        number_value(p_value),
-        attribute.default_data,
-    );
-    const interval = object.create_object(rt, null_value);
-    node_shared.define_data(
-        rt,
-        interval,
-        "lower",
-        number_value(difference - half_width),
-        attribute.default_data,
-    );
-    node_shared.define_data(
-        rt,
-        interval,
-        "upper",
-        number_value(difference + half_width),
-        attribute.default_data,
-    );
-    node_shared.define_data(rt, made, "confidenceInterval", interval, attribute.default_data);
-    assert(t_statistic >= 0);
-    return made;
-}
-
-//
-// Returns the two-sided p-value of a z score under the normal distribution,
-// by the error function approximation node uses for its statistics.
-//
-pub fn normal_p_value(z_score: f64) f64 {
-    assert(z_score == z_score or std.math.isNan(z_score));
-    const x = @abs(z_score) / @sqrt(2.0);
-    const t = 1.0 / (1.0 + 0.3275911 * x);
-    const polynomial = t * (0.254829592 + t * (-0.284496736 +
-        t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
-    const erf = 1.0 - polynomial * @exp(-x * x);
-    const result = 1.0 - erf;
-    assert(result >= 0);
-    assert(result <= 1);
-    return result;
-}
-
-//
-// export(): the histogram's settings and bucket values as a Uint8Array,
-// which importHistogram reads back. The bytes hold a text form this module
-// writes and reads: the lowest, highest and figures, then each recorded
-// bucket's middle value as many times as its count, separated by commas,
-// where node's bytes hold its bucket counts in its own form, so a
-// histogram exported by node is not read here and the other way round.
-//
-pub fn histogram_export(rt: *Runtime, held: Value) Thrown!Value {
-    assert(value_module.is_object(held));
-    const store = try histogram_store(rt, held);
-    var buffer: [96]u8 = undefined;
-    const header_text = std.fmt.bufPrint(
-        &buffer,
-        "{d},{d},{d};",
-        .{
-            store.header.lowest_discernible_value,
-            store.header.highest_trackable_value,
-            store.header.significant_figures,
-        },
-    ) catch unreachable;
-    var full = text(rt, header_text);
-    const view = node_histogram.view_of(store);
-    var iter = hdr.Iter.init_recorded(view);
-    var first = true;
-    while (iter.next()) {
-        const middle = hdr.median_equivalent_value(view.header, iter.value);
-        var copies: i64 = 0;
-        while (copies < iter.count) : (copies += 1) {
-            if (!first) {
-                full = try string.concat(rt, full, text(rt, ","));
-            }
-            first = false;
-            var value_buffer: [32]u8 = undefined;
-            const value_text = std.fmt.bufPrint(&value_buffer, "{d}", .{middle}) catch unreachable;
-            full = try string.concat(rt, full, text(rt, value_text));
-        }
-    }
-    const constructor = try node_shared.read_global(rt, "Uint8Array");
-    const made = try function.construct(
-        rt,
-        constructor,
-        &.{number_value(@floatFromInt(string.length_of(full)))},
-        constructor,
-    );
-    const units = string.units_of(rt, full);
-    var index: u64 = 0;
-    while (index < string.units_length(units)) : (index += 1) {
-        const unit: f64 = @floatFromInt(string.unit_at(units, @intCast(index)));
-        try set_typed_array_at(rt, made, index, unit);
-    }
-    assert(value_module.is_object(made));
-    return made;
-}
-
-//
-// Returns the text of numbers joined by commas, converting each as a
-// template substitution does.
-//
-pub fn join_numbers_text(rt: *Runtime, numbers: []const f64) Thrown!Value {
-    assert(numbers.len > 0);
-    var made = text(rt, "");
-    for (numbers, 0..) |number, index| {
-        if (index > 0) {
-            made = try string.concat(rt, made, text(rt, ","));
-        }
-        const number_text = try conversions.to_string(rt, number_value(number));
-        made = try string.concat(rt, made, number_text);
-    }
-    assert(value_module.is_string(made));
-    return made;
-}
-
-//
-// qrde(options): a promise of the quantile representation of the histogram:
-// the probabilities, the quantile at each, the density of each interval
-// between them, the count as a bigint, the bucket count, the corrections
-// and the dequantize form, in a null-prototype object with Float64Arrays,
-// as node's gives it. The options are checked as node checks them: bins or
-// probabilities, not both, the probabilities from zero to one and strictly
-// increasing, the dequantize form one of none, hdr and all, and cache a
-// boolean. The quantiles are read from the values by interpolation where
-// node's come from its buckets, and the cache option is not kept, as jsn
-// works the representation out at each call.
-//
-pub fn histogram_qrde(
-    rt: *Runtime,
-    state: Value,
-    held: Value,
-    given_options: Value,
-) Thrown!Value {
-    assert(value_module.is_object(held));
-    var options = given_options;
-    if (options == undefined_value) {
-        options = object.create_plain_object(rt);
-    }
-    try validate_options_object(rt, state, options);
-    const given_bins = try node_shared.property(rt, options, "bins");
-    const given_probabilities = try node_shared.property(rt, options, "probabilities");
-    const given_dequantize = try node_shared.property(rt, options, "dequantize");
-    const given_cache = try node_shared.property(rt, options, "cache");
-    if (given_bins != undefined_value) {
-        if (given_probabilities != undefined_value) {
-            const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_VALUE");
-            const reason = text(rt, "must specify only one of \"bins\" or \"probabilities\"");
-            return node_shared.throw_node_error(
-                rt,
-                constructor,
-                &.{ text(rt, "options"), options, reason },
-            );
-        }
-    }
-    const probabilities_list = node_shared.make_array(rt);
-    if (given_probabilities != undefined_value) {
-        if (!object.is_array(given_probabilities)) {
-            return throw_invalid_arg_type(
-                rt,
-                state,
-                "options.probabilities",
-                "Array",
-                given_probabilities,
-            );
-        }
-        const count = try node_shared.array_length(rt, given_probabilities);
-        if (count < 2 or count > 1001) {
-            return throw_out_of_range(
-                rt,
-                state,
-                "options.probabilities",
-                ">= 2 && <= 1001",
-                given_probabilities,
-            );
-        }
-        var previous: f64 = -1;
-        var index: u64 = 0;
-        while (index < count) : (index += 1) {
-            const item = try node_shared.array_at(rt, given_probabilities, index);
-            var name_buffer: [40]u8 = undefined;
-            const name = std.fmt.bufPrint(
-                &name_buffer,
-                "options.probabilities[{d}]",
-                .{index},
-            ) catch unreachable;
-            const probability = try validate_number(rt, state, item, name);
-            if (!(probability >= 0)) {
-                return throw_out_of_range(rt, state, name, ">= 0 && <= 1", item);
-            }
-            if (probability > 1) {
-                return throw_out_of_range(rt, state, name, ">= 0 && <= 1", item);
-            }
-            if (probability <= previous) {
-                const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_VALUE");
-                const reason = text(rt, "probabilities must be strictly increasing");
-                return node_shared.throw_node_error(
-                    rt,
-                    constructor,
-                    &.{ text(rt, "options.probabilities"), given_probabilities, reason },
-                );
-            }
-            previous = probability;
-            _ = try node_shared.array_push(rt, probabilities_list, item);
-        }
-        const first = try node_shared.array_at(rt, probabilities_list, 0);
-        const last = try node_shared.array_at(rt, probabilities_list, count - 1);
-        if (value_module.to_number_unchecked(first) != 0) {
-            const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_VALUE");
-            const reason = text(rt, "probabilities must start at 0 and end at 1");
-            return node_shared.throw_node_error(
-                rt,
-                constructor,
-                &.{ text(rt, "options.probabilities"), given_probabilities, reason },
-            );
-        }
-        if (value_module.to_number_unchecked(last) != 1) {
-            const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_VALUE");
-            const reason = text(rt, "probabilities must start at 0 and end at 1");
-            return node_shared.throw_node_error(
-                rt,
-                constructor,
-                &.{ text(rt, "options.probabilities"), given_probabilities, reason },
-            );
-        }
-    } else {
-        var bins: f64 = 100;
-        if (given_bins != undefined_value) {
-            bins = try validate_integer(
-                rt,
-                state,
-                given_bins,
-                "options.bins",
-                1,
-                1000,
-                ">= 1 && <= 1000",
-            );
-        }
-        const bin_count: u64 = @intFromFloat(bins);
-        var index: u64 = 0;
-        while (index <= bin_count) : (index += 1) {
-            const probability = @as(f64, @floatFromInt(index)) / bins;
-            _ = try node_shared.array_push(rt, probabilities_list, number_value(probability));
-        }
-    }
-    var dequantize = text(rt, "hdr");
-    if (given_dequantize != undefined_value) {
-        var known = false;
-        if (value_module.is_string(given_dequantize)) {
-            const forms = [_][]const u8{ "none", "hdr", "all" };
-            for (forms) |form| {
-                if (string.equals_latin1(rt, given_dequantize, form)) {
-                    known = true;
-                }
-            }
-        }
-        if (!known) {
-            const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_VALUE");
-            const reason = text(rt, "must be one of \"none\", \"hdr\" or \"all\"");
-            return node_shared.throw_node_error(
-                rt,
-                constructor,
-                &.{ text(rt, "options.dequantize"), given_dequantize, reason },
-            );
-        }
-        dequantize = given_dequantize;
-    }
-    if (given_cache != undefined_value) {
-        if (!value_module.is_boolean(given_cache)) {
-            return throw_invalid_arg_type(
-                rt,
-                state,
-                "options.cache",
-                "boolean",
-                given_cache,
-            );
-        }
-    }
-    const sorted = try sorted_values_slice(rt, held);
-    defer free_values_slice(rt, sorted);
-    const probability_count = try node_shared.array_length(rt, probabilities_list);
-    const probabilities = try make_float64_array(rt, probability_count);
-    const quantiles = try make_float64_array(rt, probability_count);
-    const densities = try make_float64_array(rt, probability_count - 1);
-    var index: u64 = 0;
-    while (index < probability_count) : (index += 1) {
-        const item = try node_shared.array_at(rt, probabilities_list, index);
-        const probability = value_module.to_number_unchecked(item);
-        try set_typed_array_at(rt, probabilities, index, probability);
-        const quantile = interpolated_quantile(sorted, probability);
-        try set_typed_array_at(rt, quantiles, index, quantile);
-        if (index + 1 < probability_count) {
-            const next_item = try node_shared.array_at(rt, probabilities_list, index + 1);
-            const next_probability = value_module.to_number_unchecked(next_item);
-            const next = interpolated_quantile(sorted, next_probability);
-            var density: f64 = 0;
-            if (next > quantile) {
-                density = (next_probability - probability) / (next - quantile);
-            }
-            try set_typed_array_at(rt, densities, index, density);
-        }
-    }
-    const made = object.create_object(rt, null_value);
-    node_shared.define_data(rt, made, "probabilities", probabilities, attribute.default_data);
-    node_shared.define_data(rt, made, "quantiles", quantiles, attribute.default_data);
-    node_shared.define_data(rt, made, "densities", densities, attribute.default_data);
-    const count: f64 = @floatFromInt(sorted.len);
-    const count_value = bigint.from_number(rt, count);
-    node_shared.define_data(rt, made, "count", count_value, attribute.default_data);
-    node_shared.define_data(rt, made, "bucketCount", number_value(count), attribute.default_data);
-    node_shared.define_data(rt, made, "corrections", number_value(0), attribute.default_data);
-    node_shared.define_data(rt, made, "dequantize", dequantize, attribute.default_data);
-    const promise_constructor = try node_shared.read_global(rt, "Promise");
-    const resolved = try node_shared.call_method(rt, promise_constructor, "resolve", &.{made});
-    assert(value_module.is_object(resolved));
-    return resolved;
-}
-
-//
-// Returns the quantile of sorted values at a probability from zero to one,
-// interpolating between the values around it.
-//
-pub fn interpolated_quantile(sorted: []const f64, probability: f64) f64 {
-    assert(probability >= 0);
-    assert(probability <= 1);
-    if (sorted.len == 0) {
-        return 0;
-    }
-    if (sorted.len == 1) {
-        return sorted[0];
-    }
-    const position = probability * @as(f64, @floatFromInt(sorted.len - 1));
-    const below: usize = @intFromFloat(@floor(position));
-    const above = @min(below + 1, sorted.len - 1);
-    const fraction = position - @floor(position);
-    const result = sorted[below] + fraction * (sorted[above] - sorted[below]);
-    assert(result >= sorted[0]);
-    return result;
-}
-
-//
-// Makes a Float64Array of the given length, zero filled.
-//
-pub fn make_float64_array(rt: *Runtime, length: u64) Thrown!Value {
-    assert(length <= 0xffff_ffff);
-    const constructor = try node_shared.read_global(rt, "Float64Array");
-    const made = try function.construct(
-        rt,
-        constructor,
-        &.{number_value(@floatFromInt(length))},
-        constructor,
-    );
-    assert(value_module.is_object(made));
-    return made;
-}
-
-//
-// Stores a number at an index of a typed array.
-//
-pub fn set_typed_array_at(rt: *Runtime, target: Value, index: u64, number: f64) Thrown!void {
-    assert(value_module.is_object(target));
-    assert(index <= 0xffff_ffff);
-    try object.set_property(rt, target, object.index_key(@intCast(index)), number_value(number));
-    const read_back = try object.get_property(rt, target, object.index_key(@intCast(index)));
-    assert(value_module.is_number(read_back));
-}
-
-//
-// toJSON(): an object of the histogram's readings in node's order, count,
-// min, max, mean, exceeds, stddev, skewness, kurtosis, the exponentially
-// weighted readings, and the percentiles as an object keyed by percentile,
-// each read from the object it is called on as node reads them, with no
-// check that it is a histogram.
-//
-pub fn histogram_to_json(rt: *Runtime, state: Value, instance: Value) Thrown!Value {
-    assert(instance != value_module.empty_value);
-    _ = state;
-    const made = object.create_plain_object(rt);
-    const fields = [_][]const u8{
-        "count", "min", "max", "mean", "exceeds", "stddev", "skewness",
-        "kurtosis", "ewmaMean", "ewmaStddev", "ewmaErrorRate",
-    };
-    for (fields) |name| {
-        const value = try node_shared.property(rt, instance, name);
-        node_shared.define_data(rt, made, name, value, attribute.default_data);
-    }
-    const percentiles = try node_shared.property(rt, instance, "percentiles");
-    const object_constructor = try node_shared.read_global(rt, "Object");
-    const percentile_object = try node_shared.call_method(
-        rt,
-        object_constructor,
-        "fromEntries",
-        &.{percentiles},
-    );
-    node_shared.define_data(rt, made, "percentiles", percentile_object, attribute.default_data);
-    assert(value_module.is_object(made));
-    return made;
-}
-
-//
-// The messaging clone method of a histogram: an object holding the data and
-// the deserialize information node gives for a structured clone, the handle
-// the histogram holds and the cloned class name for its kind. jsn's
-// structuredClone does not call it, so a histogram cannot be cloned with
-// structuredClone in jsn, as docs/perf-hooks.md explains.
-//
-pub fn histogram_clone_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    const held = try this_histogram(rt, state, call.this);
-    const kind = try field(rt, held, "kind");
-    const data = object.create_plain_object(rt);
-    const handle_symbol = try node_shared.state_get(rt, state, "handleSymbol");
-    const handle = try object.get_property(rt, call.this, handle_symbol);
-    node_shared.define_data(rt, data, "handle", handle, attribute.default_data);
-    const made = object.create_plain_object(rt);
-    node_shared.define_data(rt, made, "data", data, attribute.default_data);
-    var info: []const u8 = "internal/histogram:ClonedHistogram";
-    if (string.equals_latin1(rt, kind, "recordable")) {
-        info = "internal/histogram:ClonedRecordableHistogram";
-    }
-    node_shared.define_data(
-        rt,
-        made,
-        "deserializeInfo",
-        text(rt, info),
-        attribute.default_data,
-    );
-    assert(value_module.is_object(made));
-    return made;
-}
-
-//
-// The messaging deserialize method of a histogram: reads the handle from the
-// data it is given, throwing where the data is undefined, and returns
-// undefined, as node's does. The histogram keeps the values it holds,
-// because jsn's structuredClone does not call it.
-//
-pub fn histogram_deserialize_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    _ = try this_histogram(rt, state, call.this);
-    const data = argument(call, 0);
-    if (data == undefined_value) {
-        const message = "Cannot destructure property 'handle' of 'undefined' as it is undefined.";
-        return errors.throw_type_error(rt, message);
-    }
-    if (data == null_value) {
-        const message = "Cannot destructure property 'handle' of 'null' as it is null.";
-        return errors.throw_type_error(rt, message);
-    }
-    _ = try node_shared.property(rt, data, "handle");
-    assert(value_module.is_object(state));
-    return undefined_value;
-}
-
-//
-// The inspect method of a histogram: the Histogram name and an object of its
-// readings inspected, as node gives it. The percentiles stay a Map, as
-// node's inspect shows them.
-//
-pub fn histogram_inspect_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    const held = try this_histogram(rt, state, call.this);
-    const stats = try histogram_stats(rt, held);
-    const made = object.create_plain_object(rt);
-    node_shared.define_data(rt, made, "min", number_value(stats.min), attribute.default_data);
-    node_shared.define_data(rt, made, "max", number_value(stats.max), attribute.default_data);
-    node_shared.define_data(rt, made, "mean", number_value(stats.mean), attribute.default_data);
-    const store = try histogram_store(rt, held);
-    const exceeds = number_value(@floatFromInt(store.exceeds));
-    node_shared.define_data(rt, made, "exceeds", exceeds, attribute.default_data);
-    node_shared.define_data(
-        rt,
-        made,
-        "stddev",
-        number_value(stats.stddev),
-        attribute.default_data,
-    );
-    node_shared.define_data(
-        rt,
-        made,
-        "skewness",
-        number_value(stats.skewness),
-        attribute.default_data,
-    );
-    node_shared.define_data(
-        rt,
-        made,
-        "kurtosis",
-        number_value(stats.kurtosis),
-        attribute.default_data,
-    );
-    node_shared.define_data(rt, made, "count", number_value(stats.count), attribute.default_data);
-    const percentiles = try percentiles_map(rt, state, held, false);
-    node_shared.define_data(rt, made, "percentiles", percentiles, attribute.default_data);
-    assert(value_module.is_object(made));
-    return format_inspect(rt, call, "Histogram", made, false);
-}
-
-//
-// enable() of an event loop delay histogram: starts the interval timer that
-// records the delay, unreferenced so it does not keep the program running,
-// and gives true where it started and false where it was already enabled, as
-// node's does.
-//
-pub fn enable_eld(rt: *Runtime, state: Value, instance: Value, held: Value) Thrown!Value {
-    assert(value_module.is_object(instance));
-    if (try boolean_field(rt, held, "enabled")) {
-        return boolean_value(false);
-    }
-    set_field(rt, held, "enabled", boolean_value(true));
-    set_field(rt, held, "lastTick", number_value(now_milliseconds(rt)));
-    const tick = define.create_function(rt, eld_tick_body, text(rt, "eldTick"), 0);
-    define.slots_of(tick)[0] = state;
-    define.slots_of(tick)[1] = instance;
-    const resolution = try number_field(rt, held, "resolution");
-    const set_interval = try node_shared.state_get(rt, state, "setInterval");
-    const timer = try function.call(
-        rt,
-        set_interval,
-        undefined_value,
-        &.{ tick, number_value(resolution) },
-    );
-    set_field(rt, held, "timer", timer);
-    if (value_module.is_object(timer)) {
-        const unref = try node_shared.property(rt, timer, "unref");
-        if (object.is_callable(unref)) {
-            _ = try function.call(rt, unref, timer, &.{});
-        }
-    }
-    assert(object.is_callable(tick));
-    return boolean_value(true);
-}
-
-//
-// disable() of an event loop delay histogram: stops the interval timer and
-// gives true where it stopped and false where it was not enabled.
-//
-pub fn disable_eld(rt: *Runtime, state: Value, held: Value) Thrown!Value {
-    assert(value_module.is_object(held));
-    if (!try boolean_field(rt, held, "enabled")) {
-        return boolean_value(false);
-    }
-    set_field(rt, held, "enabled", boolean_value(false));
-    const timer = try field(rt, held, "timer");
-    if (timer != null_value) {
-        const clear_interval = try node_shared.state_get(rt, state, "clearInterval");
-        _ = try function.call(rt, clear_interval, undefined_value, &.{timer});
-    }
-    set_field(rt, held, "timer", null_value);
-    assert(value_module.is_object(held));
-    return boolean_value(true);
-}
-
-//
-// The Symbol.dispose method of an event loop delay histogram: disables it
-// and returns undefined, as node's does.
-//
-pub fn eld_dispose_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    const held = try this_histogram_kind(rt, state, call.this, "ELDHistogram");
-    _ = try disable_eld(rt, state, held);
-    assert(value_module.is_object(held));
-    return undefined_value;
-}
-
-//
-// One tick of the event loop delay monitor: records the nanoseconds the tick
-// was delayed beyond the resolution, as node's monitor records the delay of
-// its interval, and remembers the tick time for the next one.
-//
-pub fn eld_tick_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    const instance = define.slots_of(call.callee)[1];
-    assert(value_module.is_object(instance));
-    const held = try this_histogram(rt, state, instance);
-    if (!try boolean_field(rt, held, "enabled")) {
-        return undefined_value;
-    }
-    const last = try number_field(rt, held, "lastTick");
-    const resolution = try number_field(rt, held, "resolution");
-    const now = now_milliseconds(rt);
-    set_field(rt, held, "lastTick", number_value(now));
-    const delay = @max(now - last - resolution, 0) + resolution;
-    try record_histogram_value(rt, state, instance, hdr.to_int64(@floor(delay * 1_000_000.0)));
-    assert(now >= last);
-    return undefined_value;
-}
-
-//
 // Makes the module functions and keeps each in the shared state under its
-// export name: monitorEventLoopDelay, eventLoopUtilization, timerify,
-// createHistogram, createSlidingWindowHistogram and importHistogram, each a
-// function declaration form with node's name and length. The
-// eventLoopUtilization and timerify functions are the same values the
-// Performance prototype holds, as node's are.
+// export name: monitorEventLoopDelay of internal/perf/event_loop_delay.js,
+// eventLoopUtilization and timerify, the same values the Performance
+// prototype holds, as node's are, and createHistogram,
+// createSlidingWindowHistogram and importHistogram, node:internal/histogram's
+// own, as perf_hooks.js takes them from it.
 //
 pub fn create_module_functions(rt: *Runtime, state: Value) Thrown!void {
     assert(value_module.is_object(state));
@@ -7356,6 +4169,9 @@ pub fn create_module_functions(rt: *Runtime, state: Value) Thrown!void {
     node_shared.state_set(rt, state, "eventLoopUtilization", utilization);
     const timerify = try node_shared.property(rt, prototype, "timerify");
     node_shared.state_set(rt, state, "timerify", timerify);
+    node_shared.state_set(rt, state, "kEnabled", try make_symbol(rt, "kEnabled"));
+    const eld = try create_eld_class(rt, state);
+    node_shared.state_set(rt, state, "ELDHistogram", eld);
     const monitor = node_shared.make_plain_function(
         rt,
         monitor_event_loop_delay_body,
@@ -7364,553 +4180,155 @@ pub fn create_module_functions(rt: *Runtime, state: Value) Thrown!void {
         state,
     );
     node_shared.state_set(rt, state, "monitorEventLoopDelay", monitor);
-    const create = node_shared.make_plain_function(
-        rt,
-        create_histogram_body,
-        "createHistogram",
-        0,
-        state,
-    );
-    node_shared.state_set(rt, state, "createHistogram", create);
-    const sliding = node_shared.make_plain_function(
-        rt,
-        create_sliding_histogram_body,
-        "createSlidingWindowHistogram",
-        1,
-        state,
-    );
-    node_shared.state_set(rt, state, "createSlidingWindowHistogram", sliding);
-    const import_function = node_shared.make_plain_function(
-        rt,
-        import_histogram_body,
-        "importHistogram",
-        1,
-        state,
-    );
-    node_shared.state_set(rt, state, "importHistogram", import_function);
     assert(object.is_callable(monitor));
 }
 
 //
-// monitorEventLoopDelay(options): an ELDHistogram recording the event loop
-// delay every resolution milliseconds, ten by default, or once an iteration
-// where samplePerIteration is set. The options are destructured and checked
-// as node checks them: samplePerIteration a boolean, resolution an integer
-// from one, and lowest, highest and figures as createHistogram checks them,
-// with the lowest a thousand where the delay is by interval. jsn records
-// the delay with an interval timer where node counts it in the loop, so the
-// readings are its own.
+// class ELDHistogram extends Histogram of internal/perf/event_loop_delay.js:
+// enable, disable and [SymbolDispose], none enumerable.
+//
+pub fn create_eld_class(rt: *Runtime, state: Value) Thrown!Value {
+    const histogram = try node_shared.state_get(rt, state, "Histogram");
+    const parent_prototype = try node_shared.property(rt, histogram, "prototype");
+    const prototype = object.create_object(rt, parent_prototype);
+    const constructor = node_shared.create_class(rt, eld_constructor, "ELDHistogram", 0, prototype, histogram, state);
+    _ = node_shared.define_method_on(rt, prototype, "enable", eld_enable_body, 0, state, false);
+    _ = node_shared.define_method_on(rt, prototype, "disable", eld_disable_body, 0, state, false);
+    const dispose_key = runtime_state.well_known_symbol(rt, .dispose);
+    const dispose = define.create_function(rt, eld_dispose_body, define.key_of(rt, "[Symbol.dispose]"), 0);
+    define.slots_of(dispose)[0] = state;
+    object.define_property_with_attributes(rt, prototype, dispose_key, dispose, attribute.writable | attribute.configurable);
+    return constructor;
+}
+
+//
+// constructor(skipThrowSymbol = undefined) of ELDHistogram: its check, then
+// `super(skipThrowSymbol)`.
+//
+pub fn eld_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    try node_shared.require_new(rt, call, "ELDHistogram");
+    const state = node_shared.state_of(call);
+    const skip = argument(call, 0);
+    if (skip != try node_shared.state_get(rt, state, "kSkipThrow")) {
+        return node_errors.throw_code(rt, "ERR_ILLEGAL_CONSTRUCTOR", &.{});
+    }
+    const histogram = try node_shared.state_get(rt, state, "Histogram");
+    return function.construct(rt, histogram, &.{skip}, call.new_target);
+}
+
+//
+// `this[kEnabled]` of an ELDHistogram, after the check that it is one.
+//
+fn eld_enabled(rt: *Runtime, state: Value, this: Value) Thrown!Value {
+    const key = try node_shared.state_get(rt, state, "kEnabled");
+    if (value_module.is_nullish(this)) {
+        return errors.throw_property_of_nullish(rt, this, key, "read");
+    }
+    const enabled = try object.get_property(rt, try conversions.to_object(rt, this), key);
+    if (enabled == undefined_value) {
+        return node_errors.throw_code(rt, "ERR_INVALID_THIS", &.{text(rt, "ELDHistogram")});
+    }
+    return enabled;
+}
+
+//
+// enable(): starts the handle and gives true, or false where it was enabled.
+//
+pub fn eld_enable_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const enabled = try eld_enabled(rt, state, call.this);
+    if (conversions.to_boolean(enabled)) return boolean_value(false);
+    _ = try object.set(rt, call.this, try node_shared.state_get(rt, state, "kEnabled"), boolean_value(true), call.this);
+    const handle = try object.get_property(rt, call.this, try node_shared.state_get(rt, state, "kHandle"));
+    _ = try node_shared.call_method(rt, try conversions.to_object(rt, handle), "start", &.{});
+    return boolean_value(true);
+}
+
+//
+// disable(): stops the handle and gives true, or false where it was not enabled.
+//
+pub fn eld_disable_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const enabled = try eld_enabled(rt, state, call.this);
+    if (!conversions.to_boolean(enabled)) return boolean_value(false);
+    _ = try object.set(rt, call.this, try node_shared.state_get(rt, state, "kEnabled"), boolean_value(false), call.this);
+    const handle = try object.get_property(rt, call.this, try node_shared.state_get(rt, state, "kHandle"));
+    _ = try node_shared.call_method(rt, try conversions.to_object(rt, handle), "stop", &.{});
+    return boolean_value(true);
+}
+
+//
+// [SymbolDispose](): `this.disable();`.
+//
+pub fn eld_dispose_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = try node_shared.call_method(rt, try conversions.to_object(rt, call.this), "disable", &.{});
+    return undefined_value;
+}
+
+//
+// `const { name = fallback } = options;`.
+//
+fn option_or(rt: *Runtime, options: Value, name: []const u8, fallback: Value) Thrown!Value {
+    const given = try object.get_property(rt, try conversions.to_object(rt, options), define.key_of(rt, name));
+    return if (given == undefined_value) fallback else given;
+}
+
+//
+// Calls the validator `name` of node:internal/validators with `arguments`.
+//
+fn call_validator(rt: *Runtime, name: []const u8, arguments: []const Value) Thrown!void {
+    const validator = try node_shared.state_get(rt, node_errors.module_state(rt), name);
+    _ = try function.call(rt, validator, undefined_value, arguments);
+}
+
+//
+// BigInt(value) of a validated lowest or highest option.
+//
+fn to_bigint(rt: *Runtime, value: Value) Value {
+    if (value_module.is_bigint(value)) return value;
+    return bigint.from_integer(rt, @intFromFloat(value_module.to_number_unchecked(value)));
+}
+
+//
+// monitorEventLoopDelay(options = kEmptyObject) of
+// internal/perf/event_loop_delay.js.
 //
 pub fn monitor_event_loop_delay_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
     var options = argument(call, 0);
     if (options == undefined_value) {
-        options = object.create_plain_object(rt);
+        options = try node_shared.state_get(rt, state, "kEmptyObject");
     }
-    try validate_options_object(rt, state, options);
-    const given_sample = try node_shared.property(rt, options, "samplePerIteration");
-    const given_resolution = try node_shared.property(rt, options, "resolution");
-    var sample_per_iteration = false;
-    if (given_sample != undefined_value) {
-        if (!value_module.is_boolean(given_sample)) {
-            return throw_invalid_arg_type(
-                rt,
-                state,
-                "options.samplePerIteration",
-                "boolean",
-                given_sample,
-            );
-        }
-        sample_per_iteration = conversions.to_boolean(given_sample);
-    }
-    var resolution: f64 = 10;
-    if (given_resolution != undefined_value) {
-        const range = ">= 1 && <= 9007199254740991";
-        resolution = try validate_integer(
-            rt,
-            state,
-            given_resolution,
-            "options.resolution",
-            1,
-            9007199254740991.0,
-            range,
-        );
-    }
-    var lowest: i64 = 1000;
-    if (sample_per_iteration) {
-        lowest = 1;
-    }
-    const settings = try histogram_settings(
+    try call_validator(rt, "validateObject", &.{ options, text(rt, "options") });
+    const sample_per_iteration = try option_or(rt, options, "samplePerIteration", boolean_value(false));
+    const resolution = try option_or(rt, options, "resolution", number_value(10));
+    try call_validator(rt, "validateBoolean", &.{ sample_per_iteration, text(rt, "options.samplePerIteration") });
+    try call_validator(rt, "validateInteger", &.{ resolution, text(rt, "options.resolution"), number_value(1) });
+    const per_iteration = sample_per_iteration == value_module.true_value;
+    const lowest = try option_or(rt, options, "lowest", number_value(if (per_iteration) 1 else 1000));
+    const highest = try option_or(rt, options, "highest", try node_shared.state_get(rt, state, "kMaxInt64"));
+    const figures = try option_or(rt, options, "figures", number_value(3));
+    const validate_histogram_options = try node_shared.state_get(rt, state, "validateHistogramOptions");
+    _ = try function.call(rt, validate_histogram_options, undefined_value, &.{ lowest, highest, figures });
+    // Throws if the native histogram cannot be created with these options.
+    const histogram = try node_shared.state_get(rt, state, "Histogram");
+    const histogram_state = define.slots_of(histogram)[0];
+    const handle = try node_histogram.create_eld_histogram(
         rt,
-        state,
-        options,
-        lowest,
-        std.math.maxInt(i64),
-        3,
+        histogram_state,
+        @intFromFloat(value_module.to_number_unchecked(resolution)),
+        per_iteration,
+        to_bigint(rt, lowest),
+        to_bigint(rt, highest),
+        @intFromFloat(value_module.to_number_unchecked(figures)),
     );
-    const held = try make_histogram_state(
-        rt,
-        "eld",
-        settings.lowest,
-        settings.highest,
-        settings.figures,
-        0,
-        0,
-    );
-    set_field(rt, held, "resolution", number_value(resolution));
-    set_field(rt, held, "samplePerIteration", boolean_value(sample_per_iteration));
-    const made = try create_histogram_instance(rt, state, "ELDHistogram", held);
-    assert(resolution >= 1);
+    const eld = try node_shared.state_get(rt, state, "ELDHistogram");
+    const made = try function.construct(rt, eld, &.{try node_shared.state_get(rt, state, "kSkipThrow")}, eld);
+    // markTransferMode(histogram, true, false) is not translated yet, as
+    // node-histogram.zig explains.
+    _ = try object.set(rt, made, try node_shared.state_get(rt, state, "kEnabled"), boolean_value(false), made);
+    _ = try object.set(rt, made, try node_shared.state_get(rt, state, "kHandle"), handle, made);
     return made;
-}
-
-//
-// The lowest, highest and figures settings of a histogram, read and checked
-// by histogram_settings.
-//
-pub const HistogramSettings = struct {
-    //
-    // The lowest value recorded without exceeding.
-    //
-    lowest: i64,
-
-    //
-    // The highest value recorded without exceeding.
-    //
-    highest: i64,
-
-    //
-    // The figures of precision.
-    //
-    figures: i32,
-};
-
-//
-// Reads the lowest, highest and figures options in that order, with the
-// defaults given, and checks them as node's validateHistogramOptions does.
-//
-pub fn histogram_settings(
-    rt: *Runtime,
-    state: Value,
-    options: Value,
-    default_lowest: i64,
-    default_highest: i64,
-    default_figures: i32,
-) Thrown!HistogramSettings {
-    assert(value_module.is_object(options));
-    const given_lowest = try node_shared.property(rt, options, "lowest");
-    const given_highest = try node_shared.property(rt, options, "highest");
-    const given_figures = try node_shared.property(rt, options, "figures");
-    return histogram_settings_values(
-        rt,
-        state,
-        given_lowest,
-        given_highest,
-        given_figures,
-        default_lowest,
-        default_highest,
-        default_figures,
-    );
-}
-
-//
-// createHistogram(options): a RecordableHistogram with the lowest and
-// highest values it records, the figures of precision, and the half-life
-// and threshold of its exponentially weighted readings, destructured and
-// checked as node checks them. It counts recorded values in buckets of the
-// precision figures gives, as node's histogram does.
-//
-pub fn create_histogram_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    var options = argument(call, 0);
-    if (options == undefined_value) {
-        options = object.create_plain_object(rt);
-    }
-    try validate_options_object(rt, state, options);
-    const given_lowest = try node_shared.property(rt, options, "lowest");
-    const given_highest = try node_shared.property(rt, options, "highest");
-    const given_figures = try node_shared.property(rt, options, "figures");
-    const given_half_life = try node_shared.property(rt, options, "halfLife");
-    const given_threshold = try node_shared.property(rt, options, "threshold");
-    const settings = try histogram_settings_values(
-        rt,
-        state,
-        given_lowest,
-        given_highest,
-        given_figures,
-        1,
-        9007199254740991,
-        3,
-    );
-    var half_life: f64 = 0;
-    if (given_half_life != undefined_value) {
-        half_life = try validate_number(rt, state, given_half_life, "options.halfLife");
-        if (half_life < 0) {
-            return throw_out_of_range(
-                rt,
-                state,
-                "options.halfLife",
-                ">= 0",
-                given_half_life,
-            );
-        }
-    }
-    var threshold: f64 = 0;
-    if (given_threshold != undefined_value) {
-        threshold = try validate_number(rt, state, given_threshold, "options.threshold");
-        if (threshold < 0) {
-            return throw_out_of_range(
-                rt,
-                state,
-                "options.threshold",
-                ">= 0",
-                given_threshold,
-            );
-        }
-    }
-    const held = try make_histogram_state(
-        rt,
-        "recordable",
-        settings.lowest,
-        settings.highest,
-        settings.figures,
-        half_life,
-        hdr.to_int64(threshold),
-    );
-    const made = try create_histogram_instance(rt, state, "RecordableHistogram", held);
-    assert(settings.lowest >= 1);
-    return made;
-}
-
-//
-// Checks the lowest, highest and figures values already read from an
-// options object, as node's validateHistogramOptions checks them: each
-// bound a safe integer from one or a bigint from 1n to the largest signed
-// 64-bit integer, the highest at least twice the lowest, and figures an
-// integer from one to five, in that order.
-//
-pub fn histogram_settings_values(
-    rt: *Runtime,
-    state: Value,
-    given_lowest: Value,
-    given_highest: Value,
-    given_figures: Value,
-    default_lowest: i64,
-    default_highest: i64,
-    default_figures: i32,
-) Thrown!HistogramSettings {
-    assert(value_module.is_object(state));
-    var lowest = default_lowest;
-    if (given_lowest != undefined_value) {
-        lowest = try histogram_bound(rt, state, given_lowest, "options.lowest");
-    }
-    var highest = default_highest;
-    var highest_given = number_value(@floatFromInt(default_highest));
-    if (given_highest != undefined_value) {
-        highest = try histogram_bound(rt, state, given_highest, "options.highest");
-        highest_given = given_highest;
-    }
-    if (@as(i128, highest) < 2 * @as(i128, lowest)) {
-        const range = try lowest_range_text(rt, lowest);
-        return throw_out_of_range(rt, state, "options.highest", range, highest_given);
-    }
-    var figures = default_figures;
-    if (given_figures != undefined_value) {
-        const number = try validate_integer(
-            rt,
-            state,
-            given_figures,
-            "options.figures",
-            1,
-            5,
-            ">= 1 && <= 5",
-        );
-        figures = @intFromFloat(number);
-    }
-    assert(lowest >= 1);
-    assert(@as(i128, highest) >= 2 * @as(i128, lowest));
-    return .{
-        .lowest = lowest,
-        .highest = highest,
-        .figures = figures,
-    };
-}
-
-//
-// Returns a lowest or highest histogram option as a signed 64-bit integer,
-// checked as node's validateHistogramOptions checks it: a safe integer
-// from one, or a bigint from 1n to the largest signed 64-bit integer,
-// throwing ERR_INVALID_ARG_TYPE or ERR_OUT_OF_RANGE where it is not.
-//
-pub fn histogram_bound(
-    rt: *Runtime,
-    state: Value,
-    given: Value,
-    name: []const u8,
-) Thrown!i64 {
-    assert(name.len > 0);
-    if (value_module.is_bigint(given)) {
-        const integer = node_histogram.bigint_to_int64(given);
-        if (integer == null or integer.? < 1) {
-            const range = ">= 1n && <= 9223372036854775807n";
-            return throw_out_of_range(rt, state, name, range, given);
-        }
-        assert(integer.? >= 1);
-        return integer.?;
-    }
-    const range = ">= 1 && <= 9007199254740991";
-    const number = try validate_integer(rt, state, given, name, 1, 9007199254740991.0, range);
-    assert(number >= 1);
-    return @intFromFloat(number);
-}
-
-//
-// Returns the text of the range a highest option must be in, naming twice
-// the lowest value as a bigint, as node's error names it. The text is read
-// from a string this module made, which lives in the error message the
-// caller builds from it at once.
-//
-pub fn lowest_range_text(rt: *Runtime, lowest: i64) Thrown![]const u8 {
-    assert(lowest >= 1);
-    var buffer: [48]u8 = undefined;
-    const twice_text = std.fmt.bufPrint(&buffer, "{d}", .{2 * @as(i128, lowest)}) catch unreachable;
-    const twice = text(rt, twice_text);
-    const prefix = try string.concat(rt, text(rt, ">= 2 * options.lowest ("), twice);
-    const full = try string.concat(rt, prefix, text(rt, "n)"));
-    assert(value_module.is_string(full));
-    return latin1_bytes(rt, full);
-}
-
-//
-// createSlidingWindowHistogram(options): a SlidingWindowHistogram of the
-// given chunks, each of a chunkDuration in milliseconds or a
-// recordsPerChunk count, exactly one of the two, with the lowest, highest
-// and figures settings, destructured and checked as node checks them: the
-// options object itself, chunks an integer from one to 1024, the settings,
-// then the one chunk size. Its snapshot gives the values in the window.
-//
-pub fn create_sliding_histogram_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    const options = argument(call, 0);
-    try validate_options_object(rt, state, options);
-    const given_chunks = try node_shared.property(rt, options, "chunks");
-    const given_duration = try node_shared.property(rt, options, "chunkDuration");
-    const given_records = try node_shared.property(rt, options, "recordsPerChunk");
-    const given_lowest = try node_shared.property(rt, options, "lowest");
-    const given_highest = try node_shared.property(rt, options, "highest");
-    const given_figures = try node_shared.property(rt, options, "figures");
-    const chunks = try validate_integer(
-        rt,
-        state,
-        given_chunks,
-        "options.chunks",
-        1,
-        1024,
-        ">= 1 && <= 1024",
-    );
-    const settings = try histogram_settings_values(
-        rt,
-        state,
-        given_lowest,
-        given_highest,
-        given_figures,
-        1,
-        9007199254740991,
-        3,
-    );
-    const has_duration = given_duration != undefined_value;
-    const has_records = given_records != undefined_value;
-    if (has_duration == has_records) {
-        const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_VALUE");
-        const reason = text(
-            rt,
-            "must specify exactly one of \"chunkDuration\" or \"recordsPerChunk\"",
-        );
-        return node_shared.throw_node_error(
-            rt,
-            constructor,
-            &.{ text(rt, "options"), options, reason },
-        );
-    }
-    const held = try make_histogram_state(
-        rt,
-        "sliding",
-        settings.lowest,
-        settings.highest,
-        settings.figures,
-        0,
-        0,
-    );
-    set_field(rt, held, "chunks", number_value(chunks));
-    if (has_duration) {
-        const duration = try validate_integer(
-            rt,
-            state,
-            given_duration,
-            "options.chunkDuration",
-            1,
-            18446744073709.0,
-            ">= 1 && <= 18446744073709",
-        );
-        set_field(rt, held, "chunkDuration", number_value(duration));
-    } else {
-        const records = try validate_integer(
-            rt,
-            state,
-            given_records,
-            "options.recordsPerChunk",
-            1,
-            9007199254740991.0,
-            ">= 1 && <= 9007199254740991",
-        );
-        set_field(rt, held, "recordsPerChunk", number_value(records));
-    }
-    const made = try create_histogram_instance(rt, state, "SlidingWindowHistogram", held);
-    assert(chunks >= 1);
-    return made;
-}
-
-//
-// Returns the text the bytes of an exported histogram hold, reading each
-// byte as one Latin-1 character, as export wrote them.
-//
-pub fn decode_exported_bytes(rt: *Runtime, data: Value) Thrown!Value {
-    assert(value_module.is_object(data));
-    const length_value = try node_shared.property(rt, data, "byteLength");
-    assert(value_module.is_number(length_value));
-    const length: u64 = @intFromFloat(value_module.to_number_unchecked(length_value));
-    var decoded = text(rt, "");
-    var index: u64 = 0;
-    while (index < length) : (index += 1) {
-        const byte = try object.get_property(rt, data, object.index_key(@intCast(index)));
-        assert(value_module.is_number(byte));
-        const units = [_]u16{@intFromFloat(value_module.to_number_unchecked(byte))};
-        const character = string.string_from_utf16(rt, &units);
-        decoded = try string.concat(rt, decoded, character);
-    }
-    assert(value_module.is_string(decoded));
-    return decoded;
-}
-
-//
-// importHistogram(data): a RecordableHistogram read from the bytes export
-// gave, throwing ERR_INVALID_ARG_TYPE where the data is not a Uint8Array.
-//
-pub fn import_histogram_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    const data = argument(call, 0);
-    if (!try is_uint8_array(rt, data)) {
-        return throw_invalid_arg_type(rt, state, "data", "Uint8Array", data);
-    }
-    const decoded = try decode_exported_bytes(rt, data);
-    const held = try parse_exported_histogram(rt, state, decoded);
-    const made = try create_histogram_instance(rt, state, "RecordableHistogram", held);
-    assert(value_module.is_object(made));
-    return made;
-}
-
-//
-// Returns whether a value is a Uint8Array, by its prototype chain holding
-// Uint8Array.prototype, which a Buffer's chain also holds and another typed
-// array's does not.
-//
-pub fn is_uint8_array(rt: *Runtime, value: Value) Thrown!bool {
-    if (!value_module.is_object(value)) {
-        return false;
-    }
-    const constructor = try node_shared.read_global(rt, "Uint8Array");
-    const uint8_prototype = try prototype_of(rt, constructor);
-    var prototype = try object.get_prototype_of(rt, value);
-    var steps: u64 = 0;
-    while (steps < 16) : (steps += 1) {
-        if (prototype == uint8_prototype) {
-            return true;
-        }
-        if (!value_module.is_object(prototype)) {
-            return false;
-        }
-        prototype = try object.get_prototype_of(rt, prototype);
-    }
-    assert(steps == 16);
-    return false;
-}
-
-//
-// Reads the text form export wrote, the settings and the bucket values,
-// into the held state of a recordable histogram, recording each value into
-// its bucket counts. Text in another form, node's own export bytes among
-// them, throws the ERR_INVALID_ARG_VALUE node throws for invalid export
-// data, as jsn's export form is its own.
-//
-pub fn parse_exported_histogram(rt: *Runtime, state: Value, decoded: Value) Thrown!Value {
-    assert(value_module.is_object(state));
-    assert(value_module.is_string(decoded));
-    const parts = try node_shared.call_method(rt, decoded, "split", &.{text(rt, ";")});
-    if (try node_shared.array_length(rt, parts) != 2) {
-        const message = text(rt, "Invalid histogram export data");
-        return throw_coded(rt, "TypeError", "ERR_INVALID_ARG_VALUE", message);
-    }
-    const settings = try node_shared.array_at(rt, parts, 0);
-    const setting_parts = try node_shared.call_method(rt, settings, "split", &.{text(rt, ",")});
-    if (try node_shared.array_length(rt, setting_parts) != 3) {
-        const message = text(rt, "Invalid histogram export data");
-        return throw_coded(rt, "TypeError", "ERR_INVALID_ARG_VALUE", message);
-    }
-    const lowest = try parse_integer_text(rt, try node_shared.array_at(rt, setting_parts, 0));
-    const highest = try parse_integer_text(rt, try node_shared.array_at(rt, setting_parts, 1));
-    const figures = try parse_integer_text(rt, try node_shared.array_at(rt, setting_parts, 2));
-    if (lowest < 1 or figures < 1 or figures > 5) {
-        const message = text(rt, "Invalid histogram export data");
-        return throw_coded(rt, "TypeError", "ERR_INVALID_ARG_VALUE", message);
-    }
-    const held = try make_histogram_state(
-        rt,
-        "recordable",
-        lowest,
-        highest,
-        @intCast(figures),
-        0,
-        0,
-    );
-    const store = try histogram_store(rt, held);
-    const values_text = try node_shared.array_at(rt, parts, 1);
-    if (string.length_of(values_text) > 0) {
-        const value_parts = try node_shared.call_method(
-            rt,
-            values_text,
-            "split",
-            &.{text(rt, ",")},
-        );
-        const count = try node_shared.array_length(rt, value_parts);
-        var index: u64 = 0;
-        while (index < count) : (index += 1) {
-            const item = try node_shared.array_at(rt, value_parts, index);
-            const value = try parse_integer_text(rt, item);
-            if (value < 0) {
-                const message = text(rt, "Invalid histogram export data");
-                return throw_coded(rt, "TypeError", "ERR_INVALID_ARG_VALUE", message);
-            }
-            node_histogram.record_value(store, value);
-        }
-    }
-    assert(value_module.is_object(held));
-    return held;
-}
-
-//
-// Returns the signed 64-bit integer a text value holds in decimal, or
-// throws the ERR_INVALID_ARG_VALUE invalid export data throws where it
-// holds no such integer.
-//
-pub fn parse_integer_text(rt: *Runtime, value: Value) Thrown!i64 {
-    assert(value_module.is_string(value));
-    const bytes = latin1_bytes(rt, value);
-    const parsed = std.fmt.parseInt(i64, bytes, 10) catch {
-        const message = text(rt, "Invalid histogram export data");
-        return throw_coded(rt, "TypeError", "ERR_INVALID_ARG_VALUE", message);
-    };
-    assert(bytes.len > 0);
-    return parsed;
 }
 
 //
@@ -7934,4 +4352,8 @@ pub fn create_constants(rt: *Runtime) Value {
 
 test {
     _ = @import("node-perf-hooks.test.zig");
+    // hdr-histogram.zig was this file's histogram store before node-histogram.zig
+    // took HdrHistogram_c; nothing else imports it, so this keeps its tests in
+    // the unit suite until it is removed.
+    _ = @import("../hdr-histogram.zig");
 }

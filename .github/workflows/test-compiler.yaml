@@ -3,7 +3,7 @@
 # every example against node v26 and checks the optimized compiler against its performance targets,
 # each suite on each platform in its own job, and checks on Linux x86_64 that the unit tests and a
 # compile run every line of src/, the compiler and the runtime. On Linux x86_64 it also measures
-# how much of ECMAScript, its standard library, Node.js and TypeScript jsn gives, as four
+# how much of ECMAScript, its standard library, Node.js, Bun and TypeScript jsn gives, as five
 # checklists that never fail the run, and the project's completion worked out from them. It only
 # reads the repository and changes nothing. It runs on every push to main and to
 # claude/project-thread-yrsdjz, on pull requests that change the
@@ -241,6 +241,15 @@ jobs:
       #
       - name: Install TypeScript
         run: scripts/install-typescript.sh
+
+      #
+      # Checks every name that the type definitions of the Bun release scripts/install-bun.sh pins
+      # declare, and the behaviour checks in compat/bun, against that Bun, which the script
+      # fetches into tmp/bun, and writes the checklist to the run summary.
+      #
+      - name: Check Bun standard library compatibility
+        if: ${{ !cancelled() }}
+        run: scripts/check-compat-bun.sh zig-out/bin/jsn tmp/compat-bun
 
       #
       # Runs every smoke test but test-targets, which writes executables for other platforms and
@@ -740,7 +749,7 @@ jobs:
   # and writes each result as a collapsible checklist to the run summary. Many checks are expected
   # to fail until jsn covers more, so a failed check never fails the script, and continue-on-error
   # keeps the run green even when a check itself cannot run, such as when GitHub cannot be
-  # reached. It hands its four checklists to the completion job. It needs no other job.
+  # reached. It hands its five checklists to the completion job. It needs no other job.
   #
   compatibility-x86_64-linux:
     name: Compatibility (x86_64-linux)
@@ -803,8 +812,9 @@ jobs:
         run: scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node
 
       #
-      # Installs TypeScript 6.0.3 into tmp/node-tools, whose compiler makes the JavaScript that
-      # node runs as the reference for each TypeScript check.
+      # Installs TypeScript 6.0.3 into tmp/node-tools, whose parser reads Bun's type definitions
+      # and whose compiler makes the JavaScript that node runs as the reference for each
+      # TypeScript check.
       #
       - name: Install TypeScript
         if: ${{ !cancelled() }}
@@ -820,7 +830,7 @@ jobs:
         run: scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript
 
       #
-      # Hands the four checklists to the completion job, which counts them with the JavaScript
+      # Hands the five checklists to the completion job, which counts them with the JavaScript
       # conformance checklist. A checklist that was not written is left out, and the completion
       # job names it.
       #
@@ -839,6 +849,9 @@ jobs:
             tmp/compat-node/results.tsv
             tmp/compat-node/results.tsv.md
             tmp/compat-node/removed.tsv
+            tmp/compat-bun/results.tsv
+            tmp/compat-bun/results.tsv.md
+            tmp/compat-bun/removed.tsv
             tmp/compat-typescript/results.tsv
             tmp/compat-typescript/results.tsv.md
             tmp/compat-typescript/removed.tsv
@@ -915,7 +928,7 @@ jobs:
 
   #
   # Writes the JavaScript conformance checklist from the eight shares' results, then works out the
-  # project's completion from it and the compatibility job's four checklists, the share of all
+  # project's completion from it and the compatibility job's five checklists, the share of all
   # their counted checks that jsn passes, and writes both to the run summary. It runs once those
   # jobs end, even when one could not, and leaves out any checklist that was not written, naming
   # it. A missing share leaves the conformance checklist out, since its count would be short.
@@ -964,11 +977,11 @@ jobs:
           tmp/conformance-shares/conformance-share-7 tmp/conformance-shares/conformance-share-8
 
       #
-      # Works out the project's completion from the five checklists, and writes it to the run
+      # Works out the project's completion from the six checklists, and writes it to the run
       # summary after them. It runs even when the conformance checklist could not be written.
       #
       - name: Write the project completion
         if: ${{ !cancelled() }}
         run: >-
           scripts/write-compat-completion.sh tmp/compat-esm tmp/compat-stdlib tmp/compat-node
-          tmp/compat-conformance tmp/compat-typescript
+          tmp/compat-bun tmp/compat-conformance tmp/compat-typescript

@@ -54,7 +54,7 @@ prepare_parser_check() {
 }
 
 #
-# Installs acorn and TypeScript into tmp/node-tools for the smoke tests, unless the versions
+# Installs acorn and TypeScript into tmp/node-tools for the smoke tests and the Bun checklist, unless the versions
 # their install scripts pin are already there, so that targets running side by side never
 # install over each other.
 #
@@ -118,6 +118,10 @@ run_target() {
       zig build && scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node &&
         what-changed baseline capture compat-node
       ;;
+    compat-bun)
+      zig build && scripts/check-compat-bun.sh zig-out/bin/jsn tmp/compat-bun &&
+        what-changed baseline capture compat-bun
+      ;;
     compat-typescript)
       zig build && scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript &&
         what-changed baseline capture compat-typescript
@@ -175,9 +179,10 @@ prepare() {
     failed_target=parser-check
     zig build -Doptimize=ReleaseFast --prefix tmp/release || return 1
   fi
-  if wants smoke-tests; then
+  if wants smoke-tests || wants compat-bun; then
     echo "=== Installing acorn and TypeScript"
     failed_target=smoke-tests
+    wants smoke-tests || failed_target=compat-bun
     install_node_tools || return 1
   fi
   if wants parser-check; then

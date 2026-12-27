@@ -522,6 +522,18 @@ test "prototype methods" {
     const target = try call_method(rt, buffer, "alloc", &.{number(5)});
     try expect_number(try call_method(rt, buf, "copy", &.{target}), 5);
     try expect_text(rt, try call_method(rt, target, "toString", &.{}), "hello");
+    // copyImpl checks sourceStart against the source's length before it copies, with
+    // node's v26 range text, and _copyActual shortens a range to what fits the target.
+    try testing.expectError(error.Thrown, call_method(rt, buf, "copy", &.{ target, number(0), number(6) }));
+    const range_message = try property(rt, rt.pending_exception, "message");
+    try expect_text(rt, range_message, "The value of \"sourceStart\" is out of range. It must be >= 0 && <= 5. Received 6");
+    rt.pending_exception = undefined_value;
+    const small = try call_method(rt, buffer, "alloc", &.{number(2)});
+    try expect_number(try call_method(rt, buf, "copy", &.{ small, number(1), number(1) }), 1);
+    try expect_text(rt, try call_method(rt, small, "toString", &.{text(rt, "hex")}), "0065");
+    // A sourceEnd that is not a whole number goes through toInteger with 0 as its
+    // default, so a string that is no number copies nothing.
+    try expect_number(try call_method(rt, buf, "copy", &.{ small, number(0), number(0), text(rt, "x") }), 0);
     try testing.expectEqual(
         value_module.true_value,
         try call_method(rt, buf, "equals", &.{target}),

@@ -161,21 +161,19 @@ fn descriptor_getter(rt: *Runtime, target: Value, name: []const u8) !Value {
 
 fn make_module(rt: *Runtime) !Value {
     const errors_state = try node_errors.create_errors(rt);
+    rt.node_errors_state = errors_state;
+    const histogram_state = try node_histogram.create_module(rt);
     const dom_exception = try node_dom_exception.create_dom_exception(rt);
     const event_state = try @import("node-event-target.test.zig").make_event_target_state(rt);
     const event = try node_shared.state_get(rt, event_state, "Event");
     const event_target = try node_shared.state_get(rt, event_state, "EventTarget");
     const dependencies = node_shared.make_state(rt);
-    const dependency_names = [_][]const u8{
-        "ERR_INVALID_ARG_TYPE", "ERR_OUT_OF_RANGE", "ERR_INVALID_ARG_VALUE",
-        "ERR_MISSING_ARGS", "ERR_INVALID_THIS", "ERR_ILLEGAL_CONSTRUCTOR",
-    };
-    for (dependency_names) |name| {
-        const constructor = try node_shared.state_get(rt, errors_state, name);
-        node_shared.state_set(rt, dependencies, name, constructor);
+    for (node_perf_hooks.histogram_names) |name| {
+        node_shared.state_set(rt, dependencies, name, try node_shared.state_get(rt, histogram_state, name));
     }
     node_shared.state_set(rt, dependencies, "EventTarget", event_target);
     node_shared.state_set(rt, dependencies, "Event", event);
+    node_shared.state_set(rt, dependencies, "kTrustEvent", try node_shared.state_get(rt, event_state, "kTrustEvent"));
     node_shared.state_set(rt, dependencies, "DOMException", dom_exception);
     const clone = node_shared.make_plain_function(
         rt,
@@ -978,67 +976,42 @@ test "the delay monitor and sliding window work" {
 // normal p-value and the comparison statistics.
 //
 test "the reading helpers work out node's values" {
-    const resolved = node_perf_hooks.resolve_measure_times(10, null, 5, 100);
-    try testing.expectEqual(@as(f64, 10), resolved.start);
-    try testing.expectEqual(@as(f64, 15), resolved.end);
-    const from_end = node_perf_hooks.resolve_measure_times(null, 20, 5, 100);
-    try testing.expectEqual(@as(f64, 15), from_end.start);
-    try testing.expectEqual(@as(f64, 20), from_end.end);
-    const from_duration = node_perf_hooks.resolve_measure_times(null, null, 5, 100);
-    try testing.expectEqual(@as(f64, 0), from_duration.start);
-    try testing.expectEqual(@as(f64, 100), from_duration.end);
-    const whole = node_perf_hooks.resolve_measure_times(null, null, null, 100);
-    try testing.expectEqual(@as(f64, 0), whole.start);
-    try testing.expectEqual(@as(f64, 100), whole.end);
-    const sorted = [_]f64{ 10, 20, 30, 40 };
-    try testing.expectEqual(@as(f64, 10), node_perf_hooks.percentile_of_sorted(&sorted, 0));
-    try testing.expectEqual(@as(f64, 20), node_perf_hooks.percentile_of_sorted(&sorted, 50));
-    try testing.expectEqual(@as(f64, 40), node_perf_hooks.percentile_of_sorted(&sorted, 100));
-    try testing.expectEqual(@as(f64, 0), node_perf_hooks.percentile_of_sorted(&.{}, 50));
+    // The distributions of node-histogram.zig, histogram.cc's translation.
     try testing.expectApproxEqAbs(
         @as(f64, 3.182446305284263),
-        node_perf_hooks.t_value(3),
+        node_histogram.student_t_upper_quantile(0.025, 3),
         0.000000001,
     );
     try testing.expectApproxEqAbs(
         @as(f64, 1.9623390808264074),
-        node_perf_hooks.t_value(1000),
+        node_histogram.student_t_upper_quantile(0.025, 1000),
         0.000000001,
     );
     try testing.expectApproxEqAbs(
         @as(f64, 0.975),
-        node_perf_hooks.t_cdf(node_perf_hooks.t_value(9), 9),
+        node_histogram.student_t_cdf(node_histogram.student_t_upper_quantile(0.025, 9), 9),
         0.000000001,
     );
-    try testing.expectApproxEqAbs(
-        @as(f64, 0.5),
-        node_perf_hooks.incomplete_beta(0.5, 2, 2),
-        0.000000001,
-    );
-    try testing.expectEqual(@as(f64, 0), node_perf_hooks.incomplete_beta(0, 2, 2));
-    try testing.expectEqual(@as(f64, 1), node_perf_hooks.incomplete_beta(1, 2, 2));
-    try testing.expectApproxEqAbs(
-        @as(f64, 0),
-        node_perf_hooks.log_gamma(1),
-        0.000000001,
-    );
-    try testing.expectApproxEqAbs(
-        @as(f64, 0.5723649429247001),
-        node_perf_hooks.log_gamma(0.5),
-        0.000000001,
-    );
-    try testing.expectApproxEqAbs(
-        @as(f64, 1),
-        node_perf_hooks.normal_p_value(0),
-        0.000001,
-    );
-    const other = [_]f64{ 12, 22, 32 };
-    try testing.expectEqual(@as(f64, 0.25), node_perf_hooks.ks_statistic(&sorted, &other));
-    try testing.expectEqual(@as(f64, 0), node_perf_hooks.cliffs_delta(&sorted, &sorted));
-    try testing.expectEqual(
-        @as(f64, 25),
-        node_perf_hooks.interpolated_quantile(&sorted, 0.5),
-    );
+    try testing.expectApproxEqAbs(@as(f64, 0.5), node_histogram.regularized_incomplete_beta(2, 2, 0.5), 0.000000001);
+    try testing.expectEqual(@as(f64, 0), node_histogram.regularized_incomplete_beta(2, 2, 0));
+    try testing.expectEqual(@as(f64, 1), node_histogram.regularized_incomplete_beta(2, 2, 1));
+    try testing.expectEqual(@as(f64, 0), node_histogram.c_lgamma(1));
+    try testing.expectEqual(@as(f64, 0.5723649429247001), node_histogram.c_lgamma(0.5));
+    try testing.expectEqual(@as(f64, 1), 2 * node_histogram.normal_cdf(-0.0));
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const mine = node_histogram.Histogram.create(rt, .{}).?;
+    defer mine.release(rt);
+    for ([_]i64{ 10, 20, 30, 40 }) |item| _ = mine.record(rt, item);
+    const theirs = node_histogram.Histogram.create(rt, .{}).?;
+    defer theirs.release(rt);
+    for ([_]i64{ 12, 22, 32 }) |item| _ = theirs.record(rt, item);
+    try testing.expectEqual(@as(i64, 20), mine.percentile(50));
+    try testing.expectEqual(@as(i64, 40), mine.percentile(100));
+    try testing.expectEqual(@as(f64, 0.25), mine.ks_test(theirs));
+    try testing.expectEqual(@as(f64, 0), mine.cliffs_d(mine));
 }
 
 //
@@ -1403,6 +1376,52 @@ test "secondary resource buffer and histogram statistics follow node" {
 }
 
 //
+// The 'resourcetimingbufferfull' listener of the dispatch test: records in
+// the array in its first slot the event's type, its isTrusted and whether its
+// target is the performance object in its second slot.
+//
+fn buffer_full_listener(
+    rt: *Runtime,
+    native_call: *const define.NativeCall,
+) runtime_state.Thrown!Value {
+    const received = define.slots_of(native_call.callee)[0];
+    const performance = define.slots_of(native_call.callee)[1];
+    const event = define.argument(native_call, 0);
+    _ = try node_shared.array_push(rt, received, try property(rt, event, "type"));
+    _ = try node_shared.array_push(rt, received, try property(rt, event, "isTrusted"));
+    const target = try property(rt, event, "target");
+    _ = try node_shared.array_push(rt, received, value_module.from_boolean(target == performance));
+    return undefined_value;
+}
+
+//
+// Checks dispatchBufferFull: a full resource buffer makes the delivery
+// dispatch a trusted 'resourcetimingbufferfull' Event on performance, as
+// node's bufferResourceTiming schedules it.
+//
+test "a full resource buffer dispatches a trusted resourcetimingbufferfull event" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_module(rt);
+    const performance = try module_value(rt, state, "performance");
+    const received = node_shared.make_array(rt);
+    const listener = define.create_function(rt, buffer_full_listener, text(rt, "listener"), 1);
+    define.slots_of(listener)[0] = received;
+    define.slots_of(listener)[1] = performance;
+    _ = try call_method(rt, performance, "addEventListener", &.{
+        text(rt, "resourcetimingbufferfull"),
+        listener,
+    });
+    _ = try node_perf_hooks.dispatch_buffer_full(rt, state, "resourcetimingbufferfull");
+    try testing.expectEqual(@as(u64, 3), array.length_of(received));
+    try expect_text(rt, try node_shared.array_at(rt, received, 0), "resourcetimingbufferfull");
+    try testing.expectEqual(value_module.from_boolean(true), try node_shared.array_at(rt, received, 1));
+    try testing.expectEqual(value_module.from_boolean(true), try node_shared.array_at(rt, received, 2));
+}
+
+//
 // The observer callback the delivery test gives: records in the array in its
 // first slot whether this is the observer argument and how many entries the
 // list holds.
@@ -1751,16 +1770,23 @@ test "module helpers cover values fields names and measure times" {
         .{ .start = null, .end = null, .duration = 5, .want_start = 0, .want_end = 100 },
         .{ .start = 0, .end = 0, .duration = null, .want_start = 0, .want_end = 0 },
     };
+    // calculateStartDuration with each options object, where an end of 100 in the table is
+    // the time of the call, now().
     for (resolved_cases) |case| {
-        const resolved = node_perf_hooks.resolve_measure_times(
-            case.start,
-            case.end,
-            case.duration,
-            100,
-        );
+        const options = object.create_plain_object(rt);
+        if (case.start) |given| try node_shared.set_property(rt, options, "start", number(given));
+        if (case.end) |given| try node_shared.set_property(rt, options, "end", number(given));
+        if (case.duration) |given| try node_shared.set_property(rt, options, "duration", number(given));
+        const before = node_perf_hooks.now_milliseconds(rt);
+        const resolved = try node_perf_hooks.calculate_start_duration(rt, state, options, undefined_value);
+        const after = node_perf_hooks.now_milliseconds(rt);
         try testing.expectEqual(case.want_start, resolved.start);
-        try testing.expectEqual(case.want_end, resolved.end);
-        try testing.expectEqual(undefined_value, resolved.detail);
+        const end = resolved.start + resolved.duration;
+        if (case.want_end == 100) {
+            try testing.expect(end >= before and end <= after);
+        } else {
+            try testing.expectEqual(case.want_end, end);
+        }
     }
     const valid_types = node_shared.make_array(rt);
     _ = try node_shared.array_push(rt, valid_types, text(rt, "mark"));
@@ -2198,6 +2224,10 @@ fn qrde_outcome(rt: *Runtime, histogram: Value, options: Value) !struct { u64, V
         rt.pending_exception = undefined_value;
         return .{ 2, thrown };
     };
+    // The QRDE job's AfterThreadPoolWork resolves the promise from an immediate, as node's
+    // resolves it once the thread pool is done.
+    _ = promise_module.run_jobs(rt);
+    _ = @import("../event-loop.zig").run_immediates(rt);
     _ = promise_module.run_jobs(rt);
     const layout = promise_module.promise_of(result);
     return .{ layout.state, layout.result };

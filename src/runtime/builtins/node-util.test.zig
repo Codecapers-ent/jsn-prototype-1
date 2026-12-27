@@ -618,6 +618,8 @@ fn make_module_state(rt: *Runtime, recorded: Value) Value {
         node_shared.state_set(rt, held, "name", text(rt, name));
         node_shared.state_set(rt, held, "recorded", recorded);
         const made = node_shared.make_plain_function(rt, fake_error_constructor, name, 0, held);
+        // The HideStackFramesError variant util.js constructs for some codes, the same fake.
+        node_shared.define_data(rt, made, "HideStackFramesError", made, 7);
         node_shared.state_set(rt, state, name, made);
     }
     node_shared.state_set(rt, state, "kValidateObjectAllowArray", number(2));
@@ -1784,9 +1786,10 @@ test "a callbackified function calls back on process.nextTick with the result" {
     const third_arguments = try node_shared.state_get(rt, third_record, "arguments");
     const falsy_error = array_module.dense_elements_of(third_arguments)[0];
     try expect_text(rt, try property(rt, falsy_error, "code"), "ERR_FALSY_VALUE_REJECTION");
-    try testing.expectEqual(value_module.null_value, try property(rt, falsy_error, "reason"));
+    // new ERR_FALSY_VALUE_REJECTION.HideStackFramesError(reason): the reason is the error's
+    // argument, which the real class's message function keeps as its reason.
     const recorded = try recorded_of(rt, fixture);
-    try expect_error_construction(rt, recorded, 0, "ERR_FALSY_VALUE_REJECTION", &.{});
+    try expect_error_construction(rt, recorded, 0, "ERR_FALSY_VALUE_REJECTION", &.{"null"});
 }
 
 test "a callbackified function validates its callback and needs a thenable" {

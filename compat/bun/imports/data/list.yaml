@@ -1,0 +1,7 @@
+# The data that ../yaml.js imports.
+- name: a
+  on: true
+- name: b
+  text: |
+    two
+    lines

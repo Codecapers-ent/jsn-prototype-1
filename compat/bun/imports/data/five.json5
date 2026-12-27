@@ -1,0 +1,2 @@
+// The data that ../json-variants.js imports.
+{ a: 'x', b: .5, }

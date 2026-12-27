@@ -114,6 +114,9 @@ pub fn build(b: *std.Build) void {
     });
     runtime_tests.stack_size = 16 * 1024 * 1024;
     link_zlib(b, runtime_tests, false);
+    link_brotli(b, runtime_tests, false);
+    link_zstd(b, runtime_tests, false);
+    link_hdr_histogram(b, runtime_tests, false);
     b.installArtifact(runtime_tests);
     const test_step = b.step("test", "Run every unit test of the compiler and the runtime.");
     test_step.dependOn(&b.addRunArtifact(unit_tests).step);
@@ -263,6 +266,9 @@ pub fn add_test_file_step(
     });
     file_tests.stack_size = 16 * 1024 * 1024;
     link_zlib(b, file_tests, false);
+    link_brotli(b, file_tests, false);
+    link_zstd(b, file_tests, false);
+    link_hdr_histogram(b, file_tests, false);
     step.dependOn(&b.addRunArtifact(file_tests).step);
 }
 
@@ -449,6 +455,196 @@ pub fn link_zlib(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) 
 }
 
 //
+// brotli's C files, as node's deps/brotli/brotli.gyp lists them: the common code, the decoder and
+// the encoder.
+//
+pub const brotli_sources = [_][]const u8{
+    "c/common/constants.c",
+    "c/common/context.c",
+    "c/common/dictionary.c",
+    "c/common/platform.c",
+    "c/common/shared_dictionary.c",
+    "c/common/transform.c",
+    "c/dec/bit_reader.c",
+    "c/dec/decode.c",
+    "c/dec/huffman.c",
+    "c/dec/prefix.c",
+    "c/dec/state.c",
+    "c/dec/static_init.c",
+    "c/enc/backward_references.c",
+    "c/enc/backward_references_hq.c",
+    "c/enc/bit_cost.c",
+    "c/enc/block_splitter.c",
+    "c/enc/brotli_bit_stream.c",
+    "c/enc/cluster.c",
+    "c/enc/command.c",
+    "c/enc/compound_dictionary.c",
+    "c/enc/compress_fragment.c",
+    "c/enc/compress_fragment_two_pass.c",
+    "c/enc/dictionary_hash.c",
+    "c/enc/encode.c",
+    "c/enc/encoder_dict.c",
+    "c/enc/entropy_encode.c",
+    "c/enc/fast_log.c",
+    "c/enc/histogram.c",
+    "c/enc/literal_cost.c",
+    "c/enc/memory.c",
+    "c/enc/metablock.c",
+    "c/enc/static_dict.c",
+    "c/enc/static_dict_lut.c",
+    "c/enc/static_init.c",
+    "c/enc/utf8_util.c",
+};
+
+//
+// zstd's C files, as node's deps/zstd/zstd.gyp lists them.
+//
+pub const zstd_sources = [_][]const u8{
+    "lib/common/debug.c",
+    "lib/common/entropy_common.c",
+    "lib/common/fse_decompress.c",
+    "lib/compress/fse_compress.c",
+    "lib/compress/huf_compress.c",
+    "lib/decompress/huf_decompress.c",
+    "lib/common/pool.c",
+    "lib/common/threading.c",
+    "lib/common/xxhash.c",
+    "lib/common/zstd_common.c",
+    "lib/common/error_private.c",
+    "lib/compress/hist.c",
+    "lib/compress/zstd_compress.c",
+    "lib/compress/zstd_compress_literals.c",
+    "lib/compress/zstd_compress_sequences.c",
+    "lib/compress/zstd_compress_superblock.c",
+    "lib/compress/zstd_double_fast.c",
+    "lib/compress/zstd_fast.c",
+    "lib/compress/zstd_lazy.c",
+    "lib/compress/zstd_ldm.c",
+    "lib/compress/zstd_opt.c",
+    "lib/compress/zstd_preSplit.c",
+    "lib/compress/zstdmt_compress.c",
+    "lib/decompress/zstd_ddict.c",
+    "lib/decompress/zstd_decompress.c",
+    "lib/decompress/zstd_decompress_block.c",
+};
+
+//
+// Links brotli, built unmodified from the release build.zig.zon fetches, into `artifact` as a
+// static library, for node:zlib's BrotliEncoder and BrotliDecoder handles (docs/zlib.md), with
+// node's settings. See link_c_library for the C library brotli calls into.
+//
+pub fn link_brotli(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) void {
+    const release = b.dependency("brotli", .{}).path("");
+    link_c_library(b, artifact, image, "brotli", release, &brotli_sources, &.{release.path(b, "c/include")}, &.{}, &.{});
+}
+
+//
+// Links zstd, built unmodified from the release build.zig.zon fetches, into `artifact` as a
+// static library, for node:zlib's ZstdCompress and ZstdDecompress handles (docs/zlib.md), with
+// node's defines but ZSTD_MULTITHREAD: the runtime is single-threaded (docs/worker-threads.md),
+// so zstd is built without its worker threads, as docs/zlib.md records.
+//
+pub fn link_zstd(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) void {
+    const release = b.dependency("zstd", .{}).path("");
+    link_c_library(b, artifact, image, "zstd", release, &zstd_sources, &.{release.path(b, "lib")}, &.{
+        .{ "XXH_NAMESPACE", "ZSTD_" },
+        .{ "ZSTD_DISABLE_ASM", "1" },
+    }, &.{});
+}
+
+//
+// HdrHistogram_c's C file, as node's deps/histogram/histogram.gyp lists it.
+//
+pub const hdr_histogram_sources = [_][]const u8{
+    "src/hdr_histogram.c",
+};
+
+//
+// Links HdrHistogram_c, built unmodified from the release build.zig.zon fetches, into
+// `artifact` as a static library, for the native histograms of node:internal/histogram and
+// node:perf_hooks (docs/perf-hooks.md). HDR_DISABLE_AVX2, the library's own switch, leaves out
+// its AVX2 scan, which picks itself at run time with __builtin_cpu_supports and so needs
+// compiler-rt's processor model, which the freestanding image has no way to fill in; the
+// scalar scan it falls back to gives the same values. Each function gets a section of its own,
+// so the image's linker drops hdr_percentiles_print and its line formatting, which call
+// fprintf and snprintf, as node never calls them. The C library functions it does call are
+// calloc, free, log, ceil, sqrt and pow; node-histogram.zig supplies pow to the image.
+//
+pub fn link_hdr_histogram(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) void {
+    const release = b.dependency("hdr_histogram", .{}).path("");
+    link_c_library(b, artifact, image, "hdr-histogram", release, &hdr_histogram_sources, &.{release.path(b, "include")}, &.{
+        .{ "HDR_DISABLE_AVX2", "1" },
+    }, &.{ "-ffunction-sections", "-fdata-sections" });
+}
+
+//
+// Builds a C library from `sources` under `root` into `artifact` as a static library, always
+// optimized with NDEBUG, as node's release build compiles it, with `extra_flags` added to its
+// compiler flags. brotli and zstd call a few C library
+// functions: malloc, calloc and free, which node's custom allocators keep them from calling but
+// which they still name, exit, which brotli's encoder calls when an allocation fails, and log2.
+// For a runtime image (`image` true) the C is compiled for the image's freestanding target with
+// the image's settings and the declarations of Zig's own bundled musl headers, and
+// src/runtime/libc.zig supplies those functions; for a unit test binary it is compiled for the
+// host with the host's C library.
+//
+pub fn link_c_library(
+    b: *std.Build,
+    artifact: *std.Build.Step.Compile,
+    image: bool,
+    name: []const u8,
+    root: std.Build.LazyPath,
+    sources: []const []const u8,
+    includes: []const std.Build.LazyPath,
+    macros: []const [2][]const u8,
+    extra_flags: []const []const u8,
+) void {
+    const resolved = artifact.root_module.resolved_target.?;
+    const target = resolved.result;
+    const module = b.createModule(.{
+        .target = resolved,
+        .optimize = .ReleaseFast,
+        .pic = true,
+        .single_threaded = true,
+        .stack_protector = false,
+        .red_zone = if (image) false else null,
+        .strip = true,
+        .unwind_tables = if (image) .none else null,
+        .sanitize_c = .off,
+        .link_libc = if (image) null else true,
+    });
+    for (includes) |include| module.addIncludePath(include);
+    module.addCMacro("NDEBUG", "1");
+    for (macros) |macro| module.addCMacro(macro[0], macro[1]);
+    var flags: std.ArrayList([]const u8) = .empty;
+    flags.append(b.allocator, "-std=c11") catch @panic("out of memory");
+    flags.appendSlice(b.allocator, extra_flags) catch @panic("out of memory");
+    if (image) {
+        // The image's target is freestanding, which has no C library headers, so the
+        // declarations come from the musl headers Zig bundles for the processor, the processor's
+        // own directory first, as Zig orders them for a musl target.
+        const headers = b.graph.zig_lib_directory.join(b.allocator, &.{ "libc", "include" }) catch @panic("out of memory");
+        const arch_headers = b.fmt("{s}/{s}-linux-musl", .{ headers, @tagName(target.cpu.arch) });
+        const generic_headers = b.fmt("{s}/generic-musl", .{headers});
+        flags.appendSlice(b.allocator, &.{ "-isystem", arch_headers, "-isystem", generic_headers }) catch @panic("out of memory");
+        // Stack probes on x86_64 images, for the reason stack_check_of gives.
+        if (stack_check_of(target.cpu.arch)) flags.append(b.allocator, "-fstack-clash-protection") catch @panic("out of memory");
+    }
+    module.addCSourceFiles(.{
+        .root = root,
+        .files = sources,
+        .flags = flags.items,
+    });
+    const library = b.addLibrary(.{
+        .name = b.fmt("{s}-{s}-{s}", .{ name, @tagName(target.cpu.arch), if (image) "image" else "host" }),
+        .linkage = .static,
+        .root_module = module,
+    });
+    artifact.root_module.linkLibrary(library);
+    for (includes) |include| artifact.root_module.addIncludePath(include);
+}
+
+//
 // Compiles the runtime in src/runtime/ into the two runtime images and returns their paths. Each
 // image is a freestanding, position-independent static ELF executable with every jsn_ function
 // exported in its dynamic symbol table (.dynsym) and debug info and .symtab stripped, so jsn's linker can place it in an executable for any
@@ -509,6 +705,9 @@ pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch) 
         .use_llvm = true,
     });
     link_zlib(b, image, true);
+    link_brotli(b, image, true);
+    link_zstd(b, image, true);
+    link_hdr_histogram(b, image, true);
     discard_unused_sections(image);
     image.pie = true;
     image.entry = .{ .symbol_name = "jsn_runtime_start" };

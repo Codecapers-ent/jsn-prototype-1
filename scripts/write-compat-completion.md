@@ -1,9 +1,9 @@
 # write-compat-completion.sh
 
-Writes the project's completion, worked out from the compatibility checklists that [check-compat-esm.sh](check-compat-esm.md), [check-compat-stdlib.sh](check-compat-stdlib.md), [check-compat-node.sh](check-compat-node.md), [check-conformance.sh](check-conformance.md) (the JavaScript conformance checklist) and [check-compat-typescript.sh](check-compat-typescript.md) wrote. The [Test Compiler workflow](../docs/workflows/test-compiler.md) runs it at the end of its Compatibility job, so the completion shows on the run page after the five checklists. To get the completion on your own computer, run [check-completion.sh](check-completion.md), which runs the five checks and then this script.
+Writes the project's completion, worked out from the compatibility checklists that [check-compat-esm.sh](check-compat-esm.md), [check-compat-stdlib.sh](check-compat-stdlib.md), [check-compat-node.sh](check-compat-node.md), [check-compat-bun.sh](check-compat-bun.md), [check-conformance.sh](check-conformance.md) (the JavaScript conformance checklist) and [check-compat-typescript.sh](check-compat-typescript.md) wrote. The [Test Compiler workflow](../docs/workflows/test-compiler.md) runs it at the end of its Compatibility job, so the completion shows on the run page after the checklists. To get the completion on your own computer, run [check-completion.sh](check-completion.md), which runs the six checks and then this script.
 
 ```sh
-scripts/write-compat-completion.sh tmp/compat-esm tmp/compat-stdlib tmp/compat-node tmp/compat-conformance tmp/compat-typescript
+scripts/write-compat-completion.sh tmp/compat-esm tmp/compat-stdlib tmp/compat-node tmp/compat-bun tmp/compat-conformance tmp/compat-typescript
 ```
 
 | Argument | Required | What it does |

@@ -150,11 +150,16 @@ pub fn stack_capture(rt: *Runtime) StackCapture {
 pub fn install_stack(rt: *Runtime, error_value: Value) Thrown!void {
     const key = runtime_state.name_value(rt, .stack);
     var descriptor: object.PropertyDescriptor = .{};
-    if (object.ordinary_get_own_property(rt, error_value, key, &descriptor)) {
-        _ = object.ordinary_delete(rt, error_value, key);
-    }
+    // An object that has a `stack` already, as Error.captureStackTrace finds on an error,
+    // keeps it in its place among its keys, as V8 redefines it there.
+    const existing = object.ordinary_get_own_property(rt, error_value, key, &descriptor);
     const getter = switch (stack_capture(rt)) {
         .absent => {
+            if (existing) {
+                var replaced = object.data_descriptor(value_module.undefined_value, attribute.writable | attribute.configurable);
+                try object.define_property_or_throw(rt, error_value, key, &replaced);
+                return;
+            }
             object.define_builtin_property(rt, error_value, key, value_module.undefined_value);
             return;
         },
@@ -162,6 +167,17 @@ pub fn install_stack(rt: *Runtime, error_value: Value) Thrown!void {
         .with_frame => runtime_state.intrinsic(rt, .error_stack_getter),
     };
     const setter = runtime_state.intrinsic(rt, .error_stack_setter);
+    if (existing) {
+        var replaced: object.PropertyDescriptor = .{
+            .getter = getter,
+            .setter = setter,
+            .fields = object.descriptor_field.has_get | object.descriptor_field.has_set |
+                object.descriptor_field.has_enumerable | object.descriptor_field.has_configurable |
+                object.descriptor_field.configurable,
+        };
+        try object.define_property_or_throw(rt, error_value, key, &replaced);
+        return;
+    }
     object.define_accessor_with_attributes(rt, error_value, key, getter, setter, attribute.configurable);
 }
 
@@ -169,7 +185,7 @@ pub fn install_stack(rt: *Runtime, error_value: Value) Thrown!void {
 // Builds the text of an error's stack: its header, then the frame line.
 //
 pub fn stack_text(rt: *Runtime, error_value: Value) Thrown!Value {
-    const header = try error_header_text(rt, error_value);
+    const header = try stack_header_text(rt, error_value);
     const frame = string.string_from_latin1(rt, stack_frame_line);
     return string.concat(rt, header, frame);
 }
@@ -179,8 +195,34 @@ pub fn stack_text(rt: *Runtime, error_value: Value) Thrown!Value {
 //
 pub fn set_stack_value(rt: *Runtime, target: Value, stack: Value) void {
     const key = runtime_state.name_value(rt, .stack);
+    // Redefined in its place among the object's keys, as V8 keeps it, when it can be.
+    const replaced = object.data_descriptor(stack, attribute.writable | attribute.configurable);
+    if (object.ordinary_define_own_property(rt, target, key, &replaced)) {
+        return;
+    }
     _ = object.ordinary_delete(rt, target, key);
     object.define_builtin_property(rt, target, key, stack);
+}
+
+//
+// Returns the first line of an error's stack as node's defaultPrepareStackTrace writes it:
+// `${error.name} [${error.code}]: ${error.message}` when the error has node's kIsNodeError
+// (`kIsNodeError in error`), and Error.prototype.toString's text otherwise.
+//
+pub fn stack_header_text(rt: *Runtime, error_value: Value) Thrown!Value {
+    const marker = rt.node_is_node_error;
+    if (value_module.is_symbol(marker) and value_module.is_object(error_value)) {
+        if (try object.has_property(rt, error_value, marker)) {
+            const name = try conversions.to_string(rt, try object.get_property(rt, error_value, runtime_state.name_value(rt, .name)));
+            const code = try conversions.to_string(rt, try object.get_property(rt, error_value, object.key_from_bytes(rt, "code")));
+            const message = try conversions.to_string(rt, try object.get_property(rt, error_value, runtime_state.name_value(rt, .message)));
+            var joined = try string.concat(rt, name, string.string_from_latin1(rt, " ["));
+            joined = try string.concat(rt, joined, code);
+            joined = try string.concat(rt, joined, string.string_from_latin1(rt, "]: "));
+            return string.concat(rt, joined, message);
+        }
+    }
+    return error_header_text(rt, error_value);
 }
 
 //

@@ -86,8 +86,9 @@ pub fn install(rt: *Runtime) void {
     define.set_intrinsic(rt, .error_stack_header_getter, header_getter);
     const setter = define.create_function(rt, stack_setter, empty_name, 1);
     define.set_intrinsic(rt, .error_stack_setter, setter);
-    const error_prototype = make_prototype(rt, runtime_state.intrinsic(rt, .object_prototype), "Error");
+    const error_prototype = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
     const error_constructor = define.create_constructor(rt, error_constructor_body, "Error", 1, error_prototype, 0);
+    define_name_and_message(rt, error_prototype, "Error");
     define.set_intrinsic(rt, .error_prototype, error_prototype);
     define.set_intrinsic(rt, .error_constructor, error_constructor);
     _ = define.define_method(rt, error_prototype, "toString", to_string, 0);
@@ -95,12 +96,13 @@ pub fn install(rt: *Runtime) void {
     _ = define.define_method(rt, error_constructor, "isError", is_error, 1);
     define.define_value(rt, error_constructor, "stackTraceLimit", value_module.from_number(10), attribute.default_data);
     inline for (native_error_types) |error_type| {
-        const prototype = make_prototype(rt, error_prototype, error_type.name);
+        const prototype = object.create_object(rt, error_prototype);
         const constructor = define.create_constructor(rt, error_type.body, error_type.name, 1, prototype, error_constructor);
+        define_name_and_message(rt, prototype, error_type.name);
         define.set_intrinsic(rt, errors.prototype_of_kind(error_type.kind), prototype);
         define.set_intrinsic(rt, constructor_of_kind(error_type.kind), constructor);
     }
-    const aggregate_prototype = make_prototype(rt, error_prototype, "AggregateError");
+    const aggregate_prototype = object.create_object(rt, error_prototype);
     const aggregate_constructor = define.create_constructor(
         rt,
         aggregate_error_body,
@@ -109,9 +111,10 @@ pub fn install(rt: *Runtime) void {
         aggregate_prototype,
         error_constructor,
     );
+    define_name_and_message(rt, aggregate_prototype, "AggregateError");
     define.set_intrinsic(rt, .aggregate_error_prototype, aggregate_prototype);
     define.set_intrinsic(rt, .aggregate_error_constructor, aggregate_constructor);
-    const suppressed_prototype = make_prototype(rt, error_prototype, "SuppressedError");
+    const suppressed_prototype = object.create_object(rt, error_prototype);
     const suppressed_constructor = define.create_constructor(
         rt,
         suppressed_error_body,
@@ -120,20 +123,21 @@ pub fn install(rt: *Runtime) void {
         suppressed_prototype,
         error_constructor,
     );
+    define_name_and_message(rt, suppressed_prototype, "SuppressedError");
     define.set_intrinsic(rt, .suppressed_error_prototype, suppressed_prototype);
     define.set_intrinsic(rt, .suppressed_error_constructor, suppressed_constructor);
 }
 
 //
-// Makes an error prototype with its name and an empty message.
+// Defines an error prototype's name and its empty message, after create_constructor has
+// defined its constructor, so its own keys come in V8's order: constructor, name, message,
+// then Error.prototype's toString.
 //
-pub fn make_prototype(rt: *Runtime, parent: Value, name: []const u8) Value {
-    const prototype = object.create_object(rt, parent);
+pub fn define_name_and_message(rt: *Runtime, prototype: Value, name: []const u8) void {
     const name_key = runtime_state.name_value(rt, .name);
     object.define_builtin_property(rt, prototype, name_key, string.string_from_latin1(rt, name));
     const message_key = runtime_state.name_value(rt, .message);
     object.define_builtin_property(rt, prototype, message_key, runtime_state.name_value(rt, .empty));
-    return prototype;
 }
 
 //
@@ -319,7 +323,7 @@ pub fn stack_header_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!value_module.is_object(call.this)) {
         return undefined_value;
     }
-    const stack = try errors.error_header_text(rt, call.this);
+    const stack = try errors.stack_header_text(rt, call.this);
     errors.set_stack_value(rt, call.this, stack);
     return stack;
 }

@@ -132,20 +132,13 @@ test "the simdutf and V8 helpers count and convert as those libraries do" {
     try testing.expectEqual(@as(usize, 1), binding.simple_utf_encoding_length(0x7f));
     try testing.expectEqual(@as(usize, 2), binding.simple_utf_encoding_length(0x3ff));
     try testing.expectEqual(@as(usize, 3), binding.simple_utf_encoding_length(0x400));
-    try testing.expectEqual(@as(usize, 6), binding.utf8_length_from_latin1("ab\xe9\xff"));
-    try testing.expectEqual(@as(usize, 10), binding.utf8_length_from_utf16(&.{ 'a', 0x410, 0x800, 0xd83d, 0xde00 }));
     try testing.expect(binding.is_surrogate_pair(0xd800, 0xdc00));
     try testing.expect(!binding.is_surrogate_pair(0xdc00, 0xd800));
-    try testing.expect(binding.is_well_formed_utf16(&.{ 0xd83d, 0xde00 }));
-    try testing.expect(!binding.is_well_formed_utf16(&.{0xdc00}));
-    var fixed: [3]u16 = undefined;
-    binding.to_well_formed_utf16(&.{ 0xd800, 'a', 0xdc00 }, &fixed);
-    try testing.expectEqualSlices(u16, &.{ 0xfffd, 'a', 0xfffd }, &fixed);
-    try testing.expectEqual(@as(usize, 2), binding.ascii_prefix("ab\xe9"));
     var out: [8]u8 = undefined;
-    try testing.expectEqual(@as(usize, 3), binding.convert_latin1_to_utf8("a\xe9", &out));
-    try testing.expectEqual(@as(usize, 4), binding.convert_utf16_to_utf8(&.{ 0xd83d, 0xde00 }, &out));
-    try testing.expectEqual(@as(usize, 4), binding.utf8_length(0x10000));
+    const written = binding.write_utf8_v2(.{ .latin1 = null, .utf16 = &.{ 'a', 0xd83d, 0xde00, 0xdc00 } }, out[0..7]);
+    try testing.expectEqual(@as(usize, 3), written.read);
+    try testing.expectEqual(@as(usize, 5), written.written);
+    try testing.expectEqual(@as(usize, 3), binding.write_utf8_v2(.{ .latin1 = "a\xe9", .utf16 = null }, &out).written);
     try testing.expectEqual(@as(usize, 3), binding.float_to_size(3.9));
     try testing.expectEqual(@as(usize, 7), binding.find_best_fit(u8, "abcdefg", 100, true));
     // Near the end, a Latin-1 byte from 0x80 on counts three bytes where `char` is signed

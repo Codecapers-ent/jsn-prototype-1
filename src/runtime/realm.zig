@@ -103,6 +103,8 @@ pub fn create_runtime(platform: *const Platform, stack_base: u64) *Runtime {
         .native_depth = 0,
         .inspect_depth = 0,
         .inspect_function = value_module.undefined_value,
+        .node_is_node_error = value_module.undefined_value,
+        .node_errors_state = value_module.undefined_value,
         .tick_hook = value_module.undefined_value,
         .before_exit_hook = value_module.undefined_value,
         .exit_hook = value_module.undefined_value,

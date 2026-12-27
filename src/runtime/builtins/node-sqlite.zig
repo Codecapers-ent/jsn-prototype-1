@@ -1634,8 +1634,9 @@ pub fn database_constructor_body(rt: *Runtime, call: *const NativeCall) Thrown!V
     const state = node_shared.state_of(call);
     assert(value_module.is_object(state));
     if (call.new_target == undefined_value) {
-        const constructor = try node_shared.state_get(rt, state, "ERR_CONSTRUCT_CALL_REQUIRED");
-        return node_shared.throw_node_error(rt, constructor, &.{});
+        // THROW_ERR_CONSTRUCT_CALL_REQUIRED of src/node_errors.h: a plain TypeError with
+        // node's C++ message, then its code.
+        return throw_coded(rt, "TypeError", "ERR_CONSTRUCT_CALL_REQUIRED", "Cannot call constructor without `new`");
     }
     var path_arg = try read_path_arg(rt, state, "path", argument(call, 0));
     errdefer path_arg_deinit(rt, &path_arg);

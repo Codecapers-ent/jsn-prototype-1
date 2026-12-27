@@ -9,6 +9,7 @@ const std = @import("std");
 const array_module = @import("../array.zig");
 const bigint = @import("../bigint.zig");
 const define = @import("define.zig");
+const errors_module = @import("../errors.zig");
 const function = @import("../function.zig");
 const node_errors = @import("node-errors.zig");
 const node_shared = @import("node-shared.zig");
@@ -290,7 +291,16 @@ test "the exports are made in the JavaScript module's order with its names and l
         "ERR_WORKER_UNSERIALIZABLE_ERROR",     "ERR_WORKER_INIT_FAILED",
         "ERR_WORKER_INVALID_EXEC_ARGV", "ERR_NOT_BUILDING_SNAPSHOT",
         "ERR_BUFFER_TOO_LARGE",                "ERR_TRAILING_JUNK_AFTER_STREAM_END",
-        "codes",
+        "ERR_BROTLI_INVALID_PARAM",            "ERR_ZSTD_INVALID_PARAM",
+        "codes",                               "aggregateTwoErrors",
+        "NodeAggregateError",                  "ConnResetException",
+        "DNSException",                        "determineSpecificType",
+        "ErrnoException",                      "ExceptionWithHostPort",
+        "fatalExceptionStackEnhancers",        "formatList",
+        "hideStackFrames",                     "isStackOverflowError",
+        "kIsNodeError",                        "SystemError",
+        "uvErrmapGet",                         "UVException",
+        "UVExceptionWithHostPort",
     };
     try testing.expectEqual(expected_names.len, node_errors.export_names.len);
     for (expected_names, node_errors.export_names) |expected, actual| {
@@ -298,42 +308,70 @@ test "the exports are made in the JavaScript module's order with its names and l
         const value = try export_of(rt, state, actual);
         try testing.expect(value != undefined_value);
     }
-    const lengths = [_]struct { name: []const u8, length: f64 }{
-        .{ .name = "describeReceived", .length = 1 },
-        .{ .name = "genericNodeError", .length = 2 },
-        .{ .name = "validateBuffer", .length = 1 },
-        .{ .name = "AbortError", .length = 0 },
-        .{ .name = "validateNumber", .length = 2 },
-        .{ .name = "validateInteger", .length = 2 },
-        .{ .name = "validateString", .length = 2 },
-        .{ .name = "validateOneOf", .length = 3 },
-        .{ .name = "validateArray", .length = 2 },
-        .{ .name = "validateStringArray", .length = 2 },
-        .{ .name = "validateBooleanArray", .length = 2 },
-        .{ .name = "validateUnion", .length = 3 },
-        .{ .name = "validateBoolean", .length = 2 },
-        .{ .name = "validateFunction", .length = 2 },
-        .{ .name = "validateObject", .length = 2 },
-        .{ .name = "validateAbortSignal", .length = 2 },
-        .{ .name = "validateThisInternalField", .length = 3 },
-        .{ .name = "validateUint32", .length = 2 },
-        .{ .name = "isErrorStackTraceLimitWritable", .length = 0 },
-        .{ .name = "inspect", .length = 1 },
+    // Node's own names and lengths, as `node --expose-internals` shows them: the validators
+    // and genericNodeError are hideStackFrames' wrappedFn, whose withoutStackTrace is the
+    // function it wraps, an anonymous arrow function for a validator.
+    const lengths = [_]struct { name: []const u8, shown: []const u8, length: f64, inner: f64 = -1 }{
+        .{ .name = "describeReceived", .shown = "determineSpecificType", .length = 1 },
+        .{ .name = "determineSpecificType", .shown = "determineSpecificType", .length = 1 },
+        .{ .name = "genericNodeError", .shown = "wrappedFn", .length = 0, .inner = 2 },
+        .{ .name = "validateBuffer", .shown = "wrappedFn", .length = 0, .inner = 1 },
+        .{ .name = "AbortError", .shown = "AbortError", .length = 0 },
+        .{ .name = "validateNumber", .shown = "wrappedFn", .length = 0, .inner = 2 },
+        .{ .name = "validateInteger", .shown = "wrappedFn", .length = 0, .inner = 2 },
+        .{ .name = "validateString", .shown = "wrappedFn", .length = 0, .inner = 2 },
+        .{ .name = "validateOneOf", .shown = "wrappedFn", .length = 0, .inner = 3 },
+        .{ .name = "validateArray", .shown = "wrappedFn", .length = 0, .inner = 2 },
+        .{ .name = "validateStringArray", .shown = "wrappedFn", .length = 0, .inner = 2 },
+        .{ .name = "validateBooleanArray", .shown = "wrappedFn", .length = 0, .inner = 2 },
+        .{ .name = "validateUnion", .shown = "validateUnion", .length = 3 },
+        .{ .name = "validateBoolean", .shown = "wrappedFn", .length = 0, .inner = 2 },
+        .{ .name = "validateFunction", .shown = "wrappedFn", .length = 0, .inner = 2 },
+        .{ .name = "validateObject", .shown = "wrappedFn", .length = 0, .inner = 2 },
+        .{ .name = "validateAbortSignal", .shown = "wrappedFn", .length = 0, .inner = 2 },
+        .{ .name = "validateThisInternalField", .shown = "wrappedFn", .length = 0, .inner = 3 },
+        .{ .name = "validateUint32", .shown = "wrappedFn", .length = 0, .inner = 2 },
+        .{ .name = "isErrorStackTraceLimitWritable", .shown = "isErrorStackTraceLimitWritable", .length = 0 },
+        .{ .name = "inspect", .shown = "inspect", .length = 2 },
+        .{ .name = "aggregateTwoErrors", .shown = "aggregateTwoErrors", .length = 2 },
+        .{ .name = "NodeAggregateError", .shown = "NodeAggregateError", .length = 2 },
+        .{ .name = "ConnResetException", .shown = "ConnResetException", .length = 1 },
+        .{ .name = "DNSException", .shown = "DNSException", .length = 3 },
+        .{ .name = "ErrnoException", .shown = "ErrnoException", .length = 3 },
+        .{ .name = "ExceptionWithHostPort", .shown = "ExceptionWithHostPort", .length = 5 },
+        .{ .name = "formatList", .shown = "formatList", .length = 1 },
+        .{ .name = "hideStackFrames", .shown = "hideStackFrames", .length = 1 },
+        .{ .name = "isStackOverflowError", .shown = "isStackOverflowError", .length = 1 },
+        .{ .name = "SystemError", .shown = "SystemError", .length = 2 },
+        .{ .name = "uvErrmapGet", .shown = "uvErrmapGet", .length = 1 },
+        .{ .name = "UVException", .shown = "UVException", .length = 1 },
+        .{ .name = "UVExceptionWithHostPort", .shown = "UVExceptionWithHostPort", .length = 4 },
     };
     for (lengths) |entry| {
         const value = try export_of(rt, state, entry.name);
         const name = try property(rt, value, "name");
-        try testing.expectEqualStrings(entry.name, try text_of(rt, name));
+        try testing.expectEqualStrings(entry.shown, try text_of(rt, name));
         const length = try property(rt, value, "length");
         try testing.expectEqual(entry.length, value_module.to_number_unchecked(length));
+        // aggregateTwoErrors is an arrow function; the others are declarations or classes.
+        try testing.expectEqual(!std.mem.eql(u8, entry.name, "aggregateTwoErrors"), object.is_constructor(value));
+        if (entry.inner >= 0) {
+            const inner = try property(rt, value, "withoutStackTrace");
+            try testing.expectEqual(entry.inner, value_module.to_number_unchecked(try property(rt, inner, "length")));
+            // An arrow function, or genericNodeError's named function expression.
+            const inner_name = try text_of(rt, try property(rt, inner, "name"));
+            try testing.expectEqualStrings(if (entry.inner == 2 and std.mem.eql(u8, entry.name, "genericNodeError")) "genericNodeError" else "", inner_name);
+        }
     }
     const enhance_key = try export_of(rt, state, "kEnhanceStackBeforeInspector");
     try testing.expect(value_module.is_symbol(enhance_key));
     const shown = try test_runtime.call_value(rt, "Symbol.prototype.toString", enhance_key, &.{});
     try testing.expectEqualStrings("Symbol(kEnhanceStackBeforeInspector)", try text_of(rt, shown));
     const inspect_fn = try export_of(rt, state, "inspect");
-    try testing.expect(!object.is_constructor(inspect_fn));
-    try testing.expectEqual(undefined_value, try property(rt, inspect_fn, "prototype"));
+    try testing.expect(object.is_constructor(inspect_fn));
+    try testing.expect(value_module.is_object(try property(rt, inspect_fn, "prototype")));
+    const aggregate_two = try export_of(rt, state, "aggregateTwoErrors");
+    try testing.expect(!object.is_constructor(aggregate_two));
     const describe = try export_of(rt, state, "describeReceived");
     try testing.expect(object.is_constructor(describe));
     const constants = [_]struct { name: []const u8, value: f64 }{
@@ -363,8 +401,10 @@ test "the exports are made in the JavaScript module's order with its names and l
         const base_prototype = try property(rt, entry.base, "prototype");
         const prototype = try property(rt, constructor, "prototype");
         try testing.expectEqual(base_prototype, try object.get_prototype_of(rt, prototype));
+        // makeNodeErrorWithCode's classes are named NodeError, as their class binding is.
         const name = try property(rt, constructor, "name");
-        try testing.expectEqualStrings(entry.base_name, try text_of(rt, name));
+        const wanted = if (std.mem.eql(u8, entry.base_name, "AbortError")) "AbortError" else "NodeError";
+        try testing.expectEqualStrings(wanted, try text_of(rt, name));
         const length = try property(rt, constructor, "length");
         try testing.expectEqual(@as(f64, 0), value_module.to_number_unchecked(length));
     }
@@ -473,7 +513,7 @@ test "each coded error class builds node's message and carries its code" {
         rt,
         state,
         "ERR_ENCODING_INVALID_ENCODED_DATA",
-        &.{text(rt, "utf8")},
+        &.{ text(rt, "utf8"), number(1) },
         "TypeError",
         "ERR_ENCODING_INVALID_ENCODED_DATA",
         "The encoded data was not valid for encoding utf8",
@@ -482,7 +522,7 @@ test "each coded error class builds node's message and carries its code" {
         rt,
         state,
         "ERR_FALSY_VALUE_REJECTION",
-        &.{},
+        &.{value_module.null_value},
         "Error",
         "ERR_FALSY_VALUE_REJECTION",
         "Promise was rejected with falsy value",
@@ -735,7 +775,7 @@ test "describeReceived writes a value as node writes it" {
     const validate_string = try export_of(rt, state, "validateString");
     const function_described = try call_value(rt, describe, &.{validate_string});
     try testing.expectEqualStrings(
-        "function validateString",
+        "function wrappedFn",
         try text_of(rt, function_described),
     );
     const plain = object_with(rt, &.{"a"}, &.{number(1)});
@@ -915,15 +955,17 @@ test "ERR_OUT_OF_RANGE and ERR_INVALID_ARG_VALUE show the received value" {
         "ERR_MISSING_ARGS",
         "The \"a\" and \"b\" arguments must be specified",
     );
-    try expect_constructed(
-        rt,
-        state,
-        "ERR_MISSING_ARGS",
-        &.{},
-        "TypeError",
-        "ERR_MISSING_ARGS",
-        "The , and undefined arguments must be specified",
-    );
+    // With no arguments, the message function's assertion throws ERR_INTERNAL_ASSERTION.
+    const missing = try export_of(rt, state, "ERR_MISSING_ARGS");
+    const outcome = test_runtime.outcome_of(rt, function.construct(rt, missing, &.{}, missing));
+    switch (outcome) {
+        .value => return error.TestExpectedThrow,
+        .thrown => |thrown| {
+            try testing.expectEqualStrings("ERR_INTERNAL_ASSERTION", try text_of(rt, try property(rt, thrown, "code")));
+            const assertion = try text_of(rt, try property(rt, thrown, "message"));
+            try testing.expect(std.mem.startsWith(u8, assertion, "At least one arg needs to be specified\nThis is caused by"));
+        },
+    }
 }
 
 test "genericNodeError, AbortError and inspect give node's values" {
@@ -1015,7 +1057,11 @@ test "genericNodeError, AbortError and inspect give node's values" {
     const shown = try call_value(rt, inspect_fn, &.{text(rt, "x")});
     try testing.expectEqualStrings("'x'", try text_of(rt, shown));
     const nested = object_with(rt, &.{"a"}, &.{object_with(rt, &.{"b"}, &.{number(1)})});
-    const shallow = try call_value(rt, inspect_fn, &.{ nested, number(0) });
+    // A number as opts is a truthy object with no keys to node's inspect, so it changes
+    // nothing; the legacy third argument is the depth.
+    const number_opts = try call_value(rt, inspect_fn, &.{ nested, number(0) });
+    try testing.expectEqualStrings("{ a: { b: 1 } }", try text_of(rt, number_opts));
+    const shallow = try call_value(rt, inspect_fn, &.{ nested, undefined_value, number(0) });
     try testing.expectEqualStrings("{ a: [Object] }", try text_of(rt, shallow));
     const with_options = object_with(rt, &.{"depth"}, &.{number(0)});
     const by_options = try call_value(rt, inspect_fn, &.{ nested, with_options });
@@ -1342,7 +1388,7 @@ test "validateObject and validateAbortSignal take node's options" {
         &.{ validate_string, text(rt, "o") },
         "TypeError",
         "ERR_INVALID_ARG_TYPE",
-        "The \"o\" argument must be of type object. Received function validateString",
+        "The \"o\" argument must be of type object. Received function wrappedFn",
     );
     try expect_validator_passes(
         rt,
@@ -1435,40 +1481,16 @@ test "validateObject and validateAbortSignal take node's options" {
         "TypeError",
         "ERR_INVALID_ARG_TYPE",
         "The \"s\" argument must be an instance of AbortSignal. " ++
-            "Received function validateString",
+            "Received function wrappedFn",
     );
 }
 
-test "the message helpers join and group as node writes them" {
-    //
-    // join_choices for two and three choices, add_numerical_separator for positive and
-    // negative digit text, is_class_name, type_name_of and the plain functions
-    // returning an object under new, as function declarations do.
-    //
+test "the plain functions return an object under new, as function declarations do" {
     var host: test_runtime.TestRuntime = undefined;
     host.init();
     defer host.deinit();
     const rt = host.rt;
     const state = try node_errors.create_errors(rt);
-    const two = array_of(rt, &.{ text(rt, "a"), text(rt, "b") });
-    const joined_two = try node_errors.join_choices(rt, two, "or");
-    try testing.expectEqualStrings("a or b", try text_of(rt, joined_two));
-    const three = array_of(rt, &.{ text(rt, "a"), text(rt, "b"), text(rt, "c") });
-    const joined_three = try node_errors.join_choices(rt, three, "and");
-    try testing.expectEqualStrings("a, b, and c", try text_of(rt, joined_three));
-    const grouped = try node_errors.add_numerical_separator(rt, text(rt, "1234567"));
-    try testing.expectEqualStrings("1_234_567", try text_of(rt, grouped));
-    const grouped_negative = try node_errors.add_numerical_separator(rt, text(rt, "-1234"));
-    try testing.expectEqualStrings("-1_234", try text_of(rt, grouped_negative));
-    const ungrouped = try node_errors.add_numerical_separator(rt, text(rt, "123"));
-    try testing.expectEqualStrings("123", try text_of(rt, ungrouped));
-    try testing.expect(node_errors.is_class_name(rt, text(rt, "Buffer2")));
-    try testing.expect(!node_errors.is_class_name(rt, text(rt, "buffer")));
-    try testing.expect(!node_errors.is_class_name(rt, text(rt, "Buf-fer")));
-    try testing.expect(!node_errors.is_class_name(rt, text(rt, "")));
-    try testing.expectEqualStrings("object", node_errors.type_name_of(rt, text(rt, "Object")).?);
-    try testing.expect(node_errors.type_name_of(rt, text(rt, "Buffer")) == null);
-    try testing.expect(node_errors.type_name_of(rt, number(1)) == null);
     const validate_string = try export_of(rt, state, "validateString");
     const made = try construct_value(rt, validate_string, &.{ text(rt, "x"), text(rt, "s") });
     try testing.expect(value_module.is_object(made));
@@ -1551,4 +1573,249 @@ test "the import attribute errors give node's messages" {
         const made = try construct_value(rt, constructor, arguments[0..case.arguments.len]);
         try expect_error(rt, made, "TypeError", case.code, case.message);
     }
+}
+
+test "a coded class's prototype has the constructor getter, kIsNodeError and toString" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    const constructor = try export_of(rt, state, "ERR_INVALID_ARG_TYPE");
+    const prototype = try property(rt, constructor, "prototype");
+    const keys = try object.own_property_keys(rt, prototype);
+    try testing.expectEqual(@as(u64, 3), keys.count);
+    var descriptor: object.PropertyDescriptor = .{};
+    try testing.expect(try object.get_own_property(rt, prototype, define.key_of(rt, "constructor"), &descriptor));
+    try testing.expect(object.is_accessor_descriptor(&descriptor));
+}
+
+//
+// Returns the own property names of `target` joined with commas, as
+// Object.getOwnPropertyNames(target).join() gives them.
+//
+fn own_names(rt: *Runtime, target: Value) ![]const u8 {
+    const names = try test_runtime.call_value(rt, "Object.getOwnPropertyNames", undefined_value, &.{target});
+    return text_of(rt, try test_runtime.call_value(rt, "Array.prototype.join", names, &.{}));
+}
+
+//
+// Returns the own enumerable keys of `target` joined with commas, as Object.keys(target).join()
+// gives them.
+//
+fn own_keys(rt: *Runtime, target: Value) ![]const u8 {
+    const names = try test_runtime.call_value(rt, "Object.keys", undefined_value, &.{target});
+    return text_of(rt, try test_runtime.call_value(rt, "Array.prototype.join", names, &.{}));
+}
+
+//
+// Returns the message of a value made or thrown.
+//
+fn message_of(rt: *Runtime, value: Value) ![]const u8 {
+    return text_of(rt, try property(rt, value, "message"));
+}
+
+test "a validator throws its code's HideStackFramesError and keeps the stack in place" {
+    //
+    // node --expose-internals: validateString(1, 'n') throws an error whose prototype is
+    // ERR_INVALID_ARG_TYPE.HideStackFramesError's, an instance of ERR_INVALID_ARG_TYPE whose
+    // constructor reads as TypeError, with its own keys stack, code and message, and the
+    // stack header "TypeError [ERR_INVALID_ARG_TYPE]: ...".
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    const thrown = try call_thrown(rt, try export_of(rt, state, "validateString"), &.{ number(1), text(rt, "n") });
+    const message = "The \"n\" argument must be of type string. Received type number (1)";
+    try expect_error(rt, thrown, "TypeError", "ERR_INVALID_ARG_TYPE", message);
+    const class = try export_of(rt, state, "ERR_INVALID_ARG_TYPE");
+    const hidden = try property(rt, class, "HideStackFramesError");
+    try testing.expectEqual(try property(rt, hidden, "prototype"), try object.get_prototype_of(rt, thrown));
+    try testing.expectEqual(runtime_state.intrinsic(rt, .type_error_constructor), try property(rt, thrown, "constructor"));
+    try testing.expectEqualStrings("stack,code,message", try own_names(rt, thrown));
+    const stack = try text_of(rt, try property(rt, thrown, "stack"));
+    try testing.expect(std.mem.startsWith(u8, stack, "TypeError [ERR_INVALID_ARG_TYPE]: " ++ message));
+    try testing.expectEqualStrings("stack,code,message", try own_names(rt, thrown));
+    // validateUnion is not wrapped, but throws the same class.
+    const union_thrown = try call_thrown(rt, try export_of(rt, state, "validateUnion"), &.{ number(3), text(rt, "n"), array_of(rt, &.{ text(rt, "a"), text(rt, "b") }) });
+    try testing.expectEqualStrings("The \"n\" argument must be ('a|b'). Received type number (3)", try message_of(rt, union_thrown));
+    try testing.expectEqual(try property(rt, hidden, "prototype"), try object.get_prototype_of(rt, union_thrown));
+    // hideStackFrames(fn) gives wrappedFn, which calls fn with its arguments.
+    const wrapped = try call_value(rt, try export_of(rt, state, "hideStackFrames"), &.{try export_of(rt, state, "formatList")});
+    try testing.expectEqualStrings("wrappedFn", try text_of(rt, try property(rt, wrapped, "name")));
+    try testing.expectEqual(try export_of(rt, state, "formatList"), try property(rt, wrapped, "withoutStackTrace"));
+    const listed = try call_value(rt, wrapped, &.{array_of(rt, &.{ text(rt, "a"), text(rt, "b") })});
+    try testing.expectEqualStrings("a and b", try text_of(rt, listed));
+}
+
+test "the validators take node's options, conversions and wording" {
+    //
+    // The results node --expose-internals gives for internal/validators.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    const object_message = "The \"o\" argument must be of type object. Received ";
+    var buffer: [256]u8 = undefined;
+    try expect_validator_throws(rt, state, "validateObject", &.{ array_of(rt, &.{}), text(rt, "o"), number(1) }, "TypeError", "ERR_INVALID_ARG_TYPE", try std.fmt.bufPrint(&buffer, "{s}an instance of Array", .{object_message}));
+    try expect_validator_throws(rt, state, "validateObject", &.{ value_module.null_value, text(rt, "o"), number(-0.0) }, "TypeError", "ERR_INVALID_ARG_TYPE", try std.fmt.bufPrint(&buffer, "{s}null", .{object_message}));
+    // A BigInt option throws the TypeError `&` throws for mixing it with a number.
+    const big = bigint.from_integer(rt, 1);
+    const mixed = try call_thrown(rt, try export_of(rt, state, "validateObject"), &.{ number(1), text(rt, "o"), big });
+    try testing.expectEqualStrings("Cannot mix BigInt and other types, use explicit conversions", try message_of(rt, mixed));
+    const arrow = try export_of(rt, state, "aggregateTwoErrors");
+    try expect_validator_passes(rt, state, "validateObject", &.{ arrow, text(rt, "o"), number(4) });
+    try expect_validator_passes(rt, state, "validateObject", &.{ value_module.null_value, text(rt, "o"), text(rt, "1") });
+    const description = text(rt, "s");
+    const symbol_choice = try test_runtime.call_value(rt, "Symbol", undefined_value, &.{description});
+    try expect_validator_throws(rt, state, "validateOneOf", &.{ number(3), text(rt, "n"), array_of(rt, &.{ text(rt, "a"), number(2), symbol_choice }) }, "TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'n' must be one of: 'a', 2, Symbol(s). Received 3");
+    try expect_validator_throws(rt, state, "validateUint32", &.{ number(0), text(rt, "n"), number(1) }, "RangeError", "ERR_OUT_OF_RANGE", "The value of \"n\" is out of range. It must be >= 1 && <= 4294967295. Received 0");
+    try expect_validator_throws(rt, state, "validateNumber", &.{ number(std.math.nan(f64)), text(rt, "n"), value_module.null_value, number(3) }, "RangeError", "ERR_OUT_OF_RANGE", "The value of \"n\" is out of range. It must be <= 3. Received NaN");
+    try expect_validator_throws(rt, state, "validateThisInternalField", &.{ object.create_plain_object(rt), text(rt, "k"), text(rt, "Klass") }, "TypeError", "ERR_INVALID_THIS", "Value of \"this\" must be of type Klass");
+    try expect_validator_passes(rt, state, "validateThisInternalField", &.{ object_with(rt, &.{"k"}, &.{number(1)}), text(rt, "k"), text(rt, "Klass") });
+    try expect_validator_throws(rt, state, "validateStringArray", &.{ array_of(rt, &.{ text(rt, "a"), number(1) }), text(rt, "arr") }, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"arr[1]\" argument must be of type string. Received type number (1)");
+    try expect_validator_throws(rt, state, "validateBooleanArray", &.{ array_of(rt, &.{ value_module.true_value, text(rt, "x") }), text(rt, "arr") }, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"arr[1]\" argument must be of type boolean. Received type string ('x')");
+    try expect_validator_throws(rt, state, "validateBuffer", &.{text(rt, "x")}, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"buffer\" argument must be an instance of Buffer, TypedArray, or DataView. Received type string ('x')");
+    try expect_validator_throws(rt, state, "validateAbortSignal", &.{ object.create_plain_object(rt), text(rt, "s") }, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"s\" argument must be an instance of AbortSignal. Received an instance of Object");
+}
+
+test "aggregateTwoErrors and NodeAggregateError give node's errors" {
+    //
+    // node --expose-internals: aggregateTwoErrors(a, b) is an AggregateError of [b, a] with
+    // b's message and code, own keys stack, message, errors and code; an AggregateError
+    // outer error takes the inner one onto its errors; a missing or same error gives
+    // innerError || outerError. NodeAggregateError's prototype holds only constructor among
+    // its names, and its stack header carries the code.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    const error_constructor = runtime_state.intrinsic(rt, .error_constructor);
+    const a = try construct_value(rt, error_constructor, &.{text(rt, "a")});
+    const b = try construct_value(rt, error_constructor, &.{text(rt, "b")});
+    try object.set_property(rt, b, define.key_of(rt, "code"), text(rt, "B"));
+    const aggregate_two = try export_of(rt, state, "aggregateTwoErrors");
+    const made = try call_value(rt, aggregate_two, &.{ a, b });
+    try testing.expectEqualStrings("AggregateError", try text_of(rt, try property(rt, made, "name")));
+    try testing.expectEqualStrings("b", try message_of(rt, made));
+    try testing.expectEqualStrings("B", try text_of(rt, try property(rt, made, "code")));
+    const list = try property(rt, made, "errors");
+    try testing.expectEqual(b, try node_shared.array_at(rt, list, 0));
+    try testing.expectEqual(a, try node_shared.array_at(rt, list, 1));
+    try testing.expectEqualStrings("stack,message,errors,code", try own_names(rt, made));
+    const c = try construct_value(rt, error_constructor, &.{text(rt, "c")});
+    try testing.expectEqual(made, try call_value(rt, aggregate_two, &.{ c, made }));
+    try testing.expectEqual(@as(u64, 3), try node_shared.array_length(rt, list));
+    try testing.expectEqual(b, try call_value(rt, aggregate_two, &.{ undefined_value, b }));
+    try testing.expectEqual(a, try call_value(rt, aggregate_two, &.{ a, value_module.null_value }));
+    try testing.expectEqual(a, try call_value(rt, aggregate_two, &.{ a, a }));
+    const node_aggregate = try export_of(rt, state, "NodeAggregateError");
+    const aggregated = try construct_value(rt, node_aggregate, &.{ array_of(rt, &.{ b, a }), text(rt, "msg") });
+    try testing.expectEqualStrings("msg", try message_of(rt, aggregated));
+    try testing.expectEqualStrings("B", try text_of(rt, try property(rt, aggregated, "code")));
+    try testing.expectEqualStrings("stack,message,errors,code", try own_names(rt, aggregated));
+    try testing.expectEqual(runtime_state.intrinsic(rt, .aggregate_error_constructor), try property(rt, aggregated, "constructor"));
+    try testing.expectEqualStrings("constructor", try own_names(rt, try property(rt, node_aggregate, "prototype")));
+    const stack = try text_of(rt, try property(rt, aggregated, "stack"));
+    try testing.expect(std.mem.startsWith(u8, stack, "AggregateError [B]: msg"));
+}
+
+test "the exception classes build node's messages and properties" {
+    //
+    // The values node --expose-internals gives for UVException, UVExceptionWithHostPort,
+    // DNSException, ConnResetException, uvErrmapGet and formatList.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    const enoent = node_errors.uv_constant(rt, "ENOENT");
+    const refused = node_errors.uv_constant(rt, "ECONNREFUSED");
+    const ctx = object_with(rt, &.{ "errno", "syscall", "path", "dest", "extra", "message" }, &.{ enoent, text(rt, "open"), text(rt, "/x"), text(rt, "/y"), number(1), text(rt, "") });
+    const uv = try construct_value(rt, try export_of(rt, state, "UVException"), &.{ctx});
+    try testing.expectEqualStrings("ENOENT: no such file or directory, open '/x' -> '/y'", try message_of(rt, uv));
+    try testing.expectEqualStrings("errno,syscall,extra,code,path,dest", try own_keys(rt, uv));
+    try testing.expectEqual(runtime_state.intrinsic(rt, .error_constructor), try property(rt, uv, "constructor"));
+    const unknown_ctx = object_with(rt, &.{ "errno", "syscall", "message" }, &.{ number(12345), text(rt, "x"), text(rt, "custom") });
+    const unknown = try construct_value(rt, try export_of(rt, state, "UVException"), &.{unknown_ctx});
+    try testing.expectEqualStrings("UNKNOWN: custom, x", try message_of(rt, unknown));
+    const host_port = try construct_value(rt, try export_of(rt, state, "UVExceptionWithHostPort"), &.{ refused, text(rt, "connect"), text(rt, "127.0.0.1"), number(80) });
+    try testing.expectEqualStrings("connect ECONNREFUSED: connection refused 127.0.0.1:80", try message_of(rt, host_port));
+    try testing.expectEqualStrings("code,errno,syscall,address,port", try own_keys(rt, host_port));
+    const no_port = try construct_value(rt, try export_of(rt, state, "UVExceptionWithHostPort"), &.{ refused, text(rt, "connect"), text(rt, "::1") });
+    try testing.expectEqualStrings("connect ECONNREFUSED: connection refused ::1", try message_of(rt, no_port));
+    try testing.expectEqualStrings("code,errno,syscall,address", try own_keys(rt, no_port));
+    const dns = try export_of(rt, state, "DNSException");
+    const not_found = try construct_value(rt, dns, &.{ node_errors.uv_constant(rt, "EAI_NONAME"), text(rt, "getaddrinfo"), text(rt, "example.invalid") });
+    try testing.expectEqualStrings("getaddrinfo ENOTFOUND example.invalid", try message_of(rt, not_found));
+    try testing.expectEqualStrings("errno,code,syscall,hostname", try own_keys(rt, not_found));
+    const query = try construct_value(rt, dns, &.{ refused, text(rt, "query") });
+    try testing.expectEqualStrings("query ECONNREFUSED", try message_of(rt, query));
+    try testing.expectEqualStrings("errno,code,syscall", try own_keys(rt, query));
+    const by_name = try construct_value(rt, dns, &.{ text(rt, "ESERVFAIL"), text(rt, "queryA"), text(rt, "h") });
+    try testing.expectEqualStrings("queryA ESERVFAIL h", try message_of(rt, by_name));
+    try testing.expectEqual(undefined_value, try property(rt, by_name, "errno"));
+    const unknown_dns = try construct_value(rt, dns, &.{ number(-99999), text(rt, "q") });
+    try testing.expectEqualStrings("q Unknown system error -99999", try message_of(rt, unknown_dns));
+    const reset = try construct_value(rt, try export_of(rt, state, "ConnResetException"), &.{ text(rt, "socket hang up"), object_with(rt, &.{"cause"}, &.{number(1)}) });
+    try testing.expectEqualStrings("socket hang up", try message_of(rt, reset));
+    try testing.expectEqualStrings("code", try own_keys(rt, reset));
+    try testing.expectEqual(number(1), try property(rt, reset, "cause"));
+    const get = try export_of(rt, state, "uvErrmapGet");
+    const entry = try call_value(rt, get, &.{enoent});
+    try testing.expectEqualStrings("ENOENT", try text_of(rt, try node_shared.array_at(rt, entry, 0)));
+    try testing.expectEqualStrings("no such file or directory", try text_of(rt, try node_shared.array_at(rt, entry, 1)));
+    try testing.expectEqual(entry, try call_value(rt, get, &.{enoent}));
+    try testing.expectEqual(undefined_value, try call_value(rt, get, &.{number(1)}));
+    const format_list = try export_of(rt, state, "formatList");
+    try testing.expectEqualStrings("", try text_of(rt, try call_value(rt, format_list, &.{array_of(rt, &.{})})));
+    try testing.expectEqualStrings("a, b, or c", try text_of(rt, try call_value(rt, format_list, &.{ array_of(rt, &.{ text(rt, "a"), text(rt, "b"), text(rt, "c") }), text(rt, "or") })));
+    try testing.expectEqualStrings("a, b, c, and d", try text_of(rt, try call_value(rt, format_list, &.{array_of(rt, &.{ text(rt, "a"), text(rt, "b"), text(rt, "c"), text(rt, "d") })})));
+}
+
+test "isStackOverflowError, beforeInspector, genericNodeError and AbortError give node's values" {
+    //
+    // isStackOverflowError(err) is true for the engine's stack overflow error, false for
+    // another RangeError, and gives a falsy argument back; beforeInspector sets the stack
+    // the error's kEnhanceStackBeforeInspector function gives; genericNodeError assigns
+    // the properties; AbortError's own keys are code and name.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    const is_overflow = try export_of(rt, state, "isStackOverflowError");
+    const overflow = errors_module.create_error(rt, .range_error, "Maximum call stack size exceeded");
+    try testing.expectEqual(value_module.true_value, try call_value(rt, is_overflow, &.{overflow}));
+    const other = errors_module.create_error(rt, .range_error, "x");
+    try testing.expectEqual(value_module.false_value, try call_value(rt, is_overflow, &.{other}));
+    try testing.expectEqual(number(0), try call_value(rt, is_overflow, &.{number(0)}));
+    try testing.expectEqual(value_module.null_value, try call_value(rt, is_overflow, &.{value_module.null_value}));
+    const enhancers = try export_of(rt, state, "fatalExceptionStackEnhancers");
+    try testing.expectEqualStrings("beforeInspector,afterInspector", try own_keys(rt, enhancers));
+    const before = try property(rt, enhancers, "beforeInspector");
+    try testing.expect(!object.is_constructor(before));
+    const error_constructor = runtime_state.intrinsic(rt, .error_constructor);
+    const plain = try construct_value(rt, error_constructor, &.{text(rt, "z")});
+    const plain_stack = try text_of(rt, try call_value(rt, before, &.{plain}));
+    try testing.expect(std.mem.startsWith(u8, plain_stack, "Error: z"));
+    const generic = try export_of(rt, state, "genericNodeError");
+    const made = try call_value(rt, generic, &.{ text(rt, "m"), object_with(rt, &.{ "code", "a" }, &.{ text(rt, "X"), number(1) }) });
+    try testing.expectEqualStrings("m", try message_of(rt, made));
+    try testing.expectEqualStrings("code,a", try own_keys(rt, made));
+    try testing.expectEqual(try property(rt, error_constructor, "prototype"), try object.get_prototype_of(rt, made));
+    const abort_error = try export_of(rt, state, "AbortError");
+    const aborted = try construct_value(rt, abort_error, &.{});
+    try testing.expectEqualStrings("code,name", try own_keys(rt, aborted));
+    try testing.expectEqualStrings("constructor", try own_names(rt, try property(rt, abort_error, "prototype")));
+    const with_null = try construct_value(rt, abort_error, &.{ text(rt, "m"), value_module.null_value });
+    try testing.expectEqualStrings("m", try message_of(rt, with_null));
 }

@@ -27,12 +27,6 @@
 //   runs the same native body as the inner function.
 // - jsn's node:internal/errors has no kIsNodeError symbol, so NghttpError.prototype has
 //   no [kIsNodeError] getter.
-// - getMessage, which NghttpError calls for a custom error code the binding gives, is
-//   done here over node-errors.zig's message templates: a code with no template gives an
-//   undefined message, as node's does for a code it does not know, and a template that
-//   wants arguments throws a plain Error with node's assertion message, where node throws
-//   ERR_INTERNAL_ASSERTION. The binding only ever gives
-//   ERR_HTTP2_TOO_MANY_INVALID_FRAMES, which has a template without placeholders.
 // - The binding object is a plain object, where node's binding target has a prototype of
 //   its own; JavaScript code never reaches it.
 //
@@ -1732,44 +1726,6 @@ pub fn build_ng_header_string_body(rt: *Runtime, call: *const NativeCall) Thrown
 }
 
 //
-// getMessage(code, [], null) of node's internal/errors for the custom error code the
-// binding gives NghttpError: the code's message template, which must want no
-// arguments. A code with no template gives undefined, as node's lookup of a code it does
-// not know does. A template wanting arguments fails node's assertion, for which jsn
-// throws a plain Error with node's assertion message in place of ERR_INTERNAL_ASSERTION.
-//
-fn get_message(rt: *Runtime, code: Value) Thrown!Value {
-    if (!value_module.is_string(code)) {
-        return undefined_value;
-    }
-    for (node_errors.message_templates) |entry| {
-        if (!string.equals_latin1(rt, code, entry.code)) {
-            continue;
-        }
-        var expected: usize = 0;
-        var index: usize = 0;
-        while (index + 1 < entry.template.len) : (index += 1) {
-            if (entry.template[index] == '%' and std.mem.indexOfScalar(u8, "dfijoOs", entry.template[index + 1]) != null) {
-                expected += 1;
-            }
-        }
-        if (expected != 0) {
-            var message: errors.MessageText = .empty;
-            defer message.deinit(runtime_state.system_allocator(rt));
-            errors.append_text(rt, &message, "Code: ");
-            errors.append_text(rt, &message, entry.code);
-            errors.append_text(rt, &message, "; The provided arguments length (0) does not match the required ones (");
-            var digits: [20]u8 = undefined;
-            errors.append_text(rt, &message, std.fmt.bufPrint(&digits, "{d}", .{expected}) catch unreachable);
-            errors.append_text(rt, &message, ").");
-            return errors.throw_built(rt, .@"error", &message);
-        }
-        return text(rt, entry.template);
-    }
-    return undefined_value;
-}
-
-//
 // new NghttpError(integerCode, customErrorCode): an Error whose message is the custom
 // code's message, or nghttp2's string for the integer code, with code set to the custom
 // code or ERR_HTTP2_ERROR and errno to the integer code.
@@ -1781,7 +1737,7 @@ pub fn nghttp_error_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Va
     const custom_error_code = argument(call, 1);
     var message: Value = undefined_value;
     if (conversions.to_boolean(custom_error_code)) {
-        message = try get_message(rt, custom_error_code);
+        message = try node_errors.get_message_of(rt, custom_error_code, &.{}, null_value);
     } else {
         message = try invoke(rt, binding_of(rt, state), "nghttp2ErrorString", &.{integer_code}, "binding.nghttp2ErrorString");
     }

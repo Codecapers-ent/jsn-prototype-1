@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const object = @import("../object.zig");
+const string = @import("../string.zig");
 const test_runtime = @import("../test-runtime.zig");
 const value_module = @import("../value.zig");
 
@@ -153,4 +154,51 @@ test "SuppressedError keeps its error and suppressed values and a message" {
     const built = error_builtins.create_suppressed_error(rt, number(3), number(4));
     try test_runtime.expect_text(rt, call(rt, "Error.prototype.toString", built, &.{}), "SuppressedError: An error was suppressed during disposal");
     try test_runtime.expect_value(call(rt, "Error.isError", undefined_value, &.{built}), true_value);
+}
+
+test "the error prototypes list their own keys in V8's order" {
+    //
+    // node: Object.getOwnPropertyNames(Error.prototype) is constructor, name, message,
+    // toString, and each other error prototype's is constructor, name, message.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const cases = [_]struct { path: []const u8, names: []const u8 }{
+        .{ .path = "Error.prototype", .names = "constructor,name,message,toString" },
+        .{ .path = "TypeError.prototype", .names = "constructor,name,message" },
+        .{ .path = "RangeError.prototype", .names = "constructor,name,message" },
+        .{ .path = "ReferenceError.prototype", .names = "constructor,name,message" },
+        .{ .path = "SyntaxError.prototype", .names = "constructor,name,message" },
+        .{ .path = "EvalError.prototype", .names = "constructor,name,message" },
+        .{ .path = "URIError.prototype", .names = "constructor,name,message" },
+        .{ .path = "AggregateError.prototype", .names = "constructor,name,message" },
+        .{ .path = "SuppressedError.prototype", .names = "constructor,name,message" },
+    };
+    for (cases) |entry| {
+        const names = try test_runtime.call_value(rt, "Object.getOwnPropertyNames", value_module.undefined_value, &.{test_runtime.lookup(rt, entry.path)});
+        const joined = try test_runtime.call_value(rt, "Array.prototype.join", names, &.{});
+        const units = string.units_of(rt, joined);
+        try std.testing.expectEqualStrings(entry.names, units.latin1.?);
+    }
+}
+
+test "Error.captureStackTrace keeps an object's stack in its place among its keys" {
+    //
+    // node: an object with keys a, stack and b keeps that order after
+    // Error.captureStackTrace, and so does an error whose stack was read before.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const target = object.create_plain_object(rt);
+    for ([_][]const u8{ "a", "stack", "b" }) |name| {
+        try object.set_property(rt, target, object.key_from_bytes(rt, name), value_module.from_number(1));
+    }
+    _ = try test_runtime.call_value(rt, "Error.captureStackTrace", value_module.undefined_value, &.{target});
+    const names = try test_runtime.call_value(rt, "Object.getOwnPropertyNames", value_module.undefined_value, &.{target});
+    const joined = try test_runtime.call_value(rt, "Array.prototype.join", names, &.{});
+    try std.testing.expectEqualStrings("a,stack,b", string.units_of(rt, joined).latin1.?);
 }

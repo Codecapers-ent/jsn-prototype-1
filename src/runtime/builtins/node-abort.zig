@@ -424,9 +424,11 @@ pub fn custom_inspect(rt: *Runtime, state: Value, self: Value, obj: Value, depth
     const object_constructor = runtime_state.intrinsic(rt, .object_constructor);
     const opts = try u.call(rt, object_constructor, "assign", &.{ u.plain(rt), options, overrides });
     const constructor = try object.get_property(rt, if (value_module.is_object(self)) self else try conversions.to_object(rt, self), runtime_state.name_value(rt, .constructor));
-    const name = try u.get(rt, constructor, "name");
+    // A template literal converts each substitution to a string before it evaluates the
+    // next, so the name is a string before inspect runs.
+    const name = try conversions.to_string(rt, try u.get(rt, constructor, "name"));
     const inspect = try node_shared.state_get(rt, state, "inspect");
-    const shown = try function.call(rt, inspect, undefined_value, &.{ obj, opts });
+    const shown = try conversions.to_string(rt, try function.call(rt, inspect, undefined_value, &.{ obj, opts }));
     return u.concat(rt, &.{ name, u.text(rt, " "), shown });
 }
 
