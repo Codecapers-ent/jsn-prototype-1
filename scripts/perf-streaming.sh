@@ -19,8 +19,8 @@ perf_test_start streaming
 
 padding_size=$((256 * 1024 * 1024))
 time_target_seconds=1.0
-# 12 MiB: the read buffer and the compile's own memory, plus the runtime library file of about
-# 3 MiB that the compiler reads before the parse and keeps until the linker has placed it.
+# 12 MiB: the read buffer and the compile's own memory, plus the pages of the runtime image built
+# into the compiler that the linker reads, each let go once it has been copied.
 memory_target_kib=$((12 * 1024))
 
 {

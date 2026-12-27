@@ -53,7 +53,7 @@ The harness file `fnGlobalObject.js` finds the global object with `Function("ret
 
 One known difference from a Test262 host remains: `wellKnownIntrinsicObjects.js` looks each intrinsic up with `new Function`, so every lookup gives undefined; it is included by 75 tests.
 
-Each test becomes its own program, so it runs the tests in parallel with `xargs -P`, as many at once as there are CPUs. It caches each side's result in `<result-directory>/cache`: jsn's under a hash of the file, the files beside a module test, the compiler binary and the runtime library files in the `lib` folder beside the compiler's folder, and node's under a hash of the file and node's version. A second run with the same build takes seconds, and a new compiler or runtime reruns jsn's side only.
+Each test becomes its own program, so it runs the tests in parallel with `xargs -P`, as many at once as there are CPUs. It caches each side's result in `<result-directory>/cache`: jsn's under a hash of the file, the files beside a module test and the compiler binary, which holds the runtime images, and node's under a hash of the file and node's version. A second run with the same build takes seconds, and a new compiler or runtime reruns jsn's side only.
 
 It prints jsn's passes and failures among the counted tests, the tests node fails and the tests left out, for each folder under `language` and `built-ins`, such as `built-ins/Array`, with the total and the run time. It writes these files to the result directory:
 

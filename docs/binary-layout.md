@@ -1,33 +1,33 @@
 # What is in a jsn binary
 
-jsn produces three kinds of binary: the compiler itself, the runtime library files the compiler reads, and the executables it writes for a JavaScript or TypeScript program. This doc says what goes into each one, how each is laid out, and how each differs between the five targets. [executables.md](executables.md) explains the linker, the startup stub and the platform layer that produce this layout, for someone about to change them; this doc describes the result.
+jsn produces three kinds of binary: the compiler itself, the runtime library images built into the compiler, and the executables it writes for a JavaScript or TypeScript program. This doc says what goes into each one, how each is laid out, and how each differs between the five targets. [executables.md](executables.md) explains the linker, the startup stub and the platform layer that produce this layout, for someone about to change them; this doc describes the result.
 
 Every number here was measured on commit `5b880e6` (17 December 2026), with Zig 0.16.0 on x86-64 Linux; the compiler's builds for the other four platforms are from `c6d745b`, an hour earlier. The compiler was built for all five targets with `zig build -Dtarget=<target> -Doptimize=ReleaseFast`, and three small programs were compiled for all five targets with `jsn --target`, because jsn writes every format itself and needs no other tool to cross-compile. The files were then read with `readelf`, `llvm-objdump --macho` and `llvm-readobj`. Only the x86-64 Linux files were run here; the other four targets were inspected, not run, and their run-time behaviour rests on the code and on CI, which runs every smoke test on a runner of each target. Sizes change as the runtime grows, so treat them as a snapshot and [How to check](#how-to-check) as the way to get today's.
 
 | Binary | Built by | Format | Example size |
 | --- | --- | --- | --- |
 | The compiler, `bin/jsn` | Zig, from `src/main.zig` and `src/lib/` | the host's own: ELF, Mach-O or PE | 1.5 to 1.8 MB of code and data (see [The compiler](#the-compiler)) |
-| The runtime library files, `lib/jsn-runtime-x86_64` and `lib/jsn-runtime-aarch64` | Zig, from `src/runtime/` | freestanding, position-independent ELF, on every host | 6.66 MB and 5.93 MB |
+| The runtime library images, `jsn-runtime-x86_64` and `jsn-runtime-aarch64`, built into `bin/jsn` | Zig, from `src/runtime/` | freestanding, position-independent ELF, on every host | 6.66 MB and 5.93 MB |
 | A generated executable | jsn's own linker | static ELF, signed Mach-O or PE32+, by target | 6.2 to 6.9 MB for `console.log("hello")` |
 
 ```mermaid
 flowchart LR
-    subgraph install["An installed jsn"]
-        compiler["bin/jsn<br>parser, lowering, code generation, linker"]
-        rtx["lib/jsn-runtime-x86_64"]
-        rta["lib/jsn-runtime-aarch64"]
+    subgraph install["bin/jsn, one self-contained file"]
+        compiler["parser, lowering, code generation, linker"]
+        rtx["jsn-runtime-x86_64 image"]
+        rta["jsn-runtime-aarch64 image"]
     end
     source["program.js / .ts"] --> compiler
-    rtx -- "read at compile time,<br>for an x86-64 target" --> compiler
-    rta -- "read at compile time,<br>for an aarch64 target" --> compiler
+    rtx -- "linked in,<br>for an x86-64 target" --> compiler
+    rta -- "linked in,<br>for an aarch64 target" --> compiler
     compiler --> exe["executable<br>program code + startup stub + whole runtime for its processor"]
 ```
 
 ## The compiler
 
-`bin/jsn` holds the tokenizer, both parsers, scope analysis, lowering, the two code generators, the linker and the four format writers. It holds no runtime: the runtime library files sit beside it in `lib/`, and the compiler finds them from its own executable path (`runtime_library_file_name` and `__run_runtime_library_path` in `src/main.zig`). A compiler with no library file beside it reports the missing path and stops, as [CLAUDE.md](../CLAUDE.md) requires. Checking the built compiler bears this out: strings that only the runtime uses, such as `Maximum call stack size exceeded`, `Rejecting ambiguous time zones` and the time zone name `Australia/Sydney`, are in the runtime library and in every executable, and not in the compiler, and the only ELF header bytes in the compiler apart from its own are an immediate operand in the ELF writer's code.
+`bin/jsn` holds the tokenizer, both parsers, scope analysis, lowering, the two code generators, the linker and the four format writers. It also carries both runtime library images, as data: `src/runtime-libraries.zig` embeds them, and `__run_runtime_library_of` in `src/main.zig` picks the target processor's. So `bin/jsn` is one self-contained file that needs no other file beside it, as [CLAUDE.md](../CLAUDE.md) requires, and it can be copied alone anywhere; [test-self-contained-compiler.sh](../scripts/test-self-contained-compiler.md) checks this. The compiler never runs the runtime code it carries: the images are bytes that the linker copies into the executables it writes.
 
-Both runtime library files are installed with every compiler, whatever the host, so any installed jsn can write an executable for any of the five targets. The runtime library files are byte for byte the same whichever host builds them, because they are built for `freestanding`.
+Both runtime library images are built into every compiler, whatever the host, so any jsn can write an executable for any of the five targets. The images are byte for byte the same whichever host builds them, because they are built for `freestanding`. The sizes in the table below were measured before the images were built into the compiler, so each compiler file is now larger by the two images: 14,163,552 bytes for x86_64 and 12,600,760 bytes for aarch64 on 27 December 2026, about 26.8 MB together.
 
 The compiler is an ordinary Zig program and takes the host's format, with Zig's defaults:
 
@@ -43,7 +43,7 @@ A Debug build (plain `zig build`) is about three times the code: 3.56 MB of `.te
 
 Cross-building the whole install step for aarch64 macOS from Linux fails at the runtime's unit test binary (`jsn-runtime-tests`), which Zig links against x86-64-only `$INODE64` libSystem symbols; the compiler, `measure` and `jsn-tests` build. CI builds on a Mac, where this does not arise.
 
-## The runtime library files
+## The runtime library images
 
 `build.zig` compiles `src/runtime/runtime.zig` once per processor (`add_runtime_images`), not once per operating system, with these settings:
 
@@ -105,7 +105,7 @@ The x86-64 file (the aarch64 one has the same sections, on 64 KiB pages):
 | Each module's read-only data: string constants, number constants, templates | lowering | a few hundred bytes |
 | Startup stub | `startup-stub.zig` | 40 bytes on x86-64 Linux, more on Windows |
 | Each module's machine code | the backend | a few KB |
-| The runtime library for the target's processor, whole | `lib/jsn-runtime-<processor>` | 6.4 MB on x86-64 |
+| The runtime library for the target's processor, whole | the `jsn-runtime-<processor>` image built into the compiler | 6.4 MB on x86-64 |
 | ProgramInfo, module and export records | the linker | under 2 KB |
 | Import table | macOS `__got`, Windows import data | none on Linux, 680 bytes on macOS, a few KB on Windows |
 | Relocation table | macOS only | 94 KB (the runtime's 11,715 slots and the program's own) |
@@ -225,10 +225,12 @@ for t in x86_64-linux aarch64-linux x86_64-macos aarch64-macos x86_64-windows; d
   zig-out/bin/jsn --target "$t" hello.js "hello-$t"
 done
 
-# The runtime library: segments, sections, exports, relocations.
-readelf -lSW zig-out/lib/jsn-runtime-x86_64
-readelf --dyn-syms -W zig-out/lib/jsn-runtime-x86_64
-readelf -rW zig-out/lib/jsn-runtime-x86_64 | head
+# The runtime library: segments, sections, exports, relocations. zig build leaves the image it
+# builds into the compiler in its cache.
+image=$(find .zig-cache -name jsn-runtime-x86_64 -type f | head -n 1)
+readelf -lSW "$image"
+readelf --dyn-syms -W "$image"
+readelf -rW "$image" | head
 
 # Linux executables.
 readelf -hlW hello-x86_64-linux

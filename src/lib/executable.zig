@@ -2,11 +2,15 @@
 // Holds an executable the linker has made as a list of parts: byte slices at file offsets, with
 // zeros in every gap between them. A part either borrows bytes that outlive the executable, such
 // as the runtime image jsn embeds, or owns a buffer the executable frees, so the linker copies
-// only the bytes it changes and main.zig streams the parts to the file. It also describes the
+// only the bytes it changes and main.zig streams the parts to the file. A part that borrows the
+// runtime image built into the compiler is released as it is read: once a page of it has been
+// copied, hashed or written, the system may drop that page from memory, so the compile's peak
+// memory does not grow by the runtime's size. It also describes the
 // segments the format writers turn into program headers, load commands or section headers.
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -21,47 +25,18 @@ pub const Part = struct {
     offset: u64,
 
     //
-    // The bytes, borrowed or owned by the executable. For a part with a source they are the
-    // unread span of the source's buffer that the file bytes belong in, so they give the part's
-    // length and position but not its bytes.
+    // The bytes, borrowed or owned by the executable.
     //
     bytes: []const u8,
 
     //
-    // The file the part's bytes are read from as they are written, or null for a part whose
-    // bytes are in memory.
+    // Whether the bytes are read-only pages of the compiler's own file, the runtime image built
+    // into it, which the readers below release once they have read them. The system drops a
+    // released page from memory and reads it again from the compiler's file if it is read again,
+    // so releasing changes no byte, only how much memory the compile holds.
     //
-    source: ?*Source = null,
+    releasable: bool = false,
 };
-
-//
-// A file that parts of an executable are copied from as the executable is written, so the
-// compiler need not hold them in memory: the runtime library's machine code, which is most of
-// every executable. `base` is the buffer whose index is the file offset, read_at fills `buffer`
-// from a file offset and gives false when it cannot, and `failed` notes such a failure, which
-// write_executable reports.
-//
-pub const Source = struct {
-    base: [*]const u8,
-    context: *anyopaque,
-    read_at: *const fn (context: *anyopaque, offset: u64, buffer: []u8) bool,
-    failed: bool = false,
-};
-
-//
-// Gives the part's bytes from `start` for `buffer.len` bytes: a slice of the part's own bytes, or
-// `buffer` filled from its source, zeros where the source cannot be read.
-//
-pub fn part_bytes(part: *const Part, start: usize, buffer: []u8) []const u8 {
-    assert(start + buffer.len <= part.bytes.len);
-    const source = part.source orelse return part.bytes[start..][0..buffer.len];
-    const offset = @intFromPtr(part.bytes.ptr) - @intFromPtr(source.base) + start;
-    if (!source.read_at(source.context, offset, buffer)) {
-        source.failed = true;
-        @memset(buffer, 0);
-    }
-    return buffer;
-}
 
 //
 // A run of the file the loader maps into memory with one protection.
@@ -162,29 +137,130 @@ pub fn add_part(
 }
 
 //
-// Adds a part at `offset` whose bytes are the span `bytes` of the source's buffer, read from the
-// source's file as the executable is written, after every part already added.
+// Adds a part that borrows `bytes` at `offset`, as add_part does, and that is released as it is
+// read. `bytes` must be read-only memory of the compiler's own file, such as the runtime image
+// built into it, which the system can read again from the file.
 //
-pub fn add_source_part(
+pub fn add_releasable_part(
     gpa: Allocator,
     executable: *Executable,
     offset: u64,
     bytes: []const u8,
-    source: *Source,
 ) Allocator.Error!void {
-    assert(offset >= executable.size);
-    assert(@intFromPtr(bytes.ptr) >= @intFromPtr(source.base));
+    try add_part(gpa, executable, offset, bytes);
+    if (bytes.len > 0) {
+        executable.parts.items[executable.parts.items.len - 1].releasable = true;
+    }
+}
 
-    if (bytes.len == 0) {
+//
+// Is the most bytes of a releasable part that write_executable and the other readers take at
+// once, so a compile holds no more than this much of the runtime image in memory at a time.
+//
+pub const release_chunk_length: usize = 256 * 1024;
+
+//
+// Releases the pages of a releasable part that lie wholly inside its bytes, from the page that
+// holds byte `start` up to the page that holds byte `stop`, which a reader still needs. A reader
+// that has read the part's bytes up to `stop` calls it, and calls with a later `start` and `stop`
+// as it goes on, so each page is released once, after its last byte has been read. A part that is
+// not releasable is left as it is.
+//
+pub fn release_read_bytes(part: *const Part, start: usize, stop: usize) void {
+    assert(start <= stop);
+    assert(stop <= part.bytes.len);
+
+    if (!part.releasable) {
         return;
     }
-    try executable.parts.append(gpa, .{
-        .offset = offset,
-        .bytes = bytes,
-        .source = source,
-    });
-    executable.size = offset + bytes.len;
+    const range = released_range(
+        @intFromPtr(part.bytes.ptr),
+        part.bytes.len,
+        start,
+        stop,
+        std.heap.pageSize(),
+    );
+    if (range.length > 0) {
+        release_pages(range.address, range.length);
+    }
 }
+
+//
+// A run of whole pages for release_pages: its first address and its length in bytes, zero when
+// there is nothing to release.
+//
+pub const PageRange = struct {
+    //
+    // The address of the first page, a multiple of the page size.
+    //
+    address: usize,
+
+    //
+    // The number of bytes, a multiple of the page size.
+    //
+    length: usize,
+};
+
+//
+// Gives the pages release_read_bytes releases for bytes at `base` of `length` bytes, read from
+// `start` up to `stop`, with pages of `page_size` bytes: the pages wholly inside the bytes, from
+// the page that holds `start` up to the page that holds `stop`, which is still being read. Pages
+// that reach outside the bytes are never released, since other data may share them. It is pub
+// for the tests.
+//
+pub fn released_range(
+    base: usize,
+    length: usize,
+    start: usize,
+    stop: usize,
+    page_size: usize,
+) PageRange {
+    assert(start <= stop);
+    assert(stop <= length);
+    assert(std.math.isPowerOfTwo(page_size));
+
+    const first_whole = std.mem.alignForward(usize, base, page_size);
+    const end_whole = std.mem.alignBackward(usize, base + length, page_size);
+    const from = @max(first_whole, std.mem.alignBackward(usize, base + start, page_size));
+    const to = @min(end_whole, std.mem.alignBackward(usize, base + stop, page_size));
+    if (from >= to) {
+        return .{ .address = from, .length = 0 };
+    }
+    return .{ .address = from, .length = to - from };
+}
+
+//
+// Tells the system that the read-only pages from `address` for `length` bytes, both multiples of
+// the page size, will not be read again soon, so it may drop them from memory: madvise with
+// MADV_DONTNEED on Linux and macOS, and VirtualUnlock on Windows, which removes pages that are
+// not locked from the process's working set. This is advice: where the system refuses it, the
+// pages stay in memory and the compile goes on, holding more memory, with every byte the same.
+//
+fn release_pages(address: usize, length: usize) void {
+    assert(address % std.heap.pageSize() == 0);
+    assert(length % std.heap.pageSize() == 0);
+
+    switch (builtin.os.tag) {
+        .linux, .macos => {
+            const pointer: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(address);
+            std.posix.madvise(pointer, length, std.posix.MADV.DONTNEED) catch {};
+        },
+        .windows => {
+            _ = VirtualUnlock(@ptrFromInt(address), length);
+        },
+        else => {},
+    }
+}
+
+//
+// Windows's VirtualUnlock, which the standard library does not declare. Called on pages that are
+// not locked, it removes them from the process's working set and returns false with
+// ERROR_NOT_LOCKED, which release_pages ignores.
+//
+extern "kernel32" fn VirtualUnlock(
+    address: ?*anyopaque,
+    size: usize,
+) callconv(.winapi) std.os.windows.BOOL;
 
 //
 // Hands `buffer`, allocated with `gpa`, to the executable, which frees it with the executable.
@@ -249,10 +325,8 @@ pub fn read_range(
         const start = @max(part.offset, offset);
         const stop = @min(part.offset + part.bytes.len, end);
         const target = buffer[start - offset .. stop - offset];
-        const bytes = part_bytes(&part, start - part.offset, target);
-        if (bytes.ptr != target.ptr) {
-            @memcpy(target, bytes);
-        }
+        @memcpy(target, part.bytes[start - part.offset ..][0..target.len]);
+        release_read_bytes(&part, @intCast(start - part.offset), @intCast(stop - part.offset));
     }
     assert(index <= parts.len);
     return index;
@@ -267,12 +341,6 @@ pub fn read_range(
 pub const write_chunk_length: usize = 8 * 1024 * 1024;
 
 //
-// Is the most bytes of a part with a source that write_executable reads and writes at once, so
-// the copy holds little memory.
-//
-pub const source_chunk_length: usize = 256 * 1024;
-
-//
 // Writes the whole file to `writer`: each part in turn, with zeros in the gaps and after the last
 // part.
 //
@@ -283,23 +351,15 @@ pub fn write_executable(
     assert(executable.size > 0);
 
     var offset: u64 = 0;
-    var source_buffer: [source_chunk_length]u8 = undefined;
     for (executable.parts.items) |*part| {
         assert(part.offset >= offset);
         try writer.splatByteAll(0, @intCast(part.offset - offset));
+        const chunk_length = if (part.releasable) release_chunk_length else write_chunk_length;
         var written: usize = 0;
-        const chunk_length: usize = if (part.source == null) write_chunk_length else source_chunk_length;
         while (written < part.bytes.len) {
             const chunk_end = @min(written + chunk_length, part.bytes.len);
-            if (part.source) |source| {
-                const chunk = part_bytes(part, written, source_buffer[0 .. chunk_end - written]);
-                if (source.failed) {
-                    return error.WriteFailed;
-                }
-                try writer.writeAll(chunk);
-            } else {
-                try writer.writeAll(part.bytes[written..chunk_end]);
-            }
+            try writer.writeAll(part.bytes[written..chunk_end]);
+            release_read_bytes(part, written, chunk_end);
             written = chunk_end;
         }
         offset = part.offset + part.bytes.len;

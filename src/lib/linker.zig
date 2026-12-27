@@ -1376,17 +1376,12 @@ pub fn __write_program_runtime(writer: *LinkWriter) Allocator.Error!void {
         const offset = layout.runtime_offset + segment.address;
         if (runtime_image.segment_relocations(runtime, segment).len == 0) {
             const bytes = runtime_image.segment_file_bytes(runtime, segment);
-            if (runtime.source != null and segment.is_executable) {
-                try executable_module.add_source_part(
-                    writer.gpa,
-                    writer.executable,
-                    offset,
-                    bytes,
-                    runtime.source.?,
-                );
-            } else {
-                try executable_module.add_part(writer.gpa, writer.executable, offset, bytes);
-            }
+            try executable_module.add_releasable_part(
+                writer.gpa,
+                writer.executable,
+                offset,
+                bytes,
+            );
         } else {
             const copy = try runtime_image.relocate_segment(
                 writer.gpa,

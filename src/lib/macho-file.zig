@@ -585,15 +585,14 @@ pub fn compute_uuid(executable: *const Executable) [16]u8 {
 
     var first: std.hash.XxHash3 = .init(0);
     var second: std.hash.XxHash3 = .init(1);
-    var buffer: [executable_module.source_chunk_length]u8 = undefined;
     for (executable.parts.items) |*part| {
         var done: usize = 0;
         while (done < part.bytes.len) {
-            const length = @min(buffer.len, part.bytes.len - done);
-            const bytes = executable_module.part_bytes(part, done, buffer[0..length]);
-            first.update(bytes);
-            second.update(bytes);
-            done += length;
+            const end = @min(done + executable_module.release_chunk_length, part.bytes.len);
+            first.update(part.bytes[done..end]);
+            second.update(part.bytes[done..end]);
+            executable_module.release_read_bytes(part, done, end);
+            done = end;
         }
     }
     var uuid: [16]u8 = undefined;

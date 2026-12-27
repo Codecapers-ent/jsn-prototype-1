@@ -7,7 +7,7 @@
 //
 
 const std = @import("std");
-const build_options = @import("build_options");
+const runtime_libraries = @import("runtime_libraries");
 const chunked_reader_module = @import("chunked-reader.zig");
 const compiler = @import("compiler.zig");
 const commonjs = @import("commonjs.zig");
@@ -291,15 +291,15 @@ fn memory_file_opener(memory_files: *const MemoryFiles) compiler.FileOpener {
 }
 
 //
-// The runtime image of the processor the tests run on, with the bytes of the library file it
-// borrows. Each test that compiles opens one with open_test_runtime and closes it before it
+// The runtime image of the processor the tests run on, with the bytes of the library built into
+// the compiler that it borrows. Each test that compiles opens one with open_test_runtime and closes it before it
 // ends, so the debug allocator's leak check after each test finds both freed.
 //
 const TestRuntime = struct {
     //
-    // The library file's bytes, which `image` borrows.
+    // The library's bytes, which `image` borrows.
     //
-    bytes: []u8,
+    bytes: []const u8,
 
     //
     // The image read from `bytes`.
@@ -313,22 +313,15 @@ const TestRuntime = struct {
 var open_runtime: ?*TestRuntime = null;
 
 //
-// Reads the runtime library file build.zig gives the tests the path of into `holder`, as the
-// compiler reads the file beside it, and makes it the one test_runtime returns.
+// Reads the runtime library built into the compiler for the processor the tests run on into
+// `holder`, as the compiler reads it, and makes it the one test_runtime returns.
 //
 fn open_test_runtime(holder: *TestRuntime) !void {
     assert(open_runtime == null);
-    var path: []const u8 = build_options.runtime_library_x86_64_path;
+    holder.bytes = runtime_libraries.x86_64;
     if (target_module.target_processor(target_module.host_target) == .aarch64) {
-        path = build_options.runtime_library_aarch64_path;
+        holder.bytes = runtime_libraries.aarch64;
     }
-    holder.bytes = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        std.testing.allocator,
-        .unlimited,
-    );
-    errdefer std.testing.allocator.free(holder.bytes);
     try runtime_image_module.read_runtime_image(std.testing.allocator, holder.bytes, &holder.image);
     open_runtime = holder;
 }
@@ -339,7 +332,6 @@ fn open_test_runtime(holder: *TestRuntime) !void {
 fn close_test_runtime(holder: *TestRuntime) void {
     assert(open_runtime == holder);
     runtime_image_module.free_runtime_image(std.testing.allocator, &holder.image);
-    std.testing.allocator.free(holder.bytes);
     open_runtime = null;
 }
 

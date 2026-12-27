@@ -37,6 +37,16 @@ zig build
 
 This builds the runtime image for each processor, then writes the compiler, with both images inside it, to `zig-out/bin/jsn`, and `zig-out/bin/measure`, which the large-file smoke test and the performance tests run each compile under to measure its time and peak memory on every platform.
 
+## Install
+
+`zig-out/bin/jsn` is one self-contained file: it needs no other file beside it to compile for any target. To install it, copy that one file into a folder on your `PATH`, such as `~/.local/bin`:
+
+```sh
+cp zig-out/bin/jsn ~/.local/bin/jsn
+```
+
+A symbolic link to `zig-out/bin/jsn` works too, and stays up to date each time you build. [scripts/test-self-contained-compiler.sh](scripts/test-self-contained-compiler.md) checks that a copy of jsn alone compiles and runs a program and writes an executable for every target.
+
 ## Use
 
 The first command compiles `examples/hello.js` to the executable `zig-out/hello`. The second command runs it, and it prints `Hello, world!`.

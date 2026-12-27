@@ -24,7 +24,7 @@
 #
 # Each test is compiled to its own program, so the tests run in parallel, one for each CPU. A
 # result is cached under a hash of the test's file, the files beside a module test and the
-# compiler and runtime library files, or node's version, so a second run only runs what changed.
+# compiler, which holds the runtime images, or node's version, so a second run only runs what changed.
 # It prints the counts of each directory under language and built-ins and writes results.tsv in
 # the columns of the other checklists, results.tsv.md (the checklist), failures.txt and
 # skipped.txt. Like the other compatibility checks, it ends with code 0 once the checklist is
@@ -524,8 +524,8 @@ EOF
   #
   # Runs one job and prints jsn's result, node's result, the path and, for a failure, jsn's reason,
   # then node's, separated by tabs. Each result is `PASS` or `FAIL`. Each side's result is cached
-  # under the hash of the module, the files beside a module test and, for jsn, the compiler and the
-  # runtime library files, or, for node, node's version, and a cached result is used without
+  # under the hash of the module, the files beside a module test and, for jsn, the compiler, which
+  # holds the runtime images, or, for node, node's version, and a cached result is used without
   # running again.
   #
   #   $1  the job's line from jobs.tsv
@@ -587,10 +587,9 @@ EOF
     printf '%s\t%s\t%s\t%s\t%s\n' "$jsn_outcome" "$node_outcome" "$path" "$jsn_reason" \
       "$node_reason"
   }
-  # The compiled programs link the runtime library files beside the compiler, in ../lib, so a
-  # rebuilt runtime must rerun the tests even when the compiler binary is the same.
-  compiler_hash=$( (sha1sum "$compiler"; find "$(dirname "$compiler")/../lib" -type f -print0 \
-    2>/dev/null | sort -z | xargs -0 -r sha1sum) | sha1sum | cut -d ' ' -f 1)
+  # The compiler carries the runtime images the compiled programs link, so its own hash covers a
+  # rebuilt runtime too.
+  compiler_hash=$(sha1sum "$compiler" | cut -d ' ' -f 1)
   node_version=$(node --version)
   export -f check_one_test classify_run make_work
   export compiler compiler_hash node_version modules_directory cache_directory work_directory \

@@ -3,7 +3,7 @@
 A generated executable holds the program's machine code and the whole runtime library for its
 processor. Measured over the 628 example entry files the smoke tests cover, x86_64 executables
 average 3.39 MB, with a median of 3.32 MB and a range of 3.31 MB to 4.66 MB. The runtime
-library file itself is 3.29 MB, about 2.07 MB of code and 0.84 MB of read-only data, and a
+library image itself is 3.29 MB, about 2.07 MB of code and 0.84 MB of read-only data, and a
 hello-world program is 3.31 MB. The program's own code is a small part of every executable.
 
 Tree shaking removes the runtime functions and data a program cannot reach, so a small program
@@ -13,8 +13,8 @@ is a designed part of the linker, not an addition bolted onto the side of it.
 
 ## Why the runtime is whole today
 
-`zig build` compiles `src/runtime` into one position-independent ELF library file per
-processor. The linker reads that image's program headers, symbol table and relocations, places
+`zig build` compiles `src/runtime` into one position-independent ELF library image per
+processor, and builds both images into the compiler. The linker reads that image's program headers, symbol table and relocations, places
 its loadable segments whole in the output, and finds each `jsn_` function the generated code
 names in the symbol table. [how-it-works.md](how-it-works.md) and
 [executables.md](executables.md) explain the layout in full.
@@ -45,9 +45,8 @@ flowchart LR
 ```
 
 1. **Object form.** `zig build` compiles the runtime into an archive of relocatable objects per
-   processor, with function sections and data sections, installed in the `lib` folder beside
-   the compiler as the library file is today. The compiler still holds no runtime code, and a
-   missing library still ends the compile with an error naming the path.
+   processor, with function sections and data sections, built into the compiler as the library
+   image is today, so `jsn` stays one self-contained file.
 2. **Roots.** The walk starts from `jsn_runtime_start`, every `jsn_` function the generated
    code names, the registration entry for each native Node module the program imports, and the
    built-in areas the program can reach. A part with no path from a root is left out.

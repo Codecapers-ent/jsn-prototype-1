@@ -1,7 +1,7 @@
 //
 // Reads a runtime image: the static position-independent ELF executable build.zig compiles from
-// src/runtime for one processor into its own library file, which the compiler reads from the
-// lib folder beside it when it compiles a program. The linker places the image's loadable segments
+// src/runtime for one processor and builds into the compiler, which reads it from its own file
+// when it compiles a program. The linker places the image's loadable segments
 // in every executable it writes, so it needs the segments, the address of each function the
 // generated code calls, found by name in the image's symbol table, and the slots the image's
 // R_X86_64_RELATIVE or R_AARCH64_RELATIVE relocations name, which hold absolute addresses that
@@ -10,7 +10,6 @@
 //
 
 const std = @import("std");
-const executable_module = @import("executable.zig");
 const builtin = @import("builtin");
 const target_module = @import("target.zig");
 
@@ -107,16 +106,9 @@ pub const Relocation = struct {
 //
 pub const RuntimeImage = struct {
     //
-    // The ELF file, borrowed. Where `source` is set, the bytes of the machine code segments
-    // were left unread, and the linker copies them from the source as it writes.
+    // The ELF file, borrowed: the image built into the compiler.
     //
     bytes: []const u8,
-
-    //
-    // The file the machine code segments are read from as the executable is written, or null
-    // when `bytes` holds the whole file. The caller sets it after read_runtime_image.
-    //
-    source: ?*executable_module.Source = null,
 
     //
     // The processor the image's code runs on.

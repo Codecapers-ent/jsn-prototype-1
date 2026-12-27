@@ -6,7 +6,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const build_options = @import("build_options");
+const runtime_libraries = @import("runtime_libraries");
 const main_module = @import("main.zig");
 const compiler = @import("lib/compiler.zig");
 const executable_module = @import("lib/executable.zig");
@@ -59,28 +59,20 @@ fn stderr_text(run_result: *const RunResult) []const u8 {
 }
 
 //
-// The runtime library files build.zig built, at the paths it gives the tests, which run reads
-// as the compiler reads the files beside it.
-//
-const runtime_library_paths: main_module.RuntimeLibraryPaths = .{
-    .x86_64 = build_options.runtime_library_x86_64_path,
-    .aarch64 = build_options.runtime_library_aarch64_path,
-};
-
-//
-// Calls run with `arguments` in `directory`, capturing standard output and standard error.
+// Calls run with `arguments` in `directory` and the runtime libraries built into the compiler,
+// capturing standard output and standard error.
 //
 fn run_in(directory: std.Io.Dir, arguments: []const [:0]const u8) !RunResult {
-    return run_with_runtime_library_paths(directory, &runtime_library_paths, arguments);
+    return run_with_runtime_libraries(directory, &main_module.built_in_runtime_libraries, arguments);
 }
 
 //
-// Calls run with `arguments` in `directory` and the runtime library files at
-// `library_paths`, capturing standard output and standard error.
+// Calls run with `arguments` in `directory` and the runtime libraries `libraries`, capturing
+// standard output and standard error.
 //
-fn run_with_runtime_library_paths(
+fn run_with_runtime_libraries(
     directory: std.Io.Dir,
-    library_paths: *const main_module.RuntimeLibraryPaths,
+    libraries: *const main_module.RuntimeLibraries,
     arguments: []const [:0]const u8,
 ) !RunResult {
     var result: RunResult = undefined;
@@ -90,7 +82,7 @@ fn run_with_runtime_library_paths(
         std.testing.io,
         std.testing.allocator,
         directory,
-        library_paths,
+        libraries,
         arguments,
         &stdout,
         &stderr,
@@ -154,17 +146,10 @@ test "run writes the executable" {
         .directory = temporary.dir,
     };
     var image: runtime_image.RuntimeImage = undefined;
-    var library_path: []const u8 = build_options.runtime_library_x86_64_path;
+    var image_bytes: []const u8 = runtime_libraries.x86_64;
     if (target_module.target_processor(target_module.host_target) == .aarch64) {
-        library_path = build_options.runtime_library_aarch64_path;
+        image_bytes = runtime_libraries.aarch64;
     }
-    const image_bytes = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        library_path,
-        std.testing.allocator,
-        .unlimited,
-    );
-    defer std.testing.allocator.free(image_bytes);
     try runtime_image.read_runtime_image(std.testing.allocator, image_bytes, &image);
     defer runtime_image.free_runtime_image(std.testing.allocator, &image);
     var expected: std.Io.Writer.Allocating = .init(std.testing.allocator);
@@ -200,7 +185,7 @@ test "run writes the executable" {
 }
 
 //
-// Checks the x86_64 runtime library file holds Zig's stack probe routine, the code a
+// Checks the x86_64 runtime library holds Zig's stack probe routine, the code a
 // function with a frame of a page or more calls to touch each page of its frame in
 // order as it reserves it. Windows commits a stack one guard page at a time, so a
 // runtime frame reserved in one subtraction and first touched near its bottom, as the
@@ -210,13 +195,7 @@ test "run writes the executable" {
 // instructions, from compiler_rt's stack_probe.zig.
 //
 test "the x86_64 runtime library probes large stack frames" {
-    const image_bytes = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        build_options.runtime_library_x86_64_path,
-        std.testing.allocator,
-        .unlimited,
-    );
-    defer std.testing.allocator.free(image_bytes);
+    const image_bytes = runtime_libraries.x86_64;
     const probe_routine = "\x51\x48\x89\xc1\x48\x81\xf9\x00\x10\x00\x00\x72\x1c" ++
         "\x48\x81\xec\x00\x10\x00\x00\x83\x4c\x24\x10\x00" ++
         "\x48\x81\xe9\x00\x10\x00\x00\x48\x81\xf9\x00\x10\x00\x00\x77\xe4" ++
@@ -714,7 +693,7 @@ fn run_example(gpa: Allocator, directory: std.Io.Dir) !void {
         std.testing.io,
         gpa,
         directory,
-        &runtime_library_paths,
+        &main_module.built_in_runtime_libraries,
         &.{ "jsn", "--parallel", "1", "app/main.js", "greet" },
         &stdout,
         &stderr,
@@ -751,339 +730,114 @@ test "__run_report_entry_file prints the path and the reason" {
 }
 
 //
-// Returns the absolute path of `name` in `directory`, owned by the caller, so a test can give
-// run a runtime library path on disk.
+// Checks __run_runtime_library_of gives the library of each processor.
 //
-fn temporary_file_path(directory: std.Io.Dir, name: []const u8) ![]u8 {
-    var buffer: [std.fs.max_path_bytes]u8 = undefined;
-    const length = try directory.realPath(std.testing.io, &buffer);
-    return std.fs.path.join(std.testing.allocator, &.{
-        buffer[0..length],
-        name,
-    });
+test "__run_runtime_library_of gives each processor's library" {
+    const libraries: main_module.RuntimeLibraries = .{ .x86_64 = "x86_64 bytes", .aarch64 = "aarch64 bytes" };
+    try expectEqualStrings("x86_64 bytes", main_module.__run_runtime_library_of(&libraries, .x86_64));
+    try expectEqualStrings("aarch64 bytes", main_module.__run_runtime_library_of(&libraries, .aarch64));
 }
 
 //
-// Checks runtime_library_file_name names each processor's library file as zig build installs
-// it.
+// Checks the runtime libraries built into the compiler are the images of their processors:
+// ELF files read_runtime_image accepts, each for its own processor.
 //
-test "runtime_library_file_name names each processor's library file" {
-    try expectEqualStrings("jsn-runtime-x86_64", main_module.runtime_library_file_name(.x86_64));
-    try expectEqualStrings(
-        "jsn-runtime-aarch64",
-        main_module.runtime_library_file_name(.aarch64),
-    );
+test "the built-in runtime libraries are each processor's runtime image" {
+    inline for (.{ .{ runtime_libraries.x86_64, target_module.Processor.x86_64 }, .{ runtime_libraries.aarch64, target_module.Processor.aarch64 } }) |entry| {
+        try expectEqualSlices(u8, std.elf.MAGIC, entry[0][0..4]);
+        var image: runtime_image.RuntimeImage = undefined;
+        try runtime_image.read_runtime_image(std.testing.allocator, entry[0], &image);
+        defer runtime_image.free_runtime_image(std.testing.allocator, &image);
+        try expectEqual(entry[1], image.processor);
+    }
+    try expectEqual(runtime_libraries.x86_64.ptr, main_module.built_in_runtime_libraries.x86_64.ptr);
+    try expectEqual(runtime_libraries.aarch64.ptr, main_module.built_in_runtime_libraries.aarch64.ptr);
 }
 
 //
-// Checks __run_runtime_library_path_in puts the library file in the lib folder beside the bin
-// folder the compiler is in.
+// Checks __run_report_runtime_library_invalid names the processor and the remedy.
 //
-test "__run_runtime_library_path_in names the lib folder beside the compiler" {
-    const path = try main_module.__run_runtime_library_path_in(
-        std.testing.allocator,
-        "/opt/jsn/bin",
-        .aarch64,
-    );
-    defer std.testing.allocator.free(path);
-    try expect(std.mem.startsWith(u8, path, "/opt/jsn/bin"));
-    try expect(std.mem.endsWith(u8, path, "jsn-runtime-aarch64"));
-    try expect(std.mem.indexOf(u8, path, "lib") != null);
-    try expect(std.mem.indexOf(u8, path, "..") != null);
-}
-
-//
-// Calls __run_runtime_library_path_in with the allocator checkAllAllocationFailures gives.
-//
-fn runtime_library_path_in_example(gpa: Allocator) !void {
-    const path = try main_module.__run_runtime_library_path_in(gpa, "/opt/jsn/bin", .x86_64);
-    defer gpa.free(path);
-    try expect(std.mem.endsWith(u8, path, "jsn-runtime-x86_64"));
-}
-
-//
-// Checks __run_runtime_library_path_in leaks no memory when an allocation fails.
-//
-test "__run_runtime_library_path_in frees everything when an allocation fails" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        runtime_library_path_in_example,
-        .{},
-    );
-}
-
-//
-// Checks __run_runtime_library_path gives back a copy of an explicit path, and resolves a null
-// path to the lib folder beside this executable, whatever the working directory is.
-//
-test "__run_runtime_library_path copies an explicit path and resolves a null path" {
-    const explicit = try main_module.__run_runtime_library_path(
-        std.testing.allocator,
-        std.testing.io,
-        "elsewhere/jsn-runtime-x86_64",
-        .x86_64,
-    );
-    defer std.testing.allocator.free(explicit);
-    try expectEqualStrings("elsewhere/jsn-runtime-x86_64", explicit);
-
-    const resolved = try main_module.__run_runtime_library_path(
-        std.testing.allocator,
-        std.testing.io,
-        null,
-        .aarch64,
-    );
-    defer std.testing.allocator.free(resolved);
-    try expect(std.fs.path.isAbsolute(resolved));
-    try expect(std.mem.endsWith(u8, resolved, "jsn-runtime-aarch64"));
-    try expect(std.mem.indexOf(u8, resolved, "lib") != null);
-}
-
-//
-// Checks __run_read_runtime_library reads a file's bytes and reports a missing file.
-//
-test "__run_read_runtime_library reads the file and reports a missing one" {
-    var temporary = std.testing.tmpDir(.{});
-    defer temporary.cleanup();
-    try temporary.dir.writeFile(std.testing.io, .{
-        .sub_path = "jsn-runtime-x86_64",
-        .data = "library bytes",
-    });
-    const path = try temporary_file_path(temporary.dir, "jsn-runtime-x86_64");
-    defer std.testing.allocator.free(path);
-    const bytes = try main_module.__run_read_runtime_library(
-        std.testing.allocator,
-        std.testing.io,
-        path,
-    );
-    defer std.testing.allocator.free(bytes);
-    try expectEqualStrings("library bytes", bytes);
-
-    const missing_path = try temporary_file_path(temporary.dir, "jsn-runtime-aarch64");
-    defer std.testing.allocator.free(missing_path);
-    try expectError(
-        error.FileNotFound,
-        main_module.__run_read_runtime_library(std.testing.allocator, std.testing.io, missing_path),
-    );
-}
-
-//
-// Checks __run_read_runtime_library leaves an ELF image's machine code unread and reads the rest:
-// a header, one program header for a code segment at 128 to 160, and bytes around it.
-//
-test "__run_read_runtime_library leaves the machine code to be copied from the file" {
-    var file_bytes: [192]u8 = @splat(0x11);
-    var header = std.mem.zeroes(std.elf.Elf64.Ehdr);
-    @memcpy(header.ident[0..4], std.elf.MAGIC);
-    header.ident[std.elf.EI.CLASS] = std.elf.ELFCLASS64;
-    header.phoff = 64;
-    header.phentsize = @sizeOf(std.elf.Elf64.Phdr);
-    header.phnum = 1;
-    @memcpy(file_bytes[0..64], std.mem.asBytes(&header));
-    var program = std.mem.zeroes(std.elf.Elf64.Phdr);
-    program.type = .LOAD;
-    program.flags.X = true;
-    program.offset = 128;
-    program.filesz = 32;
-    @memcpy(file_bytes[64..][0..@sizeOf(std.elf.Elf64.Phdr)], std.mem.asBytes(&program));
-    @memset(file_bytes[128..160], 0x22);
-
-    var temporary = std.testing.tmpDir(.{});
-    defer temporary.cleanup();
-    try temporary.dir.writeFile(std.testing.io, .{ .sub_path = "jsn-runtime-x86_64", .data = &file_bytes });
-    const path = try temporary_file_path(temporary.dir, "jsn-runtime-x86_64");
-    defer std.testing.allocator.free(path);
-    const bytes = try main_module.__run_read_runtime_library(std.testing.allocator, std.testing.io, path);
-    defer std.testing.allocator.free(bytes);
-    try expectEqual(@as(usize, 192), bytes.len);
-    try expectEqualSlices(u8, file_bytes[0..128], bytes[0..128]);
-    try expectEqualSlices(u8, file_bytes[160..], bytes[160..]);
-    try expect(std.mem.indexOfScalar(u8, bytes[128..160], 0x22) == null or bytes[128] != 0x22);
-
-    // The source reads the code from the file, and a read past its end fails.
-    const file = try std.Io.Dir.cwd().openFile(std.testing.io, path, .{});
-    defer file.close(std.testing.io);
-    var library: main_module.RuntimeLibrarySource = .{ .io = std.testing.io, .file = file };
-    var code: [32]u8 = undefined;
-    try expect(main_module.__run_read_library_at(&library, 128, &code));
-    try expectEqualSlices(u8, file_bytes[128..160], &code);
-    try expect(!main_module.__run_read_library_at(&library, 180, &code));
-}
-
-//
-// Calls __run_read_runtime_library on the file at `path` with the allocator
-// checkAllAllocationFailures gives.
-//
-fn read_runtime_library_example(gpa: Allocator, path: []const u8) !void {
-    const bytes = try main_module.__run_read_runtime_library(gpa, std.testing.io, path);
-    defer gpa.free(bytes);
-    try expectEqualStrings("library bytes", bytes);
-}
-
-//
-// Checks __run_read_runtime_library leaks no memory when an allocation fails.
-//
-test "__run_read_runtime_library frees everything when an allocation fails" {
-    var temporary = std.testing.tmpDir(.{});
-    defer temporary.cleanup();
-    try temporary.dir.writeFile(std.testing.io, .{
-        .sub_path = "jsn-runtime-x86_64",
-        .data = "library bytes",
-    });
-    const path = try temporary_file_path(temporary.dir, "jsn-runtime-x86_64");
-    defer std.testing.allocator.free(path);
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        read_runtime_library_example,
-        .{path},
-    );
-}
-
-//
-// Checks __run_report_runtime_library_unreadable prints the path, the reason and where the
-// file belongs.
-//
-test "__run_report_runtime_library_unreadable prints the path and the remedy" {
-    var buffer: [512]u8 = undefined;
+test "__run_report_runtime_library_invalid prints the processor" {
+    var buffer: [256]u8 = undefined;
     var stderr: std.Io.Writer = .fixed(&buffer);
-    try main_module.__run_report_runtime_library_unreadable(
-        &stderr,
-        "/opt/jsn/lib/jsn-runtime-x86_64",
-        "FileNotFound",
-    );
+    try main_module.__run_report_runtime_library_invalid(&stderr, .aarch64);
     try expectEqualStrings(
-        "jsn: Cannot read the runtime library '/opt/jsn/lib/jsn-runtime-x86_64': " ++
-            "FileNotFound. The runtime library files belong in the lib folder beside the " ++
-            "bin folder jsn is in; check that the file exists and can be read, or rebuild " ++
-            "jsn with zig build.\n",
+        "jsn: The runtime library built into jsn for aarch64 is not a runtime library for " ++
+            "aarch64. Rebuild jsn with zig build.\n",
         stderr.buffered(),
     );
 }
 
 //
-// Checks __run_report_runtime_library_invalid prints the path and the processor it must be a
-// library for.
+// Checks run compiles for both processors with the libraries built into the compiler, from a
+// directory with no runtime library file in it.
 //
-test "__run_report_runtime_library_invalid prints the path and the processor" {
-    var buffer: [512]u8 = undefined;
-    var stderr: std.Io.Writer = .fixed(&buffer);
-    try main_module.__run_report_runtime_library_invalid(
-        &stderr,
-        "/opt/jsn/lib/jsn-runtime-aarch64",
-        .aarch64,
-    );
-    try expectEqualStrings(
-        "jsn: The runtime library '/opt/jsn/lib/jsn-runtime-aarch64' is not a runtime " ++
-            "library for aarch64. Rebuild jsn with zig build, which writes the runtime " ++
-            "library files beside the compiler.\n",
-        stderr.buffered(),
-    );
-}
-
-//
-// Checks run stops with a clear error naming the path when the runtime library file for the
-// target processor is missing, and writes no executable: the compiler holds no runtime to
-// fall back to.
-//
-test "run reports a missing runtime library file" {
+test "run compiles for both processors with the built-in runtime libraries" {
     var temporary = std.testing.tmpDir(.{});
     defer temporary.cleanup();
     try temporary.dir.writeFile(std.testing.io, .{
         .sub_path = "hello.js",
         .data = hello_source,
     });
-    const missing_paths: main_module.RuntimeLibraryPaths = .{
-        .x86_64 = "no-such-lib/jsn-runtime-x86_64",
-        .aarch64 = "no-such-lib/jsn-runtime-aarch64",
-    };
-    const result = try run_with_runtime_library_paths(
-        temporary.dir,
-        &missing_paths,
-        &.{ "jsn", "hello.js", "hello" },
-    );
-    try expectEqual(1, result.exit_code);
+    for ([_][:0]const u8{ "x86_64-linux", "aarch64-linux" }) |target| {
+        const result = try run_in(temporary.dir, &.{ "jsn", "--target", target, "hello.js", "hello" });
+        try expectEqual(0, result.exit_code);
+        try expectEqualStrings("", stderr_text(&result));
+        const written = try read_file(temporary.dir, "hello");
+        defer std.testing.allocator.free(written);
+        try expectEqualSlices(u8, std.elf.MAGIC, written[0..4]);
+    }
+}
+
+//
+// Checks run stops with a clear error, and writes no executable, when the runtime library it
+// is given holds no runtime library, or the other processor's.
+//
+test "run reports a runtime library that is not the target processor's" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "hello.js",
+        .data = hello_source,
+    });
     const processor = target_module.target_processor(target_module.host_target);
     const expected = try std.fmt.allocPrint(
         std.testing.allocator,
-        "jsn: Cannot read the runtime library 'no-such-lib/jsn-runtime-{s}': FileNotFound. " ++
-            "The runtime library files belong in the lib folder beside the bin folder jsn " ++
-            "is in; check that the file exists and can be read, or rebuild jsn with " ++
-            "zig build.\n",
-        .{@tagName(processor)},
+        "jsn: The runtime library built into jsn for {s} is not a runtime library for {s}. " ++
+            "Rebuild jsn with zig build.\n",
+        .{ @tagName(processor), @tagName(processor) },
     );
     defer std.testing.allocator.free(expected);
-    try expectEqualStrings(expected, stderr_text(&result));
-    try expectEqualStrings("", stdout_text(&result));
-    try expectError(
-        error.FileNotFound,
-        temporary.dir.statFile(std.testing.io, "hello", .{}),
-    );
-}
 
-//
-// Checks run stops with a clear error when the runtime library file holds no runtime library,
-// and when it holds the other processor's library.
-//
-test "run reports a runtime library file that is not the target processor's" {
-    var temporary = std.testing.tmpDir(.{});
-    defer temporary.cleanup();
-    try temporary.dir.writeFile(std.testing.io, .{
-        .sub_path = "hello.js",
-        .data = hello_source,
-    });
-    try temporary.dir.writeFile(std.testing.io, .{
-        .sub_path = "jsn-runtime-library",
-        .data = "not a runtime library",
-    });
-    const invalid_path = try temporary_file_path(temporary.dir, "jsn-runtime-library");
-    defer std.testing.allocator.free(invalid_path);
-    const invalid_paths: main_module.RuntimeLibraryPaths = .{
-        .x86_64 = invalid_path,
-        .aarch64 = invalid_path,
+    const invalid_libraries: main_module.RuntimeLibraries = .{
+        .x86_64 = "not a runtime library",
+        .aarch64 = "not a runtime library",
     };
-    const invalid_result = try run_with_runtime_library_paths(
+    const invalid_result = try run_with_runtime_libraries(
         temporary.dir,
-        &invalid_paths,
+        &invalid_libraries,
         &.{ "jsn", "hello.js", "hello" },
     );
     try expectEqual(1, invalid_result.exit_code);
-    const processor = target_module.target_processor(target_module.host_target);
-    const expected = try std.fmt.allocPrint(
-        std.testing.allocator,
-        "jsn: The runtime library '{s}' is not a runtime library for {s}. Rebuild jsn " ++
-            "with zig build, which writes the runtime library files beside the compiler.\n",
-        .{
-            invalid_path,
-            @tagName(processor),
-        },
-    );
-    defer std.testing.allocator.free(expected);
     try expectEqualStrings(expected, stderr_text(&invalid_result));
+    try expectError(error.FileNotFound, temporary.dir.statFile(std.testing.io, "hello", .{}));
 
-    var other_library_path: []const u8 = build_options.runtime_library_aarch64_path;
+    var other_library: []const u8 = runtime_libraries.aarch64;
     if (processor == .aarch64) {
-        other_library_path = build_options.runtime_library_x86_64_path;
+        other_library = runtime_libraries.x86_64;
     }
-    const other_paths: main_module.RuntimeLibraryPaths = .{
-        .x86_64 = other_library_path,
-        .aarch64 = other_library_path,
+    const other_libraries: main_module.RuntimeLibraries = .{
+        .x86_64 = other_library,
+        .aarch64 = other_library,
     };
-    const other_result = try run_with_runtime_library_paths(
+    const other_result = try run_with_runtime_libraries(
         temporary.dir,
-        &other_paths,
+        &other_libraries,
         &.{ "jsn", "hello.js", "hello" },
     );
     try expectEqual(1, other_result.exit_code);
-    const other_expected = try std.fmt.allocPrint(
-        std.testing.allocator,
-        "jsn: The runtime library '{s}' is not a runtime library for {s}. Rebuild jsn " ++
-            "with zig build, which writes the runtime library files beside the compiler.\n",
-        .{
-            other_library_path,
-            @tagName(processor),
-        },
-    );
-    defer std.testing.allocator.free(other_expected);
-    try expectEqualStrings(other_expected, stderr_text(&other_result));
+    try expectEqualStrings(expected, stderr_text(&other_result));
+    try expectError(error.FileNotFound, temporary.dir.statFile(std.testing.io, "hello", .{}));
 }
 
 //

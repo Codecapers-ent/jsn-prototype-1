@@ -1,10 +1,12 @@
 //
-// Tests executable.zig: adding parts, owning buffers, reading ranges with zero gaps and writing
-// the whole file.
+// Tests executable.zig: adding parts, owning buffers, reading ranges with zero gaps, writing
+// the whole file and releasing the runtime image's pages as they are read.
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const executable_module = @import("executable.zig");
+const runtime_libraries = @import("runtime_libraries");
 
 const testing = std.testing;
 const Allocator = std.mem.Allocator;
@@ -143,57 +145,115 @@ test "write_executable hands the writer a large part a chunk at a time" {
     try testing.expectEqual(executable_module.write_chunk_length, largest_write.largest);
 }
 
-//
-// A source that reads from `file`, a byte string standing for the runtime library file, and
-// fails for any read that reaches past `readable`.
-//
-const TestSource = struct {
-    file: []const u8,
-    readable: usize,
+test "released_range gives the whole pages inside the bytes read so far" {
+    const page: usize = 4096;
+    // Bytes from the middle of one page to the middle of the fifth, read in three steps.
+    const base = 0x10000 + 100;
+    const length = 4 * page;
+    const first = executable_module.released_range(base, length, 0, page, page);
+    try testing.expectEqual(@as(usize, 0), first.length);
+    const second = executable_module.released_range(base, length, page, 3 * page, page);
+    try testing.expectEqual(@as(usize, 0x11000), second.address);
+    try testing.expectEqual(2 * page, second.length);
+    const last = executable_module.released_range(base, length, 3 * page, length, page);
+    try testing.expectEqual(@as(usize, 0x13000), last.address);
+    try testing.expectEqual(page, last.length);
+    // The partial pages at either end are never released.
+    const whole = executable_module.released_range(base, length, 0, length, page);
+    try testing.expectEqual(@as(usize, 0x11000), whole.address);
+    try testing.expectEqual(3 * page, whole.length);
+    // Bytes that fill no whole page release nothing, nor does a read that has not left its page.
+    try testing.expectEqual(@as(usize, 0), executable_module.released_range(base, 100, 0, 100, page).length);
+    try testing.expectEqual(@as(usize, 0), executable_module.released_range(0x20000, length, 10, 20, page).length);
+    // Page-aligned bytes are released to their end.
+    const aligned = executable_module.released_range(0x20000, length, 0, length, page);
+    try testing.expectEqual(@as(usize, 0x20000), aligned.address);
+    try testing.expectEqual(length, aligned.length);
+}
 
-    fn read_at(context: *anyopaque, offset: u64, buffer: []u8) bool {
-        const source: *TestSource = @ptrCast(@alignCast(context));
-        if (offset + buffer.len > source.readable) {
-            return false;
+//
+// Whether each page of `bytes` that lies wholly inside it is mapped in this process, read from
+// /proc/self/pagemap, whose bit 63 for a page says it is present. Counts the present pages.
+//
+fn present_pages(bytes: []const u8) !usize {
+    const page_size = std.heap.pageSize();
+    const first = std.mem.alignForward(usize, @intFromPtr(bytes.ptr), page_size);
+    const end = std.mem.alignBackward(usize, @intFromPtr(bytes.ptr) + bytes.len, page_size);
+    const io = testing.io;
+    const file = try std.Io.Dir.openFileAbsolute(io, "/proc/self/pagemap", .{});
+    defer file.close(io);
+    var present: usize = 0;
+    var address = first;
+    while (address < end) : (address += page_size) {
+        var entry: [8]u8 = undefined;
+        const read = try file.readPositionalAll(io, &entry, address / page_size * 8);
+        try testing.expectEqual(@as(usize, 8), read);
+        if (std.mem.readInt(u64, &entry, .little) >> 63 == 1) {
+            present += 1;
         }
-        @memcpy(buffer, source.file[@intCast(offset)..][0..buffer.len]);
-        return true;
     }
-};
+    return present;
+}
 
-test "a part with a source is read from the source when read back and written" {
+test "a releasable part of the built-in runtime is written whole and its pages let go" {
     const gpa = testing.allocator;
-    var unread: [8]u8 = @splat(0xaa);
-    var context: TestSource = .{ .file = "01234567", .readable = 8 };
-    var source: executable_module.Source = .{
-        .base = &unread,
-        .context = &context,
-        .read_at = TestSource.read_at,
-    };
+    const image = runtime_libraries.x86_64;
     var executable: Executable = .{};
     defer executable_module.free_executable(gpa, &executable);
-    try executable_module.add_part(gpa, &executable, 0, "ab");
-    try executable_module.add_source_part(gpa, &executable, 4, unread[3..7], &source);
-    try executable_module.add_source_part(gpa, &executable, 8, unread[0..0], &source);
-    executable_module.extend_executable(&executable, 10);
+    try executable_module.add_part(gpa, &executable, 0, "head");
+    try executable_module.add_releasable_part(gpa, &executable, 8, image);
+    try executable_module.add_releasable_part(gpa, &executable, 8 + image.len, "");
     try testing.expectEqual(@as(usize, 2), executable.parts.items.len);
+    try testing.expect(!executable.parts.items[0].releasable);
+    try testing.expect(executable.parts.items[1].releasable);
 
-    const bytes = try executable_module.executable_bytes(gpa, &executable);
+    // Written a release chunk at a time, every byte the same as the image's.
+    const written = try gpa.alloc(u8, @intCast(executable.size));
+    defer gpa.free(written);
+    var largest_write: LargestWrite = .{
+        .writer = .{
+            .vtable = &.{ .drain = LargestWrite.drain },
+            .buffer = &.{},
+        },
+        .largest = 0,
+        .total = 0,
+    };
+    try executable_module.write_executable(&executable, &largest_write.writer);
+    try testing.expectEqual(executable.size, largest_write.total);
+    try testing.expectEqual(executable_module.release_chunk_length, largest_write.largest);
+    var fixed: std.Io.Writer = .fixed(written);
+    try executable_module.write_executable(&executable, &fixed);
+    try testing.expectEqualSlices(u8, "head\x00\x00\x00\x00", written[0..8]);
+    try testing.expectEqualSlices(u8, image, written[8..]);
+
+    // Read back after the release, the bytes are still the image's.
+    const read_back = try executable_module.executable_bytes(gpa, &executable);
+    defer gpa.free(read_back);
+    try testing.expectEqualSlices(u8, written, read_back);
+
+    // On Linux the image's pages are dropped from this process once written: touch them all,
+    // write the part, and count the pages still mapped.
+    if (builtin.os.tag == .linux) {
+        var sum: u8 = 0;
+        for (image) |byte| sum +%= byte;
+        std.mem.doNotOptimizeAway(sum);
+        const page_count = image.len / std.heap.pageSize();
+        try testing.expect(try present_pages(image) >= page_count - 1);
+        var discard: std.Io.Writer.Discarding = .init(&.{});
+        try executable_module.write_executable(&executable, &discard.writer);
+        try testing.expectEqual(@as(usize, 0), try present_pages(image));
+    }
+}
+
+test "release_read_bytes leaves a part that is not releasable in memory" {
+    const gpa = testing.allocator;
+    const bytes = try gpa.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_min), 4 * std.heap.pageSize());
     defer gpa.free(bytes);
-    try testing.expectEqualSlices(u8, "ab\x00\x003456\x00\x00", bytes);
-
-    var written: [16]u8 = undefined;
-    var writer: std.Io.Writer = .fixed(&written);
-    try executable_module.write_executable(&executable, &writer);
-    try testing.expectEqualSlices(u8, "ab\x00\x003456\x00\x00", writer.buffered());
-    try testing.expect(!source.failed);
-
-    // A source that cannot be read gives zeros when read back, and writing reports it.
-    context.readable = 4;
-    var buffer: [4]u8 = undefined;
-    _ = executable_module.read_range(&executable, 0, 4, &buffer);
-    try testing.expectEqualSlices(u8, "\x00\x00\x00\x00", &buffer);
-    try testing.expect(source.failed);
-    var refused: std.Io.Writer = .fixed(&written);
-    try testing.expectError(error.WriteFailed, executable_module.write_executable(&executable, &refused));
+    @memset(bytes, 0x5a);
+    var executable: Executable = .{};
+    defer executable_module.free_executable(gpa, &executable);
+    try executable_module.add_part(gpa, &executable, 0, bytes);
+    executable_module.release_read_bytes(&executable.parts.items[0], 0, bytes.len);
+    // A release would have emptied these anonymous pages; they keep their bytes.
+    for (bytes) |byte| try testing.expectEqual(@as(u8, 0x5a), byte);
 }

@@ -11,7 +11,7 @@ flowchart LR
         tokenizer["Tokenizer"] --> parser["Parser<br>one top-level item at a time"] --> scopes["Scope analysis"] --> lowering["Lowering to IR"] --> backend["x86-64 or aarch64 backend"]
     end
     backend --> linker["Linker<br>on the calling thread"]
-    image[/"Runtime library file<br>for the target processor"/] --> linker
+    image[/"Runtime library built into jsn<br>for the target processor"/] --> linker
     linker --> executable[/"ELF, Mach-O or PE executable"/]
 ```
 
@@ -34,7 +34,7 @@ The calling thread decides the load order: the entry module first, then breadth 
 The linker runs once, on the calling thread, after every module has its machine code:
 
 - **Modules.** It resolves each import to the exporting module's binding, through re-exports and `export *`. An imported binding is the exporter's own environment slot, so the importer always sees its current value. A missing or ambiguous export is a `SyntaxError` at compile time.
-- **The runtime library.** `zig build` compiles the runtime in `src/runtime` into one position-independent ELF library file per processor, `zig-out/lib/jsn-runtime-x86_64` and `zig-out/lib/jsn-runtime-aarch64`, in the `lib` folder beside the `bin` folder the compiler is in. The runtime is its own library file, linked into a generated binary, and is never built into the compiler. When jsn compiles a program it reads the library file for the target processor from that `lib` folder, resolved from the compiler executable's own path so the working directory does not matter, and only that processor's library is linked in. A missing library file ends the compile with an error naming the path. The linker reads the image's program headers, symbol table and relocations, places its segments in the output and applies its relocations for the address it chose. The generated binary holds the program's code and the runtime library, and no compiler code. [tree-shaking.md](tree-shaking.md) is the design for leaving out the runtime parts a program cannot reach.
+- **The runtime library.** `zig build` compiles the runtime in `src/runtime` on its own into one position-independent ELF library image per processor, and builds both images into the compiler, so `jsn` is one self-contained file that compiles for every target with no other file beside it. When jsn compiles a program it takes the image of the target processor from its own file, and only that processor's library is linked in. The linker reads the image's program headers, symbol table and relocations, places its segments in the output and applies its relocations for the address it chose. The generated binary holds the program's code and the runtime library, and no compiler code. [tree-shaking.md](tree-shaking.md) is the design for leaving out the runtime parts a program cannot reach.
 - **Runtime functions.** The linker finds each runtime function the generated code names in the image's symbol table. A name the image does not export is a compile error.
 - **Program info.** The linker writes a table of the program's modules, their functions, their imports and whether each body is async. The runtime reads it at startup to link and evaluate the module graph. [runtime-abi.md](runtime-abi.md) explains these records and the functions compiled code calls.
 - **Startup.** A small startup routine is the executable's entry point. On macOS and Windows it gathers the addresses of the system library functions the runtime calls, then it calls `jsn_runtime_start`, which never returns.
@@ -83,7 +83,7 @@ Compiled code and the runtime meet at one calling convention, the C ABI of the t
 
 ## The runtime image
 
-The runtime is ordinary Zig, compiled for a freestanding target as a static position-independent executable, one library file for x86_64 and one for aarch64, installed in the `lib` folder beside the compiler and linked into each generated binary from there. It has no thread-local storage and only one global variable, the collector's list of weak containers: `jsn_runtime_start` allocates the runtime state and passes it as the first argument of every runtime function and every compiled function. It reaches the operating system through one platform layer: raw system calls on Linux, libSystem functions on macOS and kernel32 functions on Windows. So one image per processor serves every operating system.
+The runtime is ordinary Zig, compiled for a freestanding target as a static position-independent executable, one library image for x86_64 and one for aarch64, built into the compiler and linked into each generated binary from there. It has no thread-local storage and only one global variable, the collector's list of weak containers: `jsn_runtime_start` allocates the runtime state and passes it as the first argument of every runtime function and every compiled function. It reaches the operating system through one platform layer: raw system calls on Linux, libSystem functions on macOS and kernel32 functions on Windows. So one image per processor serves every operating system.
 
 ## eval and Function
 

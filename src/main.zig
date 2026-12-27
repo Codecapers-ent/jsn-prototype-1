@@ -46,6 +46,7 @@ const parse_statements = @import("lib/parse-statements.zig");
 const parser = @import("lib/parser.zig");
 const pe_file = @import("lib/pe-file.zig");
 const runtime_image = @import("lib/runtime-image.zig");
+const runtime_libraries = @import("runtime_libraries");
 const scope_analysis = @import("lib/scope-analysis.zig");
 const stage_clock_module = @import("lib/stage-clock.zig");
 const startup_stub = @import("lib/startup-stub.zig");
@@ -86,25 +87,31 @@ const Executable = executable_module.Executable;
 const RuntimeImage = runtime_image.RuntimeImage;
 
 //
-// Where run reads the runtime library files from: the standard library and runtime are their
-// own library file per processor, linked into a generated binary, and are never built into the
-// compiler (see CLAUDE.md). A null path reads the file from the lib folder beside the bin
-// folder the compiler executable is in, which is where zig build installs it, so jsn works
-// from any working directory. The unit tests give run the paths build.zig built the library
-// files at.
+// The runtime library of each processor that run links into the executables it writes: the
+// bytes of the position-independent ELF image build.zig compiles from src/runtime for that
+// processor. The compiler carries both inside itself, in runtime-libraries.zig, so it is one
+// self-contained file that compiles for every target with nothing beside it (see CLAUDE.md).
+// The unit tests give run the same bytes, or bytes of their own.
 //
-pub const RuntimeLibraryPaths = struct {
+pub const RuntimeLibraries = struct {
     //
-    // The path of the x86_64 library file, for x86_64-linux, x86_64-macos and x86_64-windows,
-    // or null to read jsn-runtime-x86_64 from the lib folder beside the compiler.
+    // The x86_64 library, for x86_64-linux, x86_64-macos and x86_64-windows.
     //
-    x86_64: ?[]const u8,
+    x86_64: []const u8,
 
     //
-    // The path of the aarch64 library file, for aarch64-linux and aarch64-macos, or null to
-    // read jsn-runtime-aarch64 from the lib folder beside the compiler.
+    // The aarch64 library, for aarch64-linux and aarch64-macos.
     //
-    aarch64: ?[]const u8,
+    aarch64: []const u8,
+};
+
+//
+// The runtime libraries built into the compiler, which the jsn command links into the
+// executables it writes.
+//
+pub const built_in_runtime_libraries: RuntimeLibraries = .{
+    .x86_64 = runtime_libraries.x86_64,
+    .aarch64 = runtime_libraries.aarch64,
 };
 
 //
@@ -118,15 +125,11 @@ pub fn main(init: std.process.Init) !void {
     var stderr_writer = std.Io.File.stderr().writer(init.io, &stderr_buffer);
     var stdout_buffer: [64 * 1024]u8 = undefined;
     var stdout_writer = std.Io.File.stdout().writer(init.io, &stdout_buffer);
-    const runtime_library_paths: RuntimeLibraryPaths = .{
-        .x86_64 = null,
-        .aarch64 = null,
-    };
     const exit_code = run(
         init.io,
         init.gpa,
         std.Io.Dir.cwd(),
-        &runtime_library_paths,
+        &built_in_runtime_libraries,
         arguments,
         &stdout_writer.interface,
         &stderr_writer.interface,
@@ -164,7 +167,7 @@ pub const usage_text =
 //
 // Compiles the program whose entry file the arguments name into the executable they name, both
 // relative to `directory`, reading the files it imports from `directory` too and linking in the
-// runtime library file for the target's processor, which `runtime_library_paths` locates, or
+// runtime library of the target's processor from `libraries`, or
 // with --parse prints the syntax tree of the file they name to `stdout`. When they ask for
 // timings, it prints the time of each stage on `stderr` after writing the executable. `gpa`
 // must be safe to use from several threads, because the compiler loads files in parallel.
@@ -176,7 +179,7 @@ pub fn run(
     io: std.Io,
     gpa: Allocator,
     directory: std.Io.Dir,
-    runtime_library_paths: *const RuntimeLibraryPaths,
+    libraries: *const RuntimeLibraries,
     arguments: []const [:0]const u8,
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
@@ -209,7 +212,7 @@ pub fn run(
 
     //
     // The clock starts after the arguments are read, so the load stage covers the compile from its
-    // first step, reading the runtime library file included.
+    // first step, reading the runtime library included.
     //
     var stage_clock: stage_clock_module.StageClock = undefined;
     stage_clock_module.init_stage_clock(&stage_clock, io);
@@ -220,66 +223,24 @@ pub fn run(
 
     //
     // Only the target processor's runtime library is read and linked into the generated binary.
-    // The compiler holds no runtime of its own, so a library file that cannot be read ends the
-    // compile with the path it looked for.
+    // The library is in the compiler's own file, so the image borrows its bytes, and the linker
+    // copies the machine code from them as it writes the executable.
     //
     const processor = target_module.target_processor(run_arguments.target);
-    var explicit_library_path: ?[]const u8 = runtime_library_paths.x86_64;
-    if (processor == .aarch64) {
-        explicit_library_path = runtime_library_paths.aarch64;
-    }
-    const library_path = __run_runtime_library_path(
-        gpa,
-        io,
-        explicit_library_path,
-        processor,
-    ) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.ExecutablePathUnknown => {
-            try stderr.writeAll(
-                "jsn: Cannot find the folder jsn is in, so it cannot find its runtime " ++
-                    "library. Run the jsn zig build installed in its bin folder, with the " ++
-                    "runtime library files in the lib folder beside it.\n",
-            );
-            return 1;
-        },
-    };
-    defer gpa.free(library_path);
-    const library_bytes = __run_read_runtime_library(gpa, io, library_path) catch |err| {
-        switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => {
-                try __run_report_runtime_library_unreadable(stderr, library_path, @errorName(err));
-                return 1;
-            },
-        }
-    };
-    defer gpa.free(library_bytes);
+    const library_bytes = __run_runtime_library_of(libraries, processor);
     var image: RuntimeImage = undefined;
     runtime_image.read_runtime_image(gpa, library_bytes, &image) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.InvalidRuntimeImage => {
-            try __run_report_runtime_library_invalid(stderr, library_path, processor);
+            try __run_report_runtime_library_invalid(stderr, processor);
             return 1;
         },
     };
     defer runtime_image.free_runtime_image(gpa, &image);
     if (image.processor != processor) {
-        try __run_report_runtime_library_invalid(stderr, library_path, processor);
+        try __run_report_runtime_library_invalid(stderr, processor);
         return 1;
     }
-    const library_file = std.Io.Dir.cwd().openFile(io, library_path, .{}) catch |err| {
-        try __run_report_runtime_library_unreadable(stderr, library_path, @errorName(err));
-        return 1;
-    };
-    defer library_file.close(io);
-    var library_source_context: RuntimeLibrarySource = .{ .io = io, .file = library_file };
-    var library_source: executable_module.Source = .{
-        .base = library_bytes.ptr,
-        .context = &library_source_context,
-        .read_at = __run_read_library_at,
-    };
-    image.source = &library_source;
 
     var base_buffer: [std.fs.max_path_bytes]u8 = undefined;
     const base_directory = base_directory_of(io, directory, &base_buffer);
@@ -364,258 +325,30 @@ pub fn run(
 }
 
 //
-// Returns the file name of the runtime library for `processor`, as zig build installs it in
-// the lib folder beside the compiler: jsn-runtime-x86_64 or jsn-runtime-aarch64.
+// Returns the runtime library of `processor` from `libraries`.
 //
-pub fn runtime_library_file_name(processor: target_module.Processor) []const u8 {
-    const name: []const u8 = switch (processor) {
-        .x86_64 => "jsn-runtime-x86_64",
-        .aarch64 => "jsn-runtime-aarch64",
+pub fn __run_runtime_library_of(libraries: *const RuntimeLibraries, processor: target_module.Processor) []const u8 {
+    const bytes = switch (processor) {
+        .x86_64 => libraries.x86_64,
+        .aarch64 => libraries.aarch64,
     };
-    assert(std.mem.startsWith(u8, name, "jsn-runtime-"));
-    assert(std.mem.endsWith(u8, name, @tagName(processor)));
-    return name;
-}
-
-//
-// Why __run_runtime_library_path could not give the path of a runtime library file.
-//
-pub const RuntimeLibraryPathError = Allocator.Error || error{
-    //
-    // The folder the compiler executable is in cannot be found, so the lib folder beside it
-    // cannot be named either.
-    //
-    ExecutablePathUnknown,
-};
-
-//
-// Returns the path of the runtime library file for `processor`, owned by the caller, who frees
-// it with `gpa`: `explicit_path` when the caller gives one, as the unit tests do, and otherwise
-// the file of that name in the lib folder beside the bin folder this executable is in, so the
-// compiler finds its runtime library from any working directory and at any install prefix.
-//
-pub fn __run_runtime_library_path(
-    gpa: Allocator,
-    io: std.Io,
-    explicit_path: ?[]const u8,
-    processor: target_module.Processor,
-) RuntimeLibraryPathError![]u8 {
-    if (explicit_path) |path| {
-        assert(path.len > 0);
-        const copy = try gpa.dupe(u8, path);
-        assert(copy.len == path.len);
-        return copy;
-    }
-    const executable_directory = std.process.executableDirPathAlloc(io, gpa) catch |err| {
-        switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return error.ExecutablePathUnknown,
-        }
-    };
-    defer gpa.free(executable_directory);
-    assert(executable_directory.len > 0);
-    return __run_runtime_library_path_in(gpa, executable_directory, processor);
-}
-
-//
-// Returns the path of the runtime library file for `processor` in the lib folder beside
-// `executable_directory`, the bin folder the compiler is in, owned by the caller, who frees it
-// with `gpa`.
-//
-pub fn __run_runtime_library_path_in(
-    gpa: Allocator,
-    executable_directory: []const u8,
-    processor: target_module.Processor,
-) Allocator.Error![]u8 {
-    assert(executable_directory.len > 0);
-    const name = runtime_library_file_name(processor);
-    assert(name.len > 0);
-    const path = try std.fs.path.join(gpa, &.{
-        executable_directory,
-        "..",
-        "lib",
-        name,
-    });
-    assert(std.mem.endsWith(u8, path, name));
-    assert(path.len > executable_directory.len);
-    return path;
-}
-
-//
-// The most bytes __run_read_runtime_library reads for a runtime library file: far above the
-// few mebibytes a library file holds, so a file that is not a runtime library is refused
-// before it fills memory.
-//
-pub const runtime_library_size_max: u32 = 256 * 1024 * 1024;
-
-//
-// Reads the runtime library file at `path`, an absolute path or one relative to the working
-// directory, and returns a buffer of its size, owned by the caller, who frees it with `gpa`. The
-// image read from the bytes borrows them, so they stay alive until the compile has linked the
-// library into the generated binary. The bytes of the machine code segments are left unread,
-// because the linker copies them from the file as it writes the executable, so the compiler's
-// memory does not grow with the runtime library's code; a file that is not an ELF image is read
-// whole.
-//
-pub fn __run_read_runtime_library(
-    gpa: Allocator,
-    io: std.Io,
-    path: []const u8,
-) (std.Io.File.OpenError || std.Io.File.ReadPositionalError || std.Io.File.LengthError || error{ OutOfMemory, FileTooBig, EndOfStream })![]u8 {
-    assert(path.len > 0);
-    assert(runtime_library_size_max > 0);
-    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    const size = try file.length(io);
-    if (size > runtime_library_size_max) {
-        return error.FileTooBig;
-    }
-    const bytes = try gpa.alloc(u8, @intCast(size));
-    errdefer gpa.free(bytes);
-    var skipped: [8]Range = undefined;
-    const skip_count = try __run_machine_code_ranges(io, file, bytes, &skipped);
-    var offset: u64 = 0;
-    for (skipped[0..skip_count]) |range| {
-        try __run_read_range(io, file, bytes, offset, range.start);
-        offset = @max(offset, range.end);
-    }
-    try __run_read_range(io, file, bytes, offset, bytes.len);
-    assert(bytes.len <= runtime_library_size_max);
+    assert(bytes.len > 0);
     return bytes;
 }
 
 //
-// A span of file offsets, from `start` up to `end`.
-//
-pub const Range = struct { start: u64, end: u64 };
-
-//
-// Reads the ELF header and program headers of the runtime library into `bytes` and lists the
-// file spans of its machine code segments in `ranges`, in file order, returning how many. A
-// file that is not a 64-bit ELF image, or holds more such segments than `ranges` holds, lists
-// none, so it is read whole.
-//
-pub fn __run_machine_code_ranges(
-    io: std.Io,
-    file: std.Io.File,
-    bytes: []u8,
-    ranges: []Range,
-) (std.Io.File.ReadPositionalError || error{EndOfStream})!usize {
-    const header_size = @sizeOf(std.elf.Elf64.Ehdr);
-    if (bytes.len < header_size) {
-        return 0;
-    }
-    try __run_read_range(io, file, bytes, 0, header_size);
-    if (!std.mem.eql(u8, bytes[0..4], std.elf.MAGIC) or bytes[std.elf.EI.CLASS] != std.elf.ELFCLASS64) {
-        return 0;
-    }
-    const header = std.mem.bytesToValue(std.elf.Elf64.Ehdr, bytes[0..header_size]);
-    const entry_size: u64 = @sizeOf(std.elf.Elf64.Phdr);
-    const table_end = header.phoff + entry_size * header.phnum;
-    if (header.phentsize != entry_size or table_end > bytes.len) {
-        return 0;
-    }
-    try __run_read_range(io, file, bytes, header.phoff, table_end);
-    var count: usize = 0;
-    var index: u64 = 0;
-    while (index < header.phnum) : (index += 1) {
-        const at = header.phoff + index * entry_size;
-        const program = std.mem.bytesToValue(std.elf.Elf64.Phdr, bytes[at..][0..entry_size]);
-        const is_code = program.type == .LOAD and program.flags.X;
-        if (!is_code or program.filesz == 0) {
-            continue;
-        }
-        const end = program.offset + program.filesz;
-        // Code that overlaps the headers, or a span out of order or out of the file, is read.
-        if (program.offset < table_end or end > bytes.len or count == ranges.len) {
-            return 0;
-        }
-        if (count > 0 and program.offset < ranges[count - 1].end) {
-            return 0;
-        }
-        ranges[count] = .{ .start = program.offset, .end = end };
-        count += 1;
-    }
-    return count;
-}
-
-//
-// Reads the file's bytes from `start` up to `end` into the same span of `bytes`.
-//
-pub fn __run_read_range(
-    io: std.Io,
-    file: std.Io.File,
-    bytes: []u8,
-    start: u64,
-    end: u64,
-) (std.Io.File.ReadPositionalError || error{EndOfStream})!void {
-    if (end <= start) {
-        return;
-    }
-    const target = bytes[@intCast(start)..@intCast(end)];
-    const read = try file.readPositionalAll(io, target, start);
-    if (read != target.len) {
-        return error.EndOfStream;
-    }
-}
-
-//
-// The runtime library file the linker copies machine code from as it writes the executable:
-// the file, open for reading, and the io it is read through.
-//
-pub const RuntimeLibrarySource = struct {
-    io: std.Io,
-    file: std.Io.File,
-};
-
-//
-// Reads `buffer.len` bytes of the runtime library from `offset`, for executable.Source; false
-// when the file gives fewer.
-//
-pub fn __run_read_library_at(context: *anyopaque, offset: u64, buffer: []u8) bool {
-    const library: *RuntimeLibrarySource = @ptrCast(@alignCast(context));
-    const read = library.file.readPositionalAll(library.io, buffer, offset) catch return false;
-    return read == buffer.len;
-}
-
-//
-// Prints on `stderr` that the runtime library file at `path` cannot be read, and why, naming
-// where the file belongs so the person can put it back or rebuild jsn.
-//
-pub fn __run_report_runtime_library_unreadable(
-    stderr: *std.Io.Writer,
-    path: []const u8,
-    reason: []const u8,
-) std.Io.Writer.Error!void {
-    assert(path.len > 0);
-    assert(reason.len > 0);
-    try stderr.print(
-        "jsn: Cannot read the runtime library '{s}': {s}. The runtime library files belong " ++
-            "in the lib folder beside the bin folder jsn is in; check that the file exists " ++
-            "and can be read, or rebuild jsn with zig build.\n",
-        .{
-            path,
-            reason,
-        },
-    );
-}
-
-//
-// Prints on `stderr` that the file at `path` is not a runtime library for `processor`, which
-// only a file put there by something other than zig build gives.
+// Prints on `stderr` that the runtime library built into jsn for `processor` is not a runtime
+// library for it, which only a build of jsn gone wrong gives.
 //
 pub fn __run_report_runtime_library_invalid(
     stderr: *std.Io.Writer,
-    path: []const u8,
     processor: target_module.Processor,
 ) std.Io.Writer.Error!void {
-    assert(path.len > 0);
-    assert(runtime_library_file_name(processor).len > 0);
     try stderr.print(
-        "jsn: The runtime library '{s}' is not a runtime library for {s}. Rebuild jsn with " ++
-            "zig build, which writes the runtime library files beside the compiler.\n",
+        "jsn: The runtime library built into jsn for {s} is not a runtime library for {s}. " ++
+            "Rebuild jsn with zig build.\n",
         .{
-            path,
+            @tagName(processor),
             @tagName(processor),
         },
     );
