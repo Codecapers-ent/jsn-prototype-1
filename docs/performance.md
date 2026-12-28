@@ -25,6 +25,10 @@ perf-parse measures the parser alone, through `jsn --parse`, so a change that sl
 
 Each target is about twice what the compiler needs on a healthy 4-CPU machine, so a change that doubles a cost fails a test. A time is the middle of three compiles, and a peak memory is the largest of the three.
 
+### Starting a program
+
+`jsn run` starts a program at least as fast as the faster of Node.js v26 and Bun 1.4.5 does on the same machine. The time runs from starting the command to the program's first line of output, so it includes compiling. It is measured for a one-line program and for one that imports a large tree of packages, each with an empty cache and with a full one. [run.md](run.md#how-it-starts-fast) explains how jsn meets it.
+
 ## Targets in CI
 
 The targets in this doc are the ones a local run holds the compiler to. In CI, where GitHub sets `CI` to `true`, `perf_check` multiplies every time target by 20 and every memory target by 1.5. GitHub's shared runners compile several times slower than a quiet machine and vary from run to run: in the first runs, stage times reached up to 17 times their targets and peak memory up to 1.21 times. So CI still catches a compile that has become many times slower or larger, and a local run catches a smaller regression. `PERF_TIME_FACTOR` and `PERF_MEMORY_FACTOR` set either factor for any run, and each line of a test's output names the factor it applied.

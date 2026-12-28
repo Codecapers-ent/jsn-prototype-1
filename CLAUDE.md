@@ -78,6 +78,16 @@ jsn has two parsers: the JavaScript parser (`src/lib/parser.zig` and the `src/li
 
 Every feature added to jsn needs its implementation documented in `docs/`, in the same change: how it works, where the code is and what a person about to change it must know. A change to how an existing feature works updates its documentation too. [docs/how-it-works.md](docs/how-it-works.md) and [docs/runtime.md](docs/runtime.md) link to every doc that explains part of the implementation.
 
+## Docs that describe planned features
+
+The maintainer plans features by documenting them first, 28 December 2026: the README, the getting started guides and various docs describe features that don't exist yet, as if they worked. [docs/future-features.md](docs/future-features.md) lists every one, with the docs that describe it and where jsn stands today.
+
+- Check that list before relying on a doc. When a doc describes something the list holds, the list is right and the feature isn't built.
+- Don't take a description of a planned feature out of a doc, or "correct" it, because the feature is missing. Don't add notes to those docs that say it is missing either: the list says so.
+- Don't count a planned feature as done: it gets no tick in `docs/scope.md`, no pass in a checklist and no part in the completion percentage, and every measured figure stays a measured one.
+- When a feature is planned, or its commands or design change, change the list first, then the docs it names.
+- When a feature is built, bring its docs into line with what was built and take it off the list, in the same commit.
+
 ## Diagrams
 
 Diagrams in `.md` files are Mermaid diagrams, in a fenced code block marked `mermaid`, so GitHub draws them and they stay text that a diff can show.
