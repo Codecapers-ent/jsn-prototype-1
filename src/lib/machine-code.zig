@@ -105,6 +105,27 @@ pub const MachineFunction = struct {
 };
 
 //
+// The place in the source a run of a function's code comes from, at the code offset of the
+// source_position instruction that marked it.
+//
+pub const CodePosition = struct {
+    //
+    // The offset in the code buffer where the run starts.
+    //
+    offset: u32,
+
+    //
+    // The line in the module's source, from 1.
+    //
+    line: u32,
+
+    //
+    // The column in the module's source, from 1.
+    //
+    column: u32,
+};
+
+//
 // Frees the code and relocations of `function`.
 //
 pub fn free_machine_function(gpa: Allocator, function: *MachineFunction) void {

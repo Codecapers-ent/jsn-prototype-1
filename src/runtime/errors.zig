@@ -6,7 +6,9 @@
 //
 
 const std = @import("std");
+const call_sites = @import("builtins/call-sites.zig");
 const conversions = @import("conversions.zig");
+const define = @import("builtins/define.zig");
 const inspect = @import("inspect.zig");
 const object = @import("object.zig");
 const object_layout = @import("object-layout.zig");
@@ -148,6 +150,26 @@ pub fn stack_capture(rt: *Runtime) StackCapture {
 // replaces it. With no limit to read, the stack is an own undefined data property.
 //
 pub fn install_stack(rt: *Runtime, error_value: Value) Thrown!void {
+    return install_stack_skipping(rt, error_value, value_module.undefined_value);
+}
+
+//
+// Defines an error's `stack` as install_stack does, and keeps the call sites of the frames running
+// now for Error.prepareStackTrace, skipping those above the topmost call of `skip_to` when it is
+// a function, as Error.captureStackTrace(target, fn) does.
+//
+pub fn install_stack_skipping(rt: *Runtime, error_value: Value, skip_to: Value) Thrown!void {
+    if (stack_capture(rt) != .absent) {
+        // The capture of the call sites, when the executable holds it (builtins/call-sites.zig).
+        const Capture = define.member("prepareStackTrace", call_sites.capture_body, @src());
+        if (define.member_code(Capture)) |code| {
+            const arguments = [1]Value{skip_to};
+            const result = code(rt, value_module.undefined_value, error_value, 1, &arguments, value_module.undefined_value);
+            if (result == value_module.exception_value) {
+                return error.Thrown;
+            }
+        }
+    }
     const key = runtime_state.name_value(rt, .stack);
     var descriptor: object.PropertyDescriptor = .{};
     // An object that has a `stack` already, as Error.captureStackTrace finds on an error,
@@ -188,6 +210,23 @@ pub fn stack_text(rt: *Runtime, error_value: Value) Thrown!Value {
     const header = try stack_header_text(rt, error_value);
     const frame = string.string_from_latin1(rt, stack_frame_line);
     return string.concat(rt, header, frame);
+}
+
+//
+// Returns what Error.prepareStackTrace gives as an error's stack on its first read, or null when
+// it is not a function or the executable has no call sites (builtins/call-sites.zig).
+//
+pub fn prepared_stack(rt: *Runtime, error_value: Value) Thrown!?Value {
+    const Format = define.member("prepareStackTrace", call_sites.format_body, @src());
+    const code = define.member_code(Format) orelse return null;
+    const result = code(rt, value_module.undefined_value, error_value, 0, &[0]Value{}, value_module.undefined_value);
+    if (result == value_module.exception_value) {
+        return error.Thrown;
+    }
+    if (result == value_module.empty_value) {
+        return null;
+    }
+    return result;
 }
 
 //

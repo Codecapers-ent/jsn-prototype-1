@@ -111,6 +111,12 @@ pub const CodeBuffers = struct {
     // The branches of the function being appended.
     //
     jumps: std.ArrayList(Jump) = .empty,
+
+    //
+    // The source positions of every function appended so far, with offsets from the start of
+    // `code`, in order.
+    //
+    positions: std.ArrayList(machine_code.CodePosition) = .empty,
 };
 
 //
@@ -124,6 +130,7 @@ pub fn free_code_buffers(gpa: Allocator, buffers: *CodeBuffers) void {
     buffers.relocations.deinit(gpa);
     buffers.label_offsets.deinit(gpa);
     buffers.jumps.deinit(gpa);
+    buffers.positions.deinit(gpa);
     buffers.* = undefined;
 }
 
@@ -177,6 +184,15 @@ pub fn append_function(
     try buffers.code.ensureUnusedCapacity(gpa, prologue_size_max);
     __append_function_prologue(&buffers.code, size);
     for (function.instructions) |*instruction| {
+        if (instruction.* == .source_position) {
+            const position = instruction.source_position;
+            try buffers.positions.append(gpa, .{
+                .offset = @intCast(buffers.code.items.len),
+                .line = position.line,
+                .column = position.column,
+            });
+            continue;
+        }
         try buffers.code.ensureUnusedCapacity(gpa, instruction_size_max);
         try buffers.relocations.ensureUnusedCapacity(gpa, 2);
         try buffers.jumps.ensureUnusedCapacity(gpa, 1);
@@ -363,6 +379,9 @@ pub fn __append_function_instruction(
 
     const code = &buffers.code;
     switch (instruction.*) {
+        .source_position => {
+            // append_function notes it and emits no code.
+        },
         .label => |label| {
             assert(buffers.label_offsets.items[label] == unplaced_label);
             buffers.label_offsets.items[label] = @intCast(code.items.len);

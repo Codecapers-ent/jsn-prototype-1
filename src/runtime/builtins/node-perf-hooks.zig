@@ -4192,8 +4192,8 @@ pub fn create_eld_class(rt: *Runtime, state: Value) Thrown!Value {
     const parent_prototype = try node_shared.property(rt, histogram, "prototype");
     const prototype = object.create_object(rt, parent_prototype);
     const constructor = node_shared.create_class(rt, eld_constructor, "ELDHistogram", 0, prototype, histogram, state);
-    _ = node_shared.define_method_on(rt, prototype, "enable", eld_enable_body, 0, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "disable", eld_disable_body, 0, state, false);
+    node_shared.define_kept_method(rt, prototype, "enable", eld_enable_body, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "disable", eld_disable_body, 0, state, false, @src());
     const dispose_key = runtime_state.well_known_symbol(rt, .dispose);
     const dispose = define.create_function(rt, eld_dispose_body, define.key_of(rt, "[Symbol.dispose]"), 0);
     define.slots_of(dispose)[0] = state;

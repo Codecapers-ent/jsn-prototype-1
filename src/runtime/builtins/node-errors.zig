@@ -1704,7 +1704,7 @@ pub fn make_node_error_with_code(rt: *Runtime, state: Value, base: Value, index:
     const constructor = node_shared.create_class(rt, node_error_constructor, "NodeError", 0, prototype, parent, class_state);
     define_getter(rt, prototype, runtime_state.name_value(rt, .constructor), base_getter, class_state);
     define_getter(rt, prototype, rt.node_is_node_error, is_node_error_getter, class_state);
-    _ = node_shared.define_method_on(rt, prototype, "toString", node_error_to_string, 0, class_state, false);
+    node_shared.define_kept_method(rt, prototype, "toString", node_error_to_string, 0, class_state, false, @src());
     return constructor;
 }
 
@@ -1972,7 +1972,7 @@ pub fn create_system_error(rt: *Runtime, state: Value) Value {
     const base = runtime_state.intrinsic(rt, .error_constructor);
     const prototype = class_prototype(rt, base) catch unreachable;
     const constructor = node_shared.create_class(rt, system_error_constructor, "SystemError", 2, prototype, base, state);
-    _ = node_shared.define_method_on(rt, prototype, "toString", system_error_to_string, 0, state, false);
+    node_shared.define_kept_method(rt, prototype, "toString", system_error_to_string, 0, state, false, @src());
     const custom = symbol_registry_for(rt, "nodejs.util.inspect.custom");
     const method = define.create_function(rt, system_error_inspect, define.accessor_name(rt, custom, ""), 2);
     define.slots_of(method)[0] = state;

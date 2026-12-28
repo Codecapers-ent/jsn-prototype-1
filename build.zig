@@ -712,6 +712,10 @@ pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch) 
             .strip = true,
             .pic = true,
             .unwind_tables = .none,
+            // Frame pointers keep the chain through the runtime's frames walkable, so the
+            // call sites of Error.prepareStackTrace reach the compiled frames below a runtime
+            // call (docs/call-sites.md).
+            .omit_frame_pointer = false,
         }),
         .linkage = .static,
         .use_llvm = true,

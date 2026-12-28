@@ -205,10 +205,10 @@ pub fn create_mime_params_class(rt: *Runtime, state: Value) Value {
         0,
         state,
     );
-    _ = node_shared.define_method_on(rt, prototype, "delete", params_delete, 1, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "get", params_get, 1, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "has", params_has, 1, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "set", params_set, 2, state, false);
+    node_shared.define_kept_method(rt, prototype, "delete", params_delete, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "get", params_get, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "has", params_has, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "set", params_set, 2, state, false, @src());
     const entries = define_generator_method(rt, prototype, "entries", params_entries, state);
     _ = define_generator_method(rt, prototype, "keys", params_keys, state);
     _ = define_generator_method(rt, prototype, "values", params_values, state);

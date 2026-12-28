@@ -2155,18 +2155,10 @@ pub fn create_child_process_class(rt: *Runtime, state: Value) Thrown!Value {
         emitter,
         state,
     );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "spawn",
-        child_spawn_method_body,
-        1,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "kill", child_kill_body, 1, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "ref", child_ref_body, 0, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "unref", child_unref_body, 0, state, false);
+    node_shared.define_kept_method(rt, prototype, "spawn", child_spawn_method_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "kill", child_kill_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "ref", child_ref_body, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "unref", child_unref_body, 0, state, false, @src());
     // send and disconnect are own properties of a child with an IPC channel, as
     // node's setupChannel defines them there and not on the prototype; start_child
     // sets the channel up through node-ipc-channel.zig.

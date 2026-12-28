@@ -76,6 +76,22 @@ pub const values = struct {
 };
 
 //
+// A place in a module's source text: its line and column, both counted from 1, the column in
+// UTF-16 code units as V8 counts it.
+//
+pub const SourcePosition = struct {
+    //
+    // The line, from 1.
+    //
+    line: u32,
+
+    //
+    // The column, from 1.
+    //
+    column: u32,
+};
+
+//
 // One instruction.
 //
 pub const Instruction = union(enum) {
@@ -148,6 +164,14 @@ pub const Instruction = union(enum) {
     // Returns a slot's value from the function.
     //
     return_value: Slot,
+
+    //
+    // Marks where in the module's source text the code that follows comes from, as V8's call
+    // sites report it: the place of the call that the next runtime calls make. It emits no
+    // code; the backends note the code offset it falls at, which the linker turns into the
+    // program's table of call positions (docs/call-sites.md).
+    //
+    source_position: SourcePosition,
 };
 
 //
@@ -348,6 +372,13 @@ pub const Function = struct {
     // The instructions, in order.
     //
     instructions: []const Instruction,
+
+    //
+    // The read-only data blob of the function's FunctionInfo record, or null for a function
+    // with none, so the linker can list each function's record in the program's table of
+    // functions for call sites.
+    //
+    info: ?DataId = null,
 };
 
 
@@ -440,6 +471,7 @@ pub fn is_valid_function(function: *const Function) bool {
             .branch_if_equal, .branch_if_not_equal => |fields| fields.slot < function.slot_count and
                 fields.target < function.label_count,
             .return_value => |slot| slot < function.slot_count,
+            .source_position => |position| position.line >= 1 and position.column >= 1,
         };
         if (!is_valid) {
             return false;

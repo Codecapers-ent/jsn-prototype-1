@@ -585,12 +585,12 @@ pub fn create_headers_class(rt: *Runtime, state: Value) Thrown!Value {
     const prototype = object.create_plain_object(rt);
     const class = node_shared.create_class(rt, construct_headers, "Headers", 0, prototype, 0, state);
     node_shared.state_set(rt, state, "Headers", class);
-    _ = node_shared.define_method_on(rt, prototype, "append", headers_append, 2, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "delete", headers_delete, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "get", headers_get, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "has", headers_has, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "set", headers_set, 2, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "getSetCookie", headers_get_set_cookie, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "append", headers_append, 2, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "delete", headers_delete, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "get", headers_get, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "has", headers_has, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "set", headers_set, 2, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "getSetCookie", headers_get_set_cookie, 0, state, true, @src());
     const custom_key = symbol_builtins.registered_symbol(rt, string.string_from_latin1(rt, "nodejs.util.inspect.custom"));
     const custom = define.create_function(rt, headers_inspect, define.symbol_function_name(rt, custom_key, ""), 2);
     define.slots_of(custom)[0] = state;
@@ -788,10 +788,10 @@ pub fn iterator_mixin(rt: *Runtime, state: Value, comptime name: []const u8, pro
     if (!value_module.is_object(try node_shared.state_get(rt, state, "iterators"))) {
         node_shared.state_set(rt, state, "iterators", try node_shared.make_weak_map(rt));
     }
-    _ = node_shared.define_method_on(rt, prototype, "keys", IteratorBodies(name, source).keys, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "values", IteratorBodies(name, source).values, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "keys", IteratorBodies(name, source).keys, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "values", IteratorBodies(name, source).values, 0, state, true, @src());
     const entries = node_shared.define_method_on(rt, prototype, "entries", IteratorBodies(name, source).entries, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "forEach", IteratorBodies(name, source).for_each, 1, state, true);
+    node_shared.define_kept_method(rt, prototype, "forEach", IteratorBodies(name, source).for_each, 1, state, true, @src());
     const iterator_key = runtime_state.well_known_symbol(rt, .iterator);
     object.define_property_with_attributes(rt, prototype, iterator_key, entries, attribute.writable | attribute.configurable);
 }

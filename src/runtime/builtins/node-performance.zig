@@ -302,7 +302,7 @@ pub fn create_entry_class(rt: *Runtime, state: Value, inspect_key: Value) Value 
     const inspect_function = define.create_function(rt, entry_inspect, define.key_of(rt, "[nodejs.util.inspect.custom]"), 2);
     define.slots_of(inspect_function)[0] = state;
     object.define_property_with_attributes(rt, prototype, inspect_key, inspect_function, attribute.writable | attribute.configurable);
-    _ = node_shared.define_method_on(rt, prototype, "toJSON", entry_to_json, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "toJSON", entry_to_json, 0, state, true, @src());
     return constructor;
 }
 
@@ -323,7 +323,7 @@ pub fn create_detail_class(
     const constructor = node_shared.create_class(rt, body, name, length, prototype, entry_class, state);
     const getter = if (comptime std.mem.eql(u8, name, "PerformanceMark")) mark_detail_getter else measure_detail_getter;
     node_shared.define_accessor_on(rt, prototype, "detail", getter, null, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "toJSON", detail_to_json, 0, state, false);
+    node_shared.define_kept_method(rt, prototype, "toJSON", detail_to_json, 0, state, false, @src());
     node_shared.define_tag(rt, prototype, name);
     return constructor;
 }
@@ -336,18 +336,18 @@ pub fn create_performance_class(rt: *Runtime, state: Value, event_target: Value,
     const target_prototype = try node_shared.property(rt, event_target, "prototype");
     const prototype = object.create_object(rt, target_prototype);
     const constructor = node_shared.create_class(rt, construct_performance, "Performance", 0, prototype, event_target, state);
-    _ = node_shared.define_method_on(rt, prototype, "clearMarks", clear_marks, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "clearMeasures", clear_measures, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "clearResourceTimings", clear_resource_timings, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "getEntries", get_entries, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "getEntriesByName", get_entries_by_name, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "getEntriesByType", get_entries_by_type, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "mark", performance_mark, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "measure", performance_measure, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "now", performance_now, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "setResourceTimingBufferSize", set_resource_timing_buffer_size, 1, state, true);
+    node_shared.define_kept_method(rt, prototype, "clearMarks", clear_marks, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "clearMeasures", clear_measures, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "clearResourceTimings", clear_resource_timings, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "getEntries", get_entries, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "getEntriesByName", get_entries_by_name, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "getEntriesByType", get_entries_by_type, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "mark", performance_mark, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "measure", performance_measure, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "now", performance_now, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "setResourceTimingBufferSize", set_resource_timing_buffer_size, 1, state, true, @src());
     node_shared.define_accessor_on(rt, prototype, "timeOrigin", time_origin_getter, null, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "toJSON", performance_to_json, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "toJSON", performance_to_json, 0, state, true, @src());
     const inspect_function = define.create_function(rt, performance_inspect, define.key_of(rt, "[nodejs.util.inspect.custom]"), 2);
     define.slots_of(inspect_function)[0] = state;
     object.define_property_with_attributes(rt, prototype, inspect_key, inspect_function, attribute.writable | attribute.configurable);
@@ -1067,7 +1067,7 @@ pub fn create_node_timing_class(rt: *Runtime, state: Value, entry_class: Value, 
     const inspect_function = define.create_function(rt, entry_inspect, define.key_of(rt, "[nodejs.util.inspect.custom]"), 2);
     define.slots_of(inspect_function)[0] = state;
     object.define_property_with_attributes(rt, prototype, inspect_key, inspect_function, attribute.writable | attribute.configurable);
-    _ = node_shared.define_method_on(rt, prototype, "toJSON", node_timing_to_json, 0, state, false);
+    node_shared.define_kept_method(rt, prototype, "toJSON", node_timing_to_json, 0, state, false, @src());
     return constructor;
 }
 
@@ -1294,9 +1294,9 @@ pub fn event_loop_utilization(rt: *Runtime, call: *const NativeCall) Thrown!Valu
 pub fn create_entry_list_class(rt: *Runtime, state: Value, inspect_key: Value) Value {
     const prototype = object.create_plain_object(rt);
     const constructor = node_shared.create_class(rt, construct_entry_list, "PerformanceObserverEntryList", 0, prototype, 0, state);
-    _ = node_shared.define_method_on(rt, prototype, "getEntries", list_get_entries, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "getEntriesByType", list_get_entries_by_type, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "getEntriesByName", list_get_entries_by_name, 1, state, true);
+    node_shared.define_kept_method(rt, prototype, "getEntries", list_get_entries, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "getEntriesByType", list_get_entries_by_type, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "getEntriesByName", list_get_entries_by_name, 1, state, true, @src());
     const inspect_function = define.create_function(rt, entry_list_inspect, define.key_of(rt, "[nodejs.util.inspect.custom]"), 2);
     define.slots_of(inspect_function)[0] = state;
     object.define_property_with_attributes(rt, prototype, inspect_key, inspect_function, attribute.writable | attribute.configurable);
@@ -1452,9 +1452,9 @@ pub fn entry_list_inspect(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn create_observer_class(rt: *Runtime, state: Value, inspect_key: Value) Value {
     const prototype = object.create_plain_object(rt);
     const constructor = node_shared.create_class(rt, construct_observer, "PerformanceObserver", 1, prototype, 0, state);
-    _ = node_shared.define_method_on(rt, prototype, "observe", observer_observe, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "disconnect", observer_disconnect, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "takeRecords", observer_take_records, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "observe", observer_observe, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "disconnect", observer_disconnect, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "takeRecords", observer_take_records, 0, state, true, @src());
     node_shared.define_accessor_on(rt, constructor, "supportedEntryTypes", supported_entry_types_getter, null, state, false);
     const inspect_function = define.create_function(rt, observer_inspect, define.key_of(rt, "[nodejs.util.inspect.custom]"), 2);
     define.slots_of(inspect_function)[0] = state;
@@ -1763,7 +1763,7 @@ pub fn create_node_entry_class(rt: *Runtime, state: Value, entry_class: Value) T
     const prototype = object.create_object(rt, entry_prototype);
     const constructor = node_shared.create_class(rt, construct_node_entry, "PerformanceNodeEntry", 0, prototype, entry_class, state);
     node_shared.define_accessor_on(rt, prototype, "detail", node_entry_detail_getter, null, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "toJSON", node_entry_to_json, 0, state, false);
+    node_shared.define_kept_method(rt, prototype, "toJSON", node_entry_to_json, 0, state, false, @src());
     return constructor;
 }
 

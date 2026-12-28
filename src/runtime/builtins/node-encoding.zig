@@ -554,8 +554,8 @@ pub fn create_text_encoder_class(rt: *Runtime, state: Value) Thrown!Value {
     const prototype = object.create_object(rt, object_prototype);
     const constructor = node_shared.create_class(rt, construct_text_encoder, "TextEncoder", 0, prototype, 0, state);
     node_shared.define_accessor_on(rt, prototype, "encoding", encoder_encoding_getter, null, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "encode", encode_body, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "encodeInto", encode_into_body, 2, state, true);
+    node_shared.define_kept_method(rt, prototype, "encode", encode_body, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "encodeInto", encode_into_body, 2, state, true, @src());
     const inspect_key = try node_shared.state_get(rt, state, "customInspectSymbol");
     define_symbol_method(rt, state, prototype, inspect_key, encoder_inspect_body, "[nodejs.util.inspect.custom]", 2);
     node_shared.define_tag(rt, prototype, "TextEncoder");
@@ -746,7 +746,7 @@ pub fn create_text_decoder_class(rt: *Runtime, state: Value) Thrown!Value {
     const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
     const prototype = object.create_object(rt, object_prototype);
     const constructor = node_shared.create_class(rt, construct_text_decoder, "TextDecoder", 0, prototype, 0, state);
-    _ = node_shared.define_method_on(rt, prototype, "decode", decode_body, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "decode", decode_body, 0, state, true, @src());
     node_shared.define_accessor_on(rt, prototype, "encoding", decoder_encoding_getter, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "fatal", fatal_getter, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "ignoreBOM", ignore_bom_getter, null, state, true);

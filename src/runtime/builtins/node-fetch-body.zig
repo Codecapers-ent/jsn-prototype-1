@@ -726,13 +726,13 @@ pub fn internal_state(rt: *Runtime, state: Value, owner: BodyOwner, target: Valu
 //
 pub fn mixin_body(rt: *Runtime, state: Value, prototype: Value, comptime owner: BodyOwner) void {
     const bodies = MixinBodies(owner);
-    _ = node_shared.define_method_on(rt, prototype, "blob", bodies.blob, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "arrayBuffer", bodies.array_buffer, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "text", bodies.text, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "json", bodies.json, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "formData", bodies.form_data, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "bytes", bodies.bytes, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "textStream", bodies.text_stream, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "blob", bodies.blob, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "arrayBuffer", bodies.array_buffer, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "text", bodies.text, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "json", bodies.json, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "formData", bodies.form_data, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "bytes", bodies.bytes, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "textStream", bodies.text_stream, 0, state, true, @src());
 }
 
 pub fn MixinBodies(comptime owner: BodyOwner) type {

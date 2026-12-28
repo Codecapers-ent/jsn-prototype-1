@@ -429,6 +429,54 @@ pub fn prototype_from_new_target(
 }
 
 //
+// Defines a method named `name` on `prototype`, as define_method_on does, whose code the
+// executable holds only when the program or a kept part of the runtime names it, as it holds a
+// built-in method (define.member, docs/tree-shaking.md). The method is defined either way, so
+// listing the object's keys and printing it are as in node; a method whose code was left out
+// throws if called, which nothing does, since nothing names it. It returns nothing, since a
+// function stored anywhere else could be called under another name: `place`, the call's
+// @src(), tells its code apart from other methods of that name.
+//
+pub inline fn define_kept_method(
+    rt: *Runtime,
+    prototype: Value,
+    comptime name: []const u8,
+    comptime body: define.NativeBody,
+    length: u32,
+    state: Value,
+    enumerable: bool,
+    comptime place: std.builtin.SourceLocation,
+) void {
+    const Member = define.member(name, body, place);
+    define_method_code_on(rt, prototype, &Member.text, define.member_code_or_left_out(Member), length, state, enumerable);
+}
+
+//
+// define_method_on with the code `code`, for define_kept_method.
+//
+fn define_method_code_on(
+    rt: *Runtime,
+    prototype: Value,
+    name: []const u8,
+    code: define.CompiledFunction,
+    length: u32,
+    state: Value,
+    enumerable: bool,
+) void {
+    assert(name.len > 0);
+    assert(value_module.is_object(prototype));
+    assert(value_module.is_object(state));
+    const key = define.key_of(rt, name);
+    const made = function.create_native_function(rt, code, key, length, .{});
+    define.slots_of(made)[0] = state;
+    var attributes = attribute.writable | attribute.configurable;
+    if (enumerable) {
+        attributes |= attribute.enumerable;
+    }
+    object.define_property_with_attributes(rt, prototype, key, made, attributes);
+}
+
+//
 // Defines a method named `name` on a class prototype, enumerable when `enumerable` is
 // set, as WebIDL defines a class's methods enumerable and a plain class does not, holding
 // the shared state in the function's first slot. Returns the function.

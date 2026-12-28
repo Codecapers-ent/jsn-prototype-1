@@ -54,8 +54,8 @@ pub fn make_source_map_class(rt: *Runtime, validate_object: Value) Thrown!Value 
     const constructor = node_shared.create_class(rt, construct, "SourceMap", 1, prototype, 0, state);
     node_shared.define_accessor_on(rt, prototype, "payload", payload_getter, null, state, false);
     node_shared.define_accessor_on(rt, prototype, "lineLengths", line_lengths_getter, null, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "findEntry", find_entry, 2, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "findOrigin", find_origin, 2, state, false);
+    node_shared.define_kept_method(rt, prototype, "findEntry", find_entry, 2, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "findOrigin", find_origin, 2, state, false, @src());
     const mappings_symbol = symbol.create_symbol(rt, node_shared.text_value(rt, "kMappings"));
     const getter = define.create_function(
         rt,

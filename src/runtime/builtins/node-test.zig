@@ -1634,34 +1634,10 @@ pub fn context_prototype(rt: *Runtime, state: Value, is_suite: bool) Thrown!Valu
             );
         }
     }
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "diagnostic",
-        context_diagnostic_body,
-        1,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "log",
-        context_log_body,
-        2,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, prototype, "diagnostic", context_diagnostic_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "log", context_log_body, 2, state, false, @src());
     if (!is_suite) {
-        _ = node_shared.define_method_on(
-            rt,
-            prototype,
-            "plan",
-            context_plan_body,
-            1,
-            state,
-            false,
-        );
+        node_shared.define_kept_method(rt, prototype, "plan", context_plan_body, 1, state, false, @src());
         _ = node_shared.define_accessor_on(
             rt,
             prototype,
@@ -1680,42 +1656,10 @@ pub fn context_prototype(rt: *Runtime, state: Value, is_suite: bool) Thrown!Valu
             state,
             false,
         );
-        _ = node_shared.define_method_on(
-            rt,
-            prototype,
-            "runOnly",
-            context_run_only_body,
-            1,
-            state,
-            false,
-        );
-        _ = node_shared.define_method_on(
-            rt,
-            prototype,
-            "skip",
-            context_skip_body,
-            1,
-            state,
-            false,
-        );
-        _ = node_shared.define_method_on(
-            rt,
-            prototype,
-            "todo",
-            context_todo_body,
-            1,
-            state,
-            false,
-        );
-        _ = node_shared.define_method_on(
-            rt,
-            prototype,
-            "test",
-            context_test_body,
-            3,
-            state,
-            false,
-        );
+        node_shared.define_kept_method(rt, prototype, "runOnly", context_run_only_body, 1, state, false, @src());
+        node_shared.define_kept_method(rt, prototype, "skip", context_skip_body, 1, state, false, @src());
+        node_shared.define_kept_method(rt, prototype, "todo", context_todo_body, 1, state, false, @src());
+        node_shared.define_kept_method(rt, prototype, "test", context_test_body, 3, state, false, @src());
         const hook_names = [_][]const u8{ "before", "after", "beforeEach", "afterEach" };
         inline for (hook_names) |hook_name| {
             _ = node_shared.define_method_on(
@@ -1728,15 +1672,7 @@ pub fn context_prototype(rt: *Runtime, state: Value, is_suite: bool) Thrown!Valu
                 false,
             );
         }
-        _ = node_shared.define_method_on(
-            rt,
-            prototype,
-            "waitFor",
-            context_wait_for_body,
-            1,
-            state,
-            false,
-        );
+        node_shared.define_kept_method(rt, prototype, "waitFor", context_wait_for_body, 1, state, false, @src());
     }
     assert(value_module.is_object(constructor));
     return prototype;

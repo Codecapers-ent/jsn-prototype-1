@@ -395,10 +395,10 @@ pub fn create_event_class(rt: *Runtime, state: Value) Thrown!Value {
     const prototype = object.create_plain_object(rt);
     const class = node_shared.create_class(rt, construct_event, "Event", 1, prototype, 0, state);
     node_shared.state_set(rt, state, "Event", class);
-    _ = node_shared.define_method_on(rt, prototype, "initEvent", init_event, 1, state, true);
+    node_shared.define_kept_method(rt, prototype, "initEvent", init_event, 1, state, true, @src());
     try define_symbol_method(rt, state, prototype, "customInspectSymbol", event_inspect, 2);
-    _ = node_shared.define_method_on(rt, prototype, "stopImmediatePropagation", stop_immediate_propagation, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "preventDefault", prevent_default, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "stopImmediatePropagation", stop_immediate_propagation, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "preventDefault", prevent_default, 0, state, true, @src());
     node_shared.define_accessor_on(rt, prototype, "target", target_getter, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "currentTarget", current_target_getter, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "srcElement", src_element_getter, null, state, true);
@@ -406,13 +406,13 @@ pub fn create_event_class(rt: *Runtime, state: Value) Thrown!Value {
     node_shared.define_accessor_on(rt, prototype, "cancelable", cancelable_getter, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "defaultPrevented", default_prevented_getter, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "timeStamp", time_stamp_getter, null, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "composedPath", composed_path, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "composedPath", composed_path, 0, state, true, @src());
     node_shared.define_accessor_on(rt, prototype, "returnValue", return_value_getter, return_value_setter, state, true);
     node_shared.define_accessor_on(rt, prototype, "bubbles", bubbles_getter, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "composed", composed_getter, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "eventPhase", event_phase_getter, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "cancelBubble", cancel_bubble_getter, cancel_bubble_setter, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "stopPropagation", stop_propagation, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "stopPropagation", stop_propagation, 0, state, true, @src());
     // The static block's isTrusted, the getter of an object literal's `get isTrusted()`,
     // defined not configurable and enumerable.
     const key_name = define.key_of(rt, "isTrusted");
@@ -854,8 +854,8 @@ pub fn create_listener_class(rt: *Runtime, state: Value) Thrown!void {
     node_shared.define_accessor_on(rt, prototype, "weak", listener_weak, null, state, false);
     node_shared.define_accessor_on(rt, prototype, "resistStopPropagation", listener_resist_stop_propagation, null, state, false);
     node_shared.define_accessor_on(rt, prototype, "removed", listener_removed_getter, listener_removed_setter, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "same", listener_same, 2, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "remove", listener_remove, 0, state, false);
+    node_shared.define_kept_method(rt, prototype, "same", listener_same, 2, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "remove", listener_remove, 0, state, false, @src());
 }
 
 //
@@ -1204,10 +1204,10 @@ pub fn create_event_target_class(rt: *Runtime, state: Value) Thrown!Value {
     node_shared.state_set(rt, state, "EventTarget", class);
     try define_symbol_method(rt, state, prototype, "kNewListener", new_listener_hook, 7);
     try define_symbol_method(rt, state, prototype, "kRemoveListener", remove_listener_hook, 4);
-    _ = node_shared.define_method_on(rt, prototype, "addEventListener", add_event_listener, 2, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "removeEventListener", remove_event_listener, 2, state, true);
+    node_shared.define_kept_method(rt, prototype, "addEventListener", add_event_listener, 2, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "removeEventListener", remove_event_listener, 2, state, true, @src());
     try define_symbol_method(rt, state, prototype, "kRemoveWeakListenerHelper", remove_weak_listener_helper, 2);
-    _ = node_shared.define_method_on(rt, prototype, "dispatchEvent", dispatch_event, 1, state, true);
+    node_shared.define_kept_method(rt, prototype, "dispatchEvent", dispatch_event, 1, state, true, @src());
     try define_symbol_method(rt, state, prototype, "kHybridDispatch", hybrid_dispatch_body, 3);
     try define_symbol_method(rt, state, prototype, "kCreateEvent", create_event_hook, 2);
     try define_symbol_method(rt, state, prototype, "customInspectSymbol", target_inspect, 2);
@@ -1627,17 +1627,17 @@ pub fn create_node_event_target_class(rt: *Runtime, state: Value, target: Value)
     const prototype = object.create_object(rt, try u.get(rt, target, "prototype"));
     const class = node_shared.create_class(rt, construct_node_event_target, "NodeEventTarget", 0, prototype, target, state);
     node_shared.state_set(rt, state, "NodeEventTarget", class);
-    _ = node_shared.define_method_on(rt, prototype, "setMaxListeners", node_set_max_listeners, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "getMaxListeners", node_get_max_listeners, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "eventNames", node_event_names, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "listenerCount", node_listener_count, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "off", node_off, 3, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "removeListener", node_off, 3, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "on", node_on, 2, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "addListener", node_on, 2, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "emit", node_emit, 2, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "once", node_once, 2, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "removeAllListeners", node_remove_all_listeners, 1, state, true);
+    node_shared.define_kept_method(rt, prototype, "setMaxListeners", node_set_max_listeners, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "getMaxListeners", node_get_max_listeners, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "eventNames", node_event_names, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "listenerCount", node_listener_count, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "off", node_off, 3, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "removeListener", node_off, 3, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "on", node_on, 2, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "addListener", node_on, 2, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "emit", node_emit, 2, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "once", node_once, 2, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "removeAllListeners", node_remove_all_listeners, 1, state, true, @src());
     _ = try object.create_data_property(rt, class, try state_key(rt, state, "kIsNodeEventTarget"), true_value);
     _ = try object.create_data_property(rt, class, define.key_of(rt, "defaultMaxListeners"), value_module.from_number(10));
     return class;

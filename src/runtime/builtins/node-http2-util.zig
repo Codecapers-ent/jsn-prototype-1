@@ -1773,7 +1773,7 @@ fn make_nghttp_error(rt: *Runtime, state: Value) Value {
     const base = runtime_state.intrinsic(rt, .error_constructor);
     const prototype = object.create_object(rt, runtime_state.intrinsic(rt, .error_prototype));
     const constructor = node_shared.create_class(rt, nghttp_error_constructor, "NghttpError", 2, prototype, base, state);
-    _ = node_shared.define_method_on(rt, prototype, "toString", nghttp_error_to_string, 0, state, false);
+    node_shared.define_kept_method(rt, prototype, "toString", nghttp_error_to_string, 0, state, false, @src());
     return constructor;
 }
 

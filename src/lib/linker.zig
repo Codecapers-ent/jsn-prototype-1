@@ -71,7 +71,7 @@ pub const runtime_start_symbol = "jsn_runtime_start";
 // The size of the ProgramInfo record before its module records, as src/runtime/program-info.zig
 // reads it.
 //
-pub const program_info_size: u32 = 6 * 8;
+pub const program_info_size: u32 = 10 * 8;
 
 //
 // The size of one ModuleInfo record.
@@ -405,6 +405,24 @@ pub const ModuleCode = struct {
     function_offsets: []u32,
 
     //
+    // The size of each function's frame, by module-local id, for the table of functions that
+    // call sites read (docs/call-sites.md).
+    //
+    frame_sizes: []u32,
+
+    //
+    // The source positions the functions' code marks, with offsets in `code`, in order.
+    //
+    positions: []machine_code.CodePosition,
+
+    //
+    // The read-only data blob of each function's FunctionInfo record, by module-local id, or
+    // no_function_info, kept here because the lowered functions are freed once their code is
+    // made.
+    //
+    function_infos: []u32,
+
+    //
     // The places in `code` the linker patches.
     //
     code_relocations: []CodeRelocation,
@@ -461,6 +479,9 @@ pub fn compile_module_code(
         .lowered = undefined,
         .code = &.{},
         .function_offsets = &.{},
+        .frame_sizes = &.{},
+        .positions = &.{},
+        .function_infos = &.{},
         .code_relocations = &.{},
         .rodata = &.{},
         .data = &.{},
@@ -524,6 +545,9 @@ pub fn __compile_module_code_free_buffers(gpa: Allocator, module_code: *ModuleCo
 
     gpa.free(module_code.code);
     gpa.free(module_code.function_offsets);
+    gpa.free(module_code.frame_sizes);
+    gpa.free(module_code.positions);
+    gpa.free(module_code.function_infos);
     gpa.free(module_code.code_relocations);
     gpa.free(module_code.rodata);
     gpa.free(module_code.data);
@@ -550,6 +574,10 @@ pub fn __compile_module_code_functions(
 
     const function_offsets = try gpa.alloc(u32, lowered.functions.len);
     module_code.function_offsets = function_offsets;
+    const frame_sizes = try gpa.alloc(u32, lowered.functions.len);
+    module_code.frame_sizes = frame_sizes;
+    const function_infos = try gpa.alloc(u32, lowered.functions.len);
+    module_code.function_infos = function_infos;
     for (lowered.functions, 0..) |*lowered_function, index| {
         assert(lowered_function.function.id == index);
         if (backend == x86_64_backend) {
@@ -561,8 +589,11 @@ pub fn __compile_module_code_functions(
             try buffers.code.appendNTimes(gpa, 0xCC, padding);
         }
         function_offsets[index] = @intCast(buffers.code.items.len);
+        frame_sizes[index] = backend.frame_size(lowered_function.function.slot_count);
+        function_infos[index] = lowered_function.function.info orelse no_function_info;
         try backend.append_function(gpa, &buffers, &lowered_function.function);
     }
+    module_code.positions = try buffers.positions.toOwnedSlice(gpa);
     assert(buffers.code.items.len < std.math.maxInt(u32));
 
     const relocations = try gpa.alloc(CodeRelocation, buffers.relocations.items.len);
@@ -1028,6 +1059,9 @@ pub fn shake_for_program(
     for (modules) |module| {
         const lowered = &module.module_code.lowered;
         if (lowered.uses_computed_keys) names.all = true;
+        for (lowered.global_names) |name| {
+            if (is_wildcard_member_name(name)) names.all = true;
+        }
         for (lowered.string_names) |name| {
             if (is_wildcard_member_name(name)) names.all = true;
             try name_list.append(gpa, name);
@@ -1118,6 +1152,8 @@ pub const wildcard_member_names = [_][]const u8{
     "hasOwn",
     "hasOwnProperty",
     "propertyIsEnumerable",
+    // Reflect's methods look up, define and list keys they are given.
+    "Reflect",
     // util.inspect and console.dir list every own key, enumerable or not, with this option.
     "showHidden",
 };
@@ -1393,6 +1429,65 @@ pub fn linker_rodata_size(modules: []const LinkModule, link: *const ModuleLink) 
     }
     for (link.exports) |entry| {
         size += entry.name.len;
+    }
+    return size + call_sites_rodata_size(modules);
+}
+
+//
+// The size of one entry of the program's table of functions for call sites: the offset of the
+// function's code from the ProgramInfo record, its code size, its frame size and the offset of
+// its FunctionInfo record from the ProgramInfo record.
+//
+pub const call_site_function_size: u64 = 24;
+
+//
+// The entry of ModuleCode.function_infos of a function with no FunctionInfo record.
+//
+pub const no_function_info: u32 = std.math.maxInt(u32);
+
+//
+// The size of one entry of the program's table of call positions: the offset of the code from
+// the ProgramInfo record, then the line and the column.
+//
+pub const call_site_position_size: u64 = 16;
+
+//
+// Returns whether the program can read V8's call sites: whether it names prepareStackTrace, or
+// names properties by keys worked out as it runs, as the runtime keeps its call-site code
+// (docs/call-sites.md).
+//
+pub fn wants_call_sites(modules: []const LinkModule) bool {
+    for (modules) |module| {
+        const lowered = &module.module_code.lowered;
+        if (lowered.uses_computed_keys) return true;
+        for (lowered.global_names) |name| {
+            if (is_wildcard_member_name(name)) return true;
+        }
+        for (lowered.string_names) |name| {
+            if (is_wildcard_member_name(name)) return true;
+            if (std.mem.eql(u8, name, "prepareStackTrace")) return true;
+        }
+    }
+    return false;
+}
+
+//
+// Returns the size of the program's tables for call sites, which come last in the linker's
+// read-only data: none when the program cannot read call sites.
+//
+pub fn call_sites_rodata_size(modules: []const LinkModule) u64 {
+    if (!wants_call_sites(modules)) {
+        return 0;
+    }
+    var size: u64 = 0;
+    for (modules) |module| {
+        const lowered = &module.module_code.lowered;
+        for (module.module_code.function_infos) |data| {
+            if (data != no_function_info and !(lowered.is_commonjs and data == lowered.body_info)) {
+                size += call_site_function_size;
+            }
+        }
+        size += module.module_code.positions.len * call_site_position_size;
     }
     return size;
 }
@@ -1895,7 +1990,77 @@ pub fn __write_program_program_info(writer: *LinkWriter, linker_rodata: []u8) vo
         });
         __write_program_table_entry(writer, info_address + record_offset);
     }
+    __write_program_call_sites(writer, linker_rodata, &rodata_cursor, info_address);
     assert(rodata_cursor == linker_rodata.len);
+}
+
+//
+// Writes the program's tables for call sites at the end of `linker_rodata`, from `rodata_cursor`,
+// which it moves past them, and their places and sizes into the ProgramInfo record: every
+// function with a FunctionInfo record, in the order of its code, then every call position, in the
+// order of its code. Each address is an offset from the ProgramInfo record at `info_address`, so
+// the tables need no relocation.
+//
+pub fn __write_program_call_sites(
+    writer: *LinkWriter,
+    linker_rodata: []u8,
+    rodata_cursor: *u64,
+    info_address: u64,
+) void {
+    const layout = writer.layout;
+    const base = layout.base;
+    const info = writer.linker_data[layout.program_info_offset..];
+    if (call_sites_rodata_size(writer.modules) == 0) {
+        __write_program_words(info, 48, &.{ 0, 0, 0, 0 });
+        return;
+    }
+    const functions_address = base + layout.rodata_offset + rodata_cursor.*;
+    var function_count: u64 = 0;
+    var last_address: u64 = 0;
+    for (writer.modules, 0..) |module, index| {
+        const module_code = module.module_code;
+        const module_index: u32 = @intCast(index);
+        const code_address = base + layout.code_offsets[index];
+        for (module_code.function_infos, 0..) |data, local| {
+            if (data == no_function_info) continue;
+            // A CommonJS module's wrapper runs jsn's loader, as node's own code runs a module,
+            // so its frames are not the program's.
+            if (module_code.lowered.is_commonjs and data == module_code.lowered.body_info) continue;
+            const start = module_code.function_offsets[local];
+            var end: u64 = module_code.code.len;
+            if (local + 1 < module_code.function_offsets.len) {
+                end = module_code.function_offsets[local + 1];
+            }
+            assert(code_address + start >= last_address);
+            last_address = code_address + start;
+            const entry = linker_rodata[rodata_cursor.*..][0..call_site_function_size];
+            std.mem.writeInt(u64, entry[0..8], code_address + start -% info_address, .little);
+            std.mem.writeInt(u32, entry[8..12], @intCast(end - start), .little);
+            std.mem.writeInt(u32, entry[12..16], module_code.frame_sizes[local], .little);
+            std.mem.writeInt(u64, entry[16..24], data_address(writer, module_index, data) -% info_address, .little);
+            rodata_cursor.* += call_site_function_size;
+            function_count += 1;
+        }
+    }
+    const positions_address = base + layout.rodata_offset + rodata_cursor.*;
+    var position_count: u64 = 0;
+    for (writer.modules, 0..) |module, index| {
+        const code_address = base + layout.code_offsets[index];
+        for (module.module_code.positions) |position| {
+            const entry = linker_rodata[rodata_cursor.*..][0..call_site_position_size];
+            std.mem.writeInt(u64, entry[0..8], code_address + position.offset -% info_address, .little);
+            std.mem.writeInt(u32, entry[8..12], position.line, .little);
+            std.mem.writeInt(u32, entry[12..16], position.column, .little);
+            rodata_cursor.* += call_site_position_size;
+            position_count += 1;
+        }
+    }
+    __write_program_words(info, 48, &.{
+        functions_address -% info_address,
+        function_count,
+        positions_address -% info_address,
+        position_count,
+    });
 }
 
 //

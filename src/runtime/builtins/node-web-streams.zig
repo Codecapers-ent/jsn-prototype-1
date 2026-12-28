@@ -5417,20 +5417,11 @@ pub fn define_prototypes(rt: *Runtime, state: Value) Thrown!void {
     assert(value_module.is_object(state));
     var prototype = try prototype_of_class(rt, state, "ReadableStream");
     node_shared.define_accessor_on(rt, prototype, "locked", readable_get_locked, null, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "cancel", readable_cancel_method, 0,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "getReader", readable_get_reader, 0,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "pipeThrough", readable_pipe_through, 1,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "pipeTo", readable_pipe_to, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "tee", readable_tee, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "cancel", readable_cancel_method, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "getReader", readable_get_reader, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "pipeThrough", readable_pipe_through, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "pipeTo", readable_pipe_to, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "tee", readable_tee, 0, state, true, @src());
     const values = node_shared.define_method_on(rt, prototype, "values", readable_values, 0,
         state,
         true,
@@ -5444,23 +5435,17 @@ pub fn define_prototypes(rt: *Runtime, state: Value) Thrown!void {
     );
 
     prototype = try prototype_of_class(rt, state, "ReadableStreamDefaultReader");
-    _ = node_shared.define_method_on(rt, prototype, "read", default_reader_read, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "releaseLock", reader_release_lock, 0,
-        state,
-        true,
-    );
+    node_shared.define_kept_method(rt, prototype, "read", default_reader_read, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "releaseLock", reader_release_lock, 0, state, true, @src());
     node_shared.define_accessor_on(rt, prototype, "closed", reader_get_closed, null, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "cancel", reader_cancel, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "cancel", reader_cancel, 0, state, true, @src());
     node_shared.define_tag(rt, prototype, "ReadableStreamDefaultReader");
 
     prototype = try prototype_of_class(rt, state, "ReadableStreamBYOBReader");
-    _ = node_shared.define_method_on(rt, prototype, "read", byob_reader_read, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "releaseLock", reader_release_lock, 0,
-        state,
-        true,
-    );
+    node_shared.define_kept_method(rt, prototype, "read", byob_reader_read, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "releaseLock", reader_release_lock, 0, state, true, @src());
     node_shared.define_accessor_on(rt, prototype, "closed", reader_get_closed, null, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "cancel", reader_cancel, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "cancel", reader_cancel, 0, state, true, @src());
     node_shared.define_tag(rt, prototype, "ReadableStreamBYOBReader");
 
     prototype = try prototype_of_class(rt, state, "ReadableStreamDefaultController");
@@ -5473,23 +5458,9 @@ pub fn define_prototypes(rt: *Runtime, state: Value) Thrown!void {
         state,
         true,
     );
-    _ = node_shared.define_method_on(rt, prototype, "close", readable_controller_close, 0,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "enqueue",
-        readable_controller_enqueue,
-        0,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "error", readable_controller_error, 0,
-        state,
-        true,
-    );
+    node_shared.define_kept_method(rt, prototype, "close", readable_controller_close, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "enqueue", readable_controller_enqueue, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "error", readable_controller_error, 0, state, true, @src());
     node_shared.define_tag(rt, prototype, "ReadableStreamDefaultController");
 
     prototype = try prototype_of_class(rt, state, "ReadableByteStreamController");
@@ -5511,45 +5482,22 @@ pub fn define_prototypes(rt: *Runtime, state: Value) Thrown!void {
         state,
         true,
     );
-    _ = node_shared.define_method_on(rt, prototype, "close", readable_controller_close, 0,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "enqueue", byte_controller_enqueue, 0,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "error", readable_controller_error, 0,
-        state,
-        true,
-    );
+    node_shared.define_kept_method(rt, prototype, "close", readable_controller_close, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "enqueue", byte_controller_enqueue, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "error", readable_controller_error, 0, state, true, @src());
     node_shared.define_tag(rt, prototype, "ReadableByteStreamController");
 
     prototype = try prototype_of_class(rt, state, "ReadableStreamBYOBRequest");
     node_shared.define_accessor_on(rt, prototype, "view", byob_request_get_view, null, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "respond", byob_request_respond, 1,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "respondWithNewView",
-        byob_request_respond_with_new_view,
-        1,
-        state,
-        true,
-    );
+    node_shared.define_kept_method(rt, prototype, "respond", byob_request_respond, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "respondWithNewView", byob_request_respond_with_new_view, 1, state, true, @src());
     node_shared.define_tag(rt, prototype, "ReadableStreamBYOBRequest");
 
     prototype = try prototype_of_class(rt, state, "WritableStream");
     node_shared.define_accessor_on(rt, prototype, "locked", writable_get_locked, null, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "abort", writable_abort_method, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "close", writable_close_method, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "getWriter", writable_get_writer, 0,
-        state,
-        true,
-    );
+    node_shared.define_kept_method(rt, prototype, "abort", writable_abort_method, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "close", writable_close_method, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "getWriter", writable_get_writer, 0, state, true, @src());
     node_shared.define_tag(rt, prototype, "WritableStream");
 
     prototype = try prototype_of_class(rt, state, "WritableStreamDefaultWriter");
@@ -5564,13 +5512,10 @@ pub fn define_prototypes(rt: *Runtime, state: Value) Thrown!void {
         true,
     );
     node_shared.define_accessor_on(rt, prototype, "ready", writer_get_ready, null, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "abort", writer_abort, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "close", writer_close, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "releaseLock", writer_release_lock, 0,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "write", writer_write, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "abort", writer_abort, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "close", writer_close, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "releaseLock", writer_release_lock, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "write", writer_write, 0, state, true, @src());
     node_shared.define_tag(rt, prototype, "WritableStreamDefaultWriter");
 
     prototype = try prototype_of_class(rt, state, "WritableStreamDefaultController");
@@ -5583,10 +5528,7 @@ pub fn define_prototypes(rt: *Runtime, state: Value) Thrown!void {
         state,
         true,
     );
-    _ = node_shared.define_method_on(rt, prototype, "error", writable_controller_error, 0,
-        state,
-        true,
-    );
+    node_shared.define_kept_method(rt, prototype, "error", writable_controller_error, 0, state, true, @src());
     node_shared.define_tag(rt, prototype, "WritableStreamDefaultController");
 
     prototype = try prototype_of_class(rt, state, "TransformStream");
@@ -5610,28 +5552,9 @@ pub fn define_prototypes(rt: *Runtime, state: Value) Thrown!void {
         state,
         true,
     );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "enqueue",
-        transform_controller_enqueue,
-        0,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "error", transform_controller_error, 0,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "terminate",
-        transform_controller_terminate,
-        0,
-        state,
-        true,
-    );
+    node_shared.define_kept_method(rt, prototype, "enqueue", transform_controller_enqueue, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "error", transform_controller_error, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "terminate", transform_controller_terminate, 0, state, true, @src());
     node_shared.define_tag(rt, prototype, "TransformStreamDefaultController");
 
     prototype = try prototype_of_class(rt, state, "ByteLengthQueuingStrategy");
@@ -5707,18 +5630,12 @@ pub fn define_prototypes(rt: *Runtime, state: Value) Thrown!void {
     prototype = try prototype_of_class(rt, state, "Blob");
     node_shared.define_accessor_on(rt, prototype, "type", blob_get_type, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "size", blob_get_size, null, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "slice", blob_slice, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "arrayBuffer", blob_array_buffer, 0,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "text", blob_text_method, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "bytes", blob_bytes_method, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "stream", blob_stream_method, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "textStream", blob_text_stream_method, 0,
-        state,
-        true,
-    );
+    node_shared.define_kept_method(rt, prototype, "slice", blob_slice, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "arrayBuffer", blob_array_buffer, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "text", blob_text_method, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "bytes", blob_bytes_method, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "stream", blob_stream_method, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "textStream", blob_text_stream_method, 0, state, true, @src());
     node_shared.define_tag(rt, prototype, "Blob");
 
     prototype = try prototype_of_class(rt, state, "CompressionStream");

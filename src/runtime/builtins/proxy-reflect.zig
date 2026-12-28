@@ -32,10 +32,9 @@ const undefined_value = value_module.undefined_value;
 //
 pub fn install(rt: *Runtime) void {
     // Reflect's methods look up, define and list keys they are given, which can name any
-    // built-in method, so an executable that holds Reflect holds every method. Its own methods
-    // share names such as get and set with the methods of other built-ins, which the runtime
-    // names everywhere, so the area keeps them all rather than each method.
-    define.keep_all_members();
+    // built-in method, so a program that names Reflect keeps every method (the linker's
+    // wildcard_member_names). Runtime code that holds Reflect, such as node's primordials,
+    // names the keys it looks up itself.
     const proxy_constructor = function.create_native_function(rt, define.native_code(construct_proxy), define.key_of(rt, "Proxy"), 2, .{
         .constructor = true,
     });

@@ -121,28 +121,16 @@ pub fn make_channel_class(rt: *Runtime, state: Value) Thrown!Value {
         0,
         state,
     );
-    _ = node_shared.define_method_on(
-        rt, prototype, "subscribe", channel_subscribe, 1, state, false,
-    );
-    _ = node_shared.define_method_on(
-        rt, prototype, "unsubscribe", channel_unsubscribe, 0, state, false,
-    );
-    _ = node_shared.define_method_on(
-        rt, prototype, "bindStore", channel_bind_store, 2, state, false,
-    );
-    _ = node_shared.define_method_on(
-        rt, prototype, "unbindStore", channel_unbind_store, 0, state, false,
-    );
+    node_shared.define_kept_method(rt, prototype, "subscribe", channel_subscribe, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "unsubscribe", channel_unsubscribe, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "bindStore", channel_bind_store, 2, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "unbindStore", channel_unbind_store, 0, state, false, @src());
     node_shared.define_accessor_on(
         rt, prototype, "hasSubscribers", channel_has_subscribers, null, state, false,
     );
-    _ = node_shared.define_method_on(rt, prototype, "publish", channel_publish, 0, state, false);
-    _ = node_shared.define_method_on(
-        rt, prototype, "runStores", channel_run_stores, 3, state, false,
-    );
-    _ = node_shared.define_method_on(
-        rt, prototype, "withStoreScope", channel_with_store_scope, 0, state, false,
-    );
+    node_shared.define_kept_method(rt, prototype, "publish", channel_publish, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "runStores", channel_run_stores, 3, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "withStoreScope", channel_with_store_scope, 0, state, false, @src());
     const has_instance = node_shared.make_plain_function(
         rt,
         channel_has_instance,
@@ -183,26 +171,16 @@ pub fn make_active_prototype(rt: *Runtime, state: Value) Value {
         constructor,
         attribute.writable | attribute.configurable,
     );
-    _ = node_shared.define_method_on(rt, prototype, "subscribe", active_subscribe, 1, state, false);
-    _ = node_shared.define_method_on(
-        rt, prototype, "unsubscribe", active_unsubscribe, 1, state, false,
-    );
-    _ = node_shared.define_method_on(
-        rt, prototype, "bindStore", active_bind_store, 2, state, false,
-    );
-    _ = node_shared.define_method_on(
-        rt, prototype, "unbindStore", active_unbind_store, 1, state, false,
-    );
+    node_shared.define_kept_method(rt, prototype, "subscribe", active_subscribe, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "unsubscribe", active_unsubscribe, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "bindStore", active_bind_store, 2, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "unbindStore", active_unbind_store, 1, state, false, @src());
     node_shared.define_accessor_on(
         rt, prototype, "hasSubscribers", active_has_subscribers, null, state, false,
     );
-    _ = node_shared.define_method_on(rt, prototype, "publish", active_publish, 1, state, false);
-    _ = node_shared.define_method_on(
-        rt, prototype, "withStoreScope", active_with_store_scope, 1, state, false,
-    );
-    _ = node_shared.define_method_on(
-        rt, prototype, "runStores", active_run_stores, 3, state, false,
-    );
+    node_shared.define_kept_method(rt, prototype, "publish", active_publish, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "withStoreScope", active_with_store_scope, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "runStores", active_run_stores, 3, state, false, @src());
     assert(value_module.is_object(prototype));
     return prototype;
 }
@@ -226,16 +204,10 @@ pub fn make_bounded_channel_class(rt: *Runtime, state: Value) Thrown!Value {
     node_shared.define_accessor_on(
         rt, prototype, "hasSubscribers", bounded_has_subscribers, null, state, false,
     );
-    _ = node_shared.define_method_on(
-        rt, prototype, "subscribe", bounded_subscribe, 1, state, false,
-    );
-    _ = node_shared.define_method_on(
-        rt, prototype, "unsubscribe", bounded_unsubscribe, 1, state, false,
-    );
-    _ = node_shared.define_method_on(
-        rt, prototype, "withScope", bounded_with_scope, 0, state, false,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "run", bounded_run, 3, state, false);
+    node_shared.define_kept_method(rt, prototype, "subscribe", bounded_subscribe, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "unsubscribe", bounded_unsubscribe, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "withScope", bounded_with_scope, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "run", bounded_run, 3, state, false, @src());
     assert(value_module.is_object(constructor));
     return constructor;
 }
@@ -270,21 +242,11 @@ pub fn make_tracing_channel_class(rt: *Runtime, state: Value) Thrown!Value {
     node_shared.define_accessor_on(
         rt, prototype, "hasSubscribers", tracing_has_subscribers, null, state, false,
     );
-    _ = node_shared.define_method_on(
-        rt, prototype, "subscribe", tracing_subscribe, 1, state, false,
-    );
-    _ = node_shared.define_method_on(
-        rt, prototype, "unsubscribe", tracing_unsubscribe, 1, state, false,
-    );
-    _ = node_shared.define_method_on(
-        rt, prototype, "traceSync", tracing_trace_sync, 1, state, false,
-    );
-    _ = node_shared.define_method_on(
-        rt, prototype, "tracePromise", tracing_trace_promise, 1, state, false,
-    );
-    _ = node_shared.define_method_on(
-        rt, prototype, "traceCallback", tracing_trace_callback, 1, state, false,
-    );
+    node_shared.define_kept_method(rt, prototype, "subscribe", tracing_subscribe, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "unsubscribe", tracing_unsubscribe, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "traceSync", tracing_trace_sync, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "tracePromise", tracing_trace_promise, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "traceCallback", tracing_trace_callback, 1, state, false, @src());
     assert(value_module.is_object(constructor));
     return constructor;
 }

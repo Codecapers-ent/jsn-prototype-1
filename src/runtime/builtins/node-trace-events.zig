@@ -76,8 +76,8 @@ pub fn create_tracing_class(rt: *Runtime, state: Value) Thrown!Value {
     const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
     const prototype = object.create_object(rt, object_prototype);
     const constructor = node_shared.create_class(rt, construct_tracing, "Tracing", 1, prototype, 0, state);
-    _ = node_shared.define_method_on(rt, prototype, "enable", enable_method, 0, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "disable", disable_method, 0, state, false);
+    node_shared.define_kept_method(rt, prototype, "enable", enable_method, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "disable", disable_method, 0, state, false, @src());
     node_shared.define_accessor_on(rt, prototype, "enabled", enabled_getter, null, state, false);
     node_shared.define_accessor_on(rt, prototype, "categories", categories_getter, null, state, false);
     try node_perf_hooks.define_inspect_method(rt, prototype, state, inspect_tracing);

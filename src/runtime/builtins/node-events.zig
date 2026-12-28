@@ -246,8 +246,8 @@ pub fn lazy_event_emitter_async_resource(rt: *Runtime, state: Value) Thrown!Valu
     const emitter = try node_shared.state_get(rt, state, "EventEmitter");
     const prototype = object.create_object(rt, try get_named(rt, emitter, "prototype"));
     const class = node_shared.create_class(rt, async_emitter_constructor, "EventEmitterAsyncResource", 0, prototype, emitter, state);
-    _ = node_shared.define_method_on(rt, prototype, "emit", async_emitter_emit, 1, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "emitDestroy", async_emitter_emit_destroy, 0, state, false);
+    node_shared.define_kept_method(rt, prototype, "emit", async_emitter_emit, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "emitDestroy", async_emitter_emit_destroy, 0, state, false, @src());
     node_shared.define_accessor_on(rt, prototype, "asyncId", async_emitter_async_id, null, state, false);
     node_shared.define_accessor_on(rt, prototype, "triggerAsyncId", async_emitter_trigger_id, null, state, false);
     node_shared.define_accessor_on(rt, prototype, "asyncResource", async_emitter_resource, null, state, false);

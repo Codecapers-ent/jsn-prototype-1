@@ -666,7 +666,7 @@ pub fn make_default_serializer(rt: *Runtime, state: Value, serializer: Value) Va
     const parent_prototype = node_shared.property(rt, serializer, "prototype") catch unreachable;
     const prototype = object.create_object(rt, parent_prototype);
     const made = node_shared.create_class(rt, default_serializer_body, "DefaultSerializer", 0, prototype, serializer, state);
-    _ = node_shared.define_method_on(rt, prototype, "_writeHostObject", write_host_object, 1, state, false);
+    node_shared.define_kept_method(rt, prototype, "_writeHostObject", write_host_object, 1, state, false, @src());
     return made;
 }
 
@@ -741,7 +741,7 @@ pub fn make_default_deserializer(rt: *Runtime, state: Value, deserializer: Value
     const parent_prototype = node_shared.property(rt, deserializer, "prototype") catch unreachable;
     const prototype = object.create_object(rt, parent_prototype);
     const made = node_shared.create_class(rt, default_deserializer_body, "DefaultDeserializer", 0, prototype, deserializer, state);
-    _ = node_shared.define_method_on(rt, prototype, "_readHostObject", read_host_object, 0, state, false);
+    node_shared.define_kept_method(rt, prototype, "_readHostObject", read_host_object, 0, state, false, @src());
     return made;
 }
 
@@ -1220,8 +1220,8 @@ pub fn make_gc_profiler(rt: *Runtime, state: Value) Thrown!Value {
     node_shared.state_set(rt, state, "gcBindings", try node_shared.make_weak_map(rt));
     const prototype = object.create_plain_object(rt);
     const made = node_shared.create_class(rt, gc_profiler_body, "GCProfiler", 0, prototype, 0, state);
-    _ = node_shared.define_method_on(rt, prototype, "start", gc_profiler_start, 0, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "stop", gc_profiler_stop, 0, state, false);
+    node_shared.define_kept_method(rt, prototype, "start", gc_profiler_start, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "stop", gc_profiler_stop, 0, state, false, @src());
     const dispose_key = runtime_state.well_known_symbol(rt, .dispose);
     const dispose = define.create_function(rt, gc_profiler_dispose, define.symbol_function_name(rt, dispose_key, ""), 0);
     define.slots_of(dispose)[0] = state;
@@ -2001,8 +2001,8 @@ pub fn make_heap_snapshot_stream(rt: *Runtime, state: Value, readable: Value) Th
     const parent_prototype = try node_shared.property(rt, readable, "prototype");
     const prototype = object.create_object(rt, parent_prototype);
     const made = node_shared.create_class(rt, heap_snapshot_stream_body, "HeapSnapshotStream", 1, prototype, readable, state);
-    _ = node_shared.define_method_on(rt, prototype, "_read", heap_snapshot_stream_read, 0, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "_destroy", heap_snapshot_stream_destroy, 2, state, false);
+    node_shared.define_kept_method(rt, prototype, "_read", heap_snapshot_stream_read, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "_destroy", heap_snapshot_stream_destroy, 2, state, false, @src());
     return made;
 }
 

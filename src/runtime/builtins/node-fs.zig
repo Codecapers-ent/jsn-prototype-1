@@ -4914,35 +4914,11 @@ pub fn create_dir_class(rt: *Runtime, state: Value) Value {
         state,
     );
     node_shared.define_accessor_on(rt, prototype, "path", dir_path_body, null, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "read", dir_read_body, 1, state, false);
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "readSync",
-        dir_read_sync_body,
-        0,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "close", dir_close_body, 1, state, false);
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "closeSync",
-        dir_close_sync_body,
-        0,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "entries",
-        dir_entries_body,
-        0,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, prototype, "read", dir_read_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "readSync", dir_read_sync_body, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "close", dir_close_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "closeSync", dir_close_sync_body, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "entries", dir_entries_body, 0, state, false, @src());
     assert(value_module.is_object(constructor));
     return constructor;
 }
@@ -5859,15 +5835,7 @@ pub fn create_file_handle_class(rt: *Runtime, state: Value) Thrown!Value {
         emitter,
         state,
     );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "getAsyncId",
-        file_handle_async_id_body,
-        0,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, prototype, "getAsyncId", file_handle_async_id_body, 0, state, false, @src());
     node_shared.define_accessor_on(
         rt,
         prototype,
@@ -5885,30 +5853,14 @@ pub fn create_file_handle_class(rt: *Runtime, state: Value) Thrown!Value {
     define_handle_method(rt, prototype, state, "read", "read", 1);
     define_handle_method(rt, prototype, state, "readv", "readv", 1);
     define_handle_method(rt, prototype, state, "readFile", "readFile", 1);
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "readLines",
-        file_handle_read_lines_body,
-        1,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, prototype, "readLines", file_handle_read_lines_body, 1, state, false, @src());
     define_handle_method(rt, prototype, state, "stat", "fstat", 1);
     define_handle_method(rt, prototype, state, "truncate", "ftruncate", 1);
     define_handle_method(rt, prototype, state, "utimes", "futimes", 2);
     define_handle_method(rt, prototype, state, "write", "write", 1);
     define_handle_method(rt, prototype, state, "writev", "writev", 1);
     define_handle_method(rt, prototype, state, "writeFile", "writeFile", 2);
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "readableWebStream",
-        file_handle_web_stream_body,
-        1,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, prototype, "readableWebStream", file_handle_web_stream_body, 1, state, false, @src());
     const read_stream = node_shared.define_method_on(
         rt,
         prototype,
@@ -7220,15 +7172,7 @@ pub fn create_read_stream_class(rt: *Runtime, state: Value) Thrown!Value {
         readable,
         state,
     );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "close",
-        stream_prototype_close_body,
-        1,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, prototype, "close", stream_prototype_close_body, 1, state, false, @src());
     assert(value_module.is_object(constructor));
     return constructor;
 }
@@ -7250,15 +7194,7 @@ pub fn create_write_stream_class(rt: *Runtime, state: Value) Thrown!Value {
         writable,
         state,
     );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "close",
-        stream_prototype_close_body,
-        1,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, prototype, "close", stream_prototype_close_body, 1, state, false, @src());
     assert(value_module.is_object(constructor));
     return constructor;
 }
@@ -7536,33 +7472,9 @@ pub fn create_utf8_stream_class(rt: *Runtime, state: Value) Thrown!Value {
         writable,
         state,
     );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "flush",
-        utf8_stream_flush_body,
-        1,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "flushSync",
-        utf8_stream_flush_sync_body,
-        0,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "reopen",
-        utf8_stream_reopen_body,
-        0,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, prototype, "flush", utf8_stream_flush_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "flushSync", utf8_stream_flush_sync_body, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "reopen", utf8_stream_reopen_body, 0, state, false, @src());
     assert(value_module.is_object(constructor));
     return constructor;
 }

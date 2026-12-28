@@ -4734,11 +4734,11 @@ pub fn create_recordable_class(rt: *Runtime, state: Value, histogram_class: Valu
     const parent_prototype = try node_shared.property(rt, histogram_class, "prototype");
     const prototype = object.create_object(rt, parent_prototype);
     const constructor = node_shared.create_class(rt, recordable_constructor, "RecordableHistogram", 0, prototype, histogram_class, state);
-    _ = node_shared.define_method_on(rt, prototype, "record", record_method, 1, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "recordDelta", record_delta_method, 0, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "recordCorrected", record_corrected_method, 2, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "subtract", subtract_method, 1, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "add", add_method, 1, state, false);
+    node_shared.define_kept_method(rt, prototype, "record", record_method, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "recordDelta", record_delta_method, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "recordCorrected", record_corrected_method, 2, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "subtract", subtract_method, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "add", add_method, 1, state, false, @src());
     try define_symbol_method(rt, state, prototype, "kClone", recordable_clone, "[messaging_clone_symbol]", 0);
     try define_symbol_method(rt, state, prototype, "kDeserialize", histogram_deserialize, "[messaging_deserialize_symbol]", 1);
     return constructor;
@@ -4854,9 +4854,9 @@ fn add_method(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn create_sliding_class(rt: *Runtime, state: Value) Value {
     const prototype = object.create_plain_object(rt);
     const constructor = node_shared.create_class(rt, sliding_constructor, "SlidingWindowHistogram", 0, prototype, 0, state);
-    _ = node_shared.define_method_on(rt, prototype, "record", sliding_record_method, 1, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "snapshot", sliding_snapshot_method, 0, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "reset", sliding_reset_method, 0, state, false);
+    node_shared.define_kept_method(rt, prototype, "record", sliding_record_method, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "snapshot", sliding_snapshot_method, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "reset", sliding_reset_method, 0, state, false, @src());
     return constructor;
 }
 

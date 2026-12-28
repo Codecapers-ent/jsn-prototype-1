@@ -592,12 +592,41 @@ const Walk = struct {
         if (!std.mem.startsWith(u8, name, symbol_member_prefix)) {
             if (walk.members.symbol_member(name)) |key| try walk.make_live(key, by);
         }
+        // A primordial's name, such as ArrayPrototypePush or TypedArrayPrototypeGetLength, which
+        // node's primordials make from a global's name and a member's, names the member.
+        if (name.len > 1 and std.ascii.isUpper(name[0])) try walk.make_primordial_live(name, by);
         const slots = walk.members.slots.get(name) orelse return;
         const entry = try walk.live.getOrPut(walk.gpa, name);
         if (entry.found_existing) return;
         entry.value_ptr.* = by;
         for (slots.items) |slot| {
             if (walk.reached.isSet(slot)) try walk.reach_entries(slot, by);
+        }
+    }
+
+    //
+    // Marks used the members a primordial's name `name` can name: when it starts with the name
+    // of a global a built-in area makes followed by a capital letter, as Array in
+    // ArrayPrototypePush, each part of the rest from a capital letter on, with that letter in
+    // lower case, as `prototypePush` and `push`.
+    //
+    fn make_primordial_live(walk: *Walk, name: []const u8, by: u32) Allocator.Error!void {
+        var global_end: usize = 1;
+        while (global_end < name.len) : (global_end += 1) {
+            if (!std.ascii.isUpper(name[global_end])) continue;
+            if (walk.members.global_markers.contains(name[0..global_end])) break;
+        }
+        if (global_end == name.len) return;
+        var buffer: [128]u8 = undefined;
+        var start: usize = global_end;
+        while (start < name.len) : (start += 1) {
+            if (!std.ascii.isUpper(name[start])) continue;
+            const part = name[start..];
+            if (part.len > buffer.len) continue;
+            @memcpy(buffer[0..part.len], part);
+            buffer[0] = std.ascii.toLower(buffer[0]);
+            if (walk.members.slots.getKey(buffer[0..part.len])) |key| try walk.make_live(key, by);
+            if (walk.members.symbol_member(buffer[0..part.len])) |key| try walk.make_live(key, by);
         }
     }
 

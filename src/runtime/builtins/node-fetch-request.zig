@@ -159,7 +159,7 @@ pub fn create_request_class(rt: *Runtime, state: Value) Thrown!Value {
     node_shared.define_accessor_on(rt, prototype, "body", get_body, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "bodyUsed", get_body_used, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "duplex", get_duplex, null, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "clone", request_clone, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "clone", request_clone, 0, state, true, @src());
     const custom_key = symbol_builtins.registered_symbol(rt, string.string_from_latin1(rt, "nodejs.util.inspect.custom"));
     const custom = define.create_function(rt, request_inspect, define.symbol_function_name(rt, custom_key, ""), 2);
     define.slots_of(custom)[0] = state;

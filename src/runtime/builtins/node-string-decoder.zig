@@ -141,9 +141,9 @@ pub fn make_string_decoder(rt: *Runtime, state: Value) Value {
     );
     const prototype = node_shared.property(rt, decoder, "prototype") catch unreachable;
     assert(value_module.is_object(prototype));
-    _ = node_shared.define_method_on(rt, prototype, "write", decoder_write, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "end", decoder_end, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "text", decoder_text, 2, state, true);
+    node_shared.define_kept_method(rt, prototype, "write", decoder_write, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "end", decoder_end, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "text", decoder_text, 2, state, true, @src());
     node_shared.define_accessor_on(rt, prototype, "lastChar", last_char_getter, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "lastNeed", last_need_getter, null, state, true);
     node_shared.define_accessor_on(

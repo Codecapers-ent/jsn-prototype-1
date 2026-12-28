@@ -700,6 +700,19 @@ pub const FunctionLowering = struct {
     module: *ModuleLowering,
 
     //
+    // The place in the source of the call being lowered now, which the runtime calls that can
+    // run JavaScript code are marked with (`call`), or line 0 outside any call. lower_expression
+    // sets it for each call and restores it after.
+    //
+    position: ir.SourcePosition = .{ .line = 0, .column = 0 },
+
+    //
+    // The place the last source_position instruction marked, so a run of calls from one place
+    // takes one marker.
+    //
+    marked_position: ir.SourcePosition = .{ .line = 0, .column = 0 },
+
+    //
     // The function's instructions so far.
     //
     builder: FunctionBuilder,
@@ -913,6 +926,7 @@ pub fn call(
     name: []const u8,
     arguments: []const ir.Slot,
 ) Allocator.Error!void {
+    try mark_position(gpa, function);
     try lower_builder.emit_call(
         gpa,
         &function.builder,
@@ -921,6 +935,22 @@ pub fn call(
         arguments,
         function.handler,
     );
+}
+
+//
+// Appends a source_position instruction for the call being lowered, when it is a new place, so
+// the frames of the JavaScript code a runtime call runs report that place as their caller's.
+//
+pub fn mark_position(gpa: Allocator, function: *FunctionLowering) Allocator.Error!void {
+    const position = function.position;
+    if (position.line == 0) {
+        return;
+    }
+    if (position.line == function.marked_position.line and position.column == function.marked_position.column) {
+        return;
+    }
+    try lower_builder.emit(gpa, &function.builder, .{ .source_position = position });
+    function.marked_position = position;
 }
 
 //
@@ -1303,6 +1333,11 @@ pub fn function_info_blob(
         .offset = offsets.module_index,
         .module = .own,
     });
+    // A record made for a function the module has reserved is that function's, for the linker's
+    // table of functions for call sites (docs/call-sites.md).
+    if (id < module.functions.items.len) {
+        module.functions.items[id].function.info = data;
+    }
     return data;
 }
 
@@ -1375,7 +1410,8 @@ pub fn finish_function(
     const slot = new_slot(function);
     try constant(gpa, function, slot, values.exception_value);
     try lower_builder.emit_return(gpa, &function.builder, slot);
-    const lowered = try lower_builder.finish_builder(gpa, &function.builder, id);
+    var lowered = try lower_builder.finish_builder(gpa, &function.builder, id);
+    lowered.function.info = function.module.functions.items[id].function.info;
     function.module.functions.items[id] = lowered;
 }
 

@@ -493,7 +493,7 @@ pub fn create_url_class(rt: *Runtime, state: Value) Thrown!Value {
         0,
         state,
     );
-    _ = node_shared.define_method_on(rt, prototype, "toString", url_to_string, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "toString", url_to_string, 0, state, true, @src());
     const accessors = [_]struct {
         name: []const u8,
         getter: define.NativeBody,
@@ -523,7 +523,7 @@ pub fn create_url_class(rt: *Runtime, state: Value) Thrown!Value {
             true,
         );
     }
-    _ = node_shared.define_method_on(rt, prototype, "toJSON", url_to_string, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "toJSON", url_to_string, 0, state, true, @src());
     node_shared.define_tag(rt, prototype, "URL");
     _ = node_shared.define_static_method(rt, constructor, "parse", url_parse_static, 1, state);
     _ = node_shared.define_static_method(rt, constructor, "canParse", url_can_parse, 1, state);
@@ -2623,8 +2623,8 @@ pub fn create_pattern_class(rt: *Runtime, state: Value) Thrown!Value {
         state,
         true,
     );
-    _ = node_shared.define_method_on(rt, prototype, "exec", pattern_exec, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "test", pattern_test, 1, state, true);
+    node_shared.define_kept_method(rt, prototype, "exec", pattern_exec, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "test", pattern_test, 1, state, true, @src());
     node_shared.define_tag(rt, prototype, "URLPattern");
     assert(value_module.is_object(constructor));
     return constructor;

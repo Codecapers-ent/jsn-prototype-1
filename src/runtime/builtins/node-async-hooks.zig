@@ -306,28 +306,12 @@ pub fn create_storage_class(rt: *Runtime, state: Value) Value {
         state,
     );
     node_shared.define_accessor_on(rt, prototype, "name", storage_name_getter, null, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "disable", storage_disable, 0, state, false);
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "enterWith",
-        storage_enter_with,
-        1,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "run", storage_run, 2, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "exit", storage_exit, 1, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "getStore", storage_get_store, 0, state, false);
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "withScope",
-        storage_with_scope,
-        1,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, prototype, "disable", storage_disable, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "enterWith", storage_enter_with, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "run", storage_run, 2, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "exit", storage_exit, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "getStore", storage_get_store, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "withScope", storage_with_scope, 1, state, false, @src());
     _ = node_shared.define_static_method(rt, class, "bind", storage_bind, 1, state);
     _ = node_shared.define_static_method(rt, class, "snapshot", storage_snapshot, 0, state);
     assert(value_module.is_object(class));
@@ -351,35 +335,11 @@ pub fn create_resource_class(rt: *Runtime, state: Value) Value {
         0,
         state,
     );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "runInAsyncScope",
-        resource_run_in_scope,
-        2,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "emitDestroy",
-        resource_emit_destroy,
-        0,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "asyncId", resource_async_id, 0, state, false);
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "triggerAsyncId",
-        resource_trigger_id,
-        0,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "bind", resource_bind, 2, state, false);
+    node_shared.define_kept_method(rt, prototype, "runInAsyncScope", resource_run_in_scope, 2, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "emitDestroy", resource_emit_destroy, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "asyncId", resource_async_id, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "triggerAsyncId", resource_trigger_id, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "bind", resource_bind, 2, state, false, @src());
     _ = node_shared.define_static_method(rt, class, "bind", resource_bind_static, 3, state);
     assert(value_module.is_object(class));
     return class;
@@ -401,8 +361,8 @@ pub fn create_hook_class(rt: *Runtime, state: Value) Value {
         0,
         state,
     );
-    _ = node_shared.define_method_on(rt, prototype, "enable", hook_enable, 0, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "disable", hook_disable, 0, state, false);
+    node_shared.define_kept_method(rt, prototype, "enable", hook_enable, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "disable", hook_disable, 0, state, false, @src());
     assert(value_module.is_object(class));
     return class;
 }
@@ -423,15 +383,7 @@ pub fn create_scope_class(rt: *Runtime, state: Value) Value {
         0,
         state,
     );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "dispose",
-        scope_dispose,
-        0,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, prototype, "dispose", scope_dispose, 0, state, false, @src());
     const dispose_symbol = define.define_symbol_method(
         rt,
         prototype,

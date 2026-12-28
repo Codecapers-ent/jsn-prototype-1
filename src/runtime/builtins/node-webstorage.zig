@@ -156,11 +156,11 @@ pub fn create_storage_class(rt: *Runtime, state: Value) Thrown!Value {
         undefined_value,
         attribute.enumerable,
     );
-    _ = node_shared.define_method_on(rt, prototype, "clear", clear_body, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "getItem", get_item_body, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "key", key_body, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "removeItem", remove_item_body, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "setItem", set_item_body, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "clear", clear_body, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "getItem", get_item_body, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "key", key_body, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "removeItem", remove_item_body, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "setItem", set_item_body, 0, state, true, @src());
     object.define_builtin_property(rt, prototype, constructor_key, constructor);
     return constructor;
 }

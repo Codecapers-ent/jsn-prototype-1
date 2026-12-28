@@ -11,6 +11,7 @@
 const std = @import("std");
 const diagnostic = @import("diagnostic.zig");
 const ir = @import("ir.zig");
+const commonjs = @import("commonjs.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const scope_analysis = @import("scope-analysis.zig");
 const lower_builder = @import("lower-builder.zig");
@@ -87,6 +88,11 @@ pub fn lower_expression(
     destination: ir.Slot,
 ) Allocator.Error!void {
     const data = lower_context.node_of(function, node).data;
+    const saved_position = function.position;
+    defer function.position = saved_position;
+    if (call_position(function, node)) |position| {
+        function.position = position;
+    }
     switch (data) {
         .identifier => try lower_identifier(gpa, function, node, destination),
         .string_literal => |text| {
@@ -875,6 +881,46 @@ pub fn lower_tagged_template(
     }
     try emit_call_with_slots(gpa, function, callee, this, first, count, destination);
     release_slots(function, mark);
+}
+
+//
+// Returns the place V8 gives a call, a `new` or a tagged template in its call sites, or null for
+// any other node: the property's name for a call of a member, as in `a.b()`, and otherwise where
+// the node starts. The text before a CommonJS module's own text on its first line, the start of
+// the module wrapper (commonjs.zig), is not counted, as node compiles the module's text alone.
+//
+pub fn call_position(function: *const FunctionLowering, node: NodeIndex) ?ir.SourcePosition {
+    const tree = function.module.tree;
+    var at_node = node;
+    switch (lower_context.node_of(function, node).data) {
+        .call_expression => |fields| {
+            const callee = lower_context.node_of(function, fields.callee).data;
+            if (callee == .member_expression and !callee.member_expression.is_computed) {
+                at_node = callee.member_expression.property;
+            }
+        },
+        .new_expression, .tagged_template_expression => {},
+        else => return null,
+    }
+    const location = syntax_tree.node_at(tree, at_node).location;
+    var column = location.column;
+    if (location.line == 1) {
+        column -= @min(column - 1, commonjs_head_length(function.module.source));
+    }
+    return .{
+        .line = @intCast(@min(location.line, std.math.maxInt(u32))),
+        .column = @intCast(@min(column, std.math.maxInt(u32))),
+    };
+}
+
+//
+// Returns how many characters the module wrapper takes on the first line of a CommonJS module's
+// source, up to the end of its factory function's opening, or 0 for any other module.
+//
+pub fn commonjs_head_length(source: []const u8) u64 {
+    const line_end = std.mem.indexOfScalar(u8, source, '\n') orelse source.len;
+    const at = std.mem.indexOf(u8, source[0..line_end], commonjs.factory_prefix) orelse return 0;
+    return at + commonjs.factory_prefix.len;
 }
 
 //

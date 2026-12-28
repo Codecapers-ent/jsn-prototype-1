@@ -39,6 +39,14 @@ The maintainer's rule: "What ever works in node, besides banned features, must w
 
 The maintainer's rule, 27 December 2026: "I want 100% compatibility with bun std lib as well. Not including dynamic code, deprecated or banned features." Bun's standard library is the `Bun` global, the `bun:*` modules and what Bun adds to the global object, `process` and `import.meta`, and Bun 1.4.5, which `scripts/install-bun.sh` pins, is its reference. For a name node has too, node stays the reference, as the section above says. The other rules here hold for Bun's API as for node's: port Bun's own source faithfully or use an unmodified library, leave out what Bun's type definitions mark `@deprecated`, and leave out what this file bans, such as `bun:ffi`, `Bun.build`, `Bun.Transpiler` and `ShadowRealm`. Leave out nothing else without the maintainer's acceptance. [docs/bun.md](docs/bun.md) explains the goal, and `scripts/check-compat-bun.sh` measures it.
 
+## Debug builds for every test
+
+Ashley's rule, 28 December 2026: "debug builds are the default and used for all tests". Every test, check and checklist, local and in CI, runs with the debug build of jsn (`zig build`, `zig-out/bin/jsn`), never a release build.
+
+## No branches
+
+Ashley's rule, 28 December 2026: "agents should not use branches unless instructed explicitly by the human." Work and push on main unless Ashley explicitly asks for a branch.
+
 ## Commit messages
 
 Title every commit by what it changes, like "Bound the parameters of a generator or async generator at its call". Never put a batch name or number in a commit message.

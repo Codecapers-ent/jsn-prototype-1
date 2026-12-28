@@ -645,15 +645,15 @@ pub fn create_abort_signal_class(rt: *Runtime, state: Value) Thrown!Value {
     node_shared.state_set(rt, state, "AbortSignal", class);
     node_shared.define_accessor_on(rt, prototype, "aborted", aborted_getter, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "reason", reason_getter, null, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "throwIfAborted", throw_if_aborted, 0, state, false);
+    node_shared.define_kept_method(rt, prototype, "throwIfAborted", throw_if_aborted, 0, state, false, @src());
     try define_symbol_method(rt, state, prototype, "customInspectSymbol", signal_inspect, 2);
     try define_symbol_method(rt, state, prototype, "kNewListener", signal_new_listener, 7);
     try define_symbol_method(rt, state, prototype, "kRemoveListener", signal_remove_listener, 4);
     node_shared.define_tag(rt, prototype, "AbortSignal");
     _ = try function.call(rt, try node_shared.state_get(rt, state, "defineEventHandler"), undefined_value, &.{ prototype, u.text(rt, "abort") });
-    _ = node_shared.define_method_on(rt, class, "abort", abort_static, 0, state, false);
-    _ = node_shared.define_method_on(rt, class, "timeout", timeout_static, 1, state, false);
-    _ = node_shared.define_method_on(rt, class, "any", any_static, 1, state, false);
+    node_shared.define_kept_method(rt, class, "abort", abort_static, 0, state, false, @src());
+    node_shared.define_kept_method(rt, class, "timeout", timeout_static, 1, state, false, @src());
+    node_shared.define_kept_method(rt, class, "any", any_static, 1, state, false, @src());
     return class;
 }
 
@@ -920,7 +920,7 @@ pub fn create_abort_controller_class(rt: *Runtime, state: Value) Thrown!Value {
     const class = node_shared.create_class(rt, construct_abort_controller, "AbortController", 0, prototype, 0, state);
     node_shared.state_set(rt, state, "AbortController", class);
     node_shared.define_accessor_on(rt, prototype, "signal", signal_getter, null, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "abort", controller_abort, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "abort", controller_abort, 0, state, true, @src());
     try define_symbol_method(rt, state, prototype, "customInspectSymbol", controller_inspect, 2);
     node_shared.define_tag(rt, prototype, "AbortController");
     try define_symbol_method(rt, state, class, "kMakeTransferable", make_transferable, 0);

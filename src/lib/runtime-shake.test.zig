@@ -175,3 +175,88 @@ test "a relocation out of an instruction's reach is an error" {
     const relocation = runtime_pack.node_relocations_of(&pack, start)[0];
     try testing.expectError(error.RelocationOutOfRange, runtime_shake.relocation_patch(&image, start, relocation, 0x400000));
 }
+
+//
+// Packs an object whose jsn_runtime_start refers to the slots of four members, push, length,
+// @@iterator and unused, to the marker of Symbol.iterator and to the primordial's name
+// ArrayPrototypeGetLength, with a marker of the global Array, and shakes it with `names` as the
+// program's names, returning whether each member's code was kept.
+//
+fn shake_members(names: runtime_shake.ProgramNames) ![4]bool {
+    const gpa = testing.allocator;
+    const code = [_]u8{0x90} ** 16;
+    const slot = [_]u8{0} ** 8;
+    const code_flags = pack_runtime_test.code_flags;
+    const slot_flags = pack_runtime.SHF_ALLOC | pack_runtime.SHF_WRITE;
+    const object = try pack_runtime_test.build_object(gpa, .x86_64, &.{
+        .{ .name = ".text.jsn_runtime_start", .flags = code_flags, .bytes = &code, .alignment = 16 },
+        .{ .name = ".text.push_body", .flags = code_flags, .bytes = &code, .alignment = 16 },
+        .{ .name = ".text.length_body", .flags = code_flags, .bytes = &code, .alignment = 16 },
+        .{ .name = ".text.iterator_body", .flags = code_flags, .bytes = &code, .alignment = 16 },
+        .{ .name = ".text.unused_body", .flags = code_flags, .bytes = &code, .alignment = 16 },
+        .{ .name = ".data.rel.ro.jsn_weak.member.push:1", .flags = slot_flags, .bytes = &slot, .alignment = 8 },
+        .{ .name = ".data.rel.ro.jsn_weak.member.length:2", .flags = slot_flags, .bytes = &slot, .alignment = 8 },
+        .{ .name = ".data.rel.ro.jsn_weak.member.@@iterator:3", .flags = slot_flags, .bytes = &slot, .alignment = 8 },
+        .{ .name = ".data.rel.ro.jsn_weak.member.unused:4", .flags = slot_flags, .bytes = &slot, .alignment = 8 },
+        .{ .name = ".rodata.jsn_symbol_marker.iterator", .flags = pack_runtime_test.rodata_flags, .bytes = "\x03", .alignment = 1 },
+        .{ .name = ".rodata.jsn_area_array", .flags = pack_runtime_test.rodata_flags, .bytes = "\x00", .alignment = 1 },
+        .{ .name = ".rodata.str1.1", .flags = pack_runtime_test.string_flags, .bytes = "ArrayPrototypeGetLength\x00", .entry_size = 1 },
+    }, &.{
+        .{ .name = "jsn_runtime_start", .section = 1 },
+        .{ .name = "push_body", .section = 2, .binding = 0 },
+        .{ .name = "length_body", .section = 3, .binding = 0 },
+        .{ .name = "iterator_body", .section = 4, .binding = 0 },
+        .{ .name = "unused_body", .section = 5, .binding = 0 },
+        .{ .name = "push_slot", .section = 6, .binding = 0, .kind = 1 },
+        .{ .name = "length_slot", .section = 7, .binding = 0, .kind = 1 },
+        .{ .name = "iterator_slot", .section = 8, .binding = 0, .kind = 1 },
+        .{ .name = "unused_slot", .section = 9, .binding = 0, .kind = 1 },
+        .{ .name = "jsn_symbol_iterator", .section = 10, .kind = 1 },
+        .{ .name = "jsn_global_Array", .section = 11, .kind = 1 },
+        .{ .name = "", .section = 12, .binding = 0, .kind = pack_runtime.STT_SECTION },
+    }, &.{
+        // jsn_runtime_start, as an install, refers to each slot, names the marker of
+        // Symbol.iterator, as runtime_state.well_known_symbol does, and leas the string.
+        .{ .section = 1, .offset = 0, .type = pack_runtime.R_X86_64_PC32, .symbol = 6, .addend = -4 },
+        .{ .section = 1, .offset = 4, .type = pack_runtime.R_X86_64_PC32, .symbol = 7, .addend = -4 },
+        .{ .section = 1, .offset = 8, .type = pack_runtime.R_X86_64_PC32, .symbol = 8, .addend = -4 },
+        .{ .section = 1, .offset = 12, .type = pack_runtime.R_X86_64_PC32, .symbol = 9, .addend = -4 },
+        .{ .section = 1, .offset = 12, .type = pack_runtime.R_X86_64_NONE, .symbol = 10 },
+        .{ .section = 1, .offset = 2, .type = pack_runtime.R_X86_64_PC32, .symbol = 12, .addend = -4 },
+        // Each slot holds its body's address.
+        .{ .section = 6, .offset = 0, .type = pack_runtime.R_X86_64_64, .symbol = 2 },
+        .{ .section = 7, .offset = 0, .type = pack_runtime.R_X86_64_64, .symbol = 3 },
+        .{ .section = 8, .offset = 0, .type = pack_runtime.R_X86_64_64, .symbol = 4 },
+        .{ .section = 9, .offset = 0, .type = pack_runtime.R_X86_64_64, .symbol = 5 },
+    });
+    defer gpa.free(object);
+    var problem: pack_runtime.Problem = .{};
+    const bytes = try pack_runtime.pack_object(gpa, object, &problem);
+    defer gpa.free(bytes);
+    var pack: runtime_pack.RuntimePack = undefined;
+    try runtime_pack.read_runtime_pack(bytes, &pack);
+    const start = pack.symbols[runtime_pack.find_symbol(&pack, "jsn_runtime_start").?].node;
+
+    var image: runtime_image.RuntimeImage = undefined;
+    try runtime_shake.shake_runtime_with_names(gpa, &pack, &.{start}, names, pack.page_size, &image, null);
+    defer runtime_shake.free_shaken_image(gpa, &image);
+    var kept: [4]bool = undefined;
+    for ([_][]const u8{ ".text.push_body", ".text.length_body", ".text.iterator_body", ".text.unused_body" }, &kept) |name, *is_kept| {
+        var found: ?usize = null;
+        for (0..pack.node_size.len) |node| {
+            if (std.mem.eql(u8, runtime_pack.node_name_of(&pack, @intCast(node)), name)) found = node;
+        }
+        is_kept.* = image.node_addresses[found.?] != runtime_image.not_kept;
+    }
+    return kept;
+}
+
+test "a member is kept when the program names it, a primordial's name names it or its symbol's marker is reached" {
+    // push by the program's name, length by ArrayPrototypeGetLength, which starts with the
+    // global Array, and @@iterator by the marker of Symbol.iterator; nothing names unused.
+    try testing.expectEqual([4]bool{ true, true, true, false }, try shake_members(.{ .names = &.{"push"} }));
+    // Without the program's name, push is left out.
+    try testing.expectEqual([4]bool{ false, true, true, false }, try shake_members(.{}));
+    // A program that can name any property keeps every member.
+    try testing.expectEqual([4]bool{ true, true, true, true }, try shake_members(.{ .all = true }));
+}

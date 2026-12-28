@@ -425,8 +425,8 @@ pub fn create_lock_manager_class(rt: *Runtime, state: Value) Value {
         0,
         state,
     );
-    _ = node_shared.define_method_on(rt, prototype, "request", request_method, 2, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "query", query_method, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "request", request_method, 2, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "query", query_method, 0, state, true, @src());
     node_shared.define_tag(rt, prototype, "LockManager");
     assert(value_module.is_object(constructor));
     return constructor;

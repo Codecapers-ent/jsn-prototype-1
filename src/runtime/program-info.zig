@@ -47,6 +47,31 @@ pub const ProgramInfo = extern struct {
     // minus this.
     //
     linked_image_base: u64,
+
+    //
+    // The offset from this record of the table of functions that call sites read, or 0 when the
+    // program cannot read call sites (docs/call-sites.md). Each 24-byte entry holds the offset
+    // of a function's code from this record, its code size and frame size as u32s, then the
+    // offset of its FunctionInfo record from this record, in the order of the code.
+    //
+    call_site_functions_offset: u64 = 0,
+
+    //
+    // How many entries the table of functions has.
+    //
+    call_site_function_count: u64 = 0,
+
+    //
+    // The offset from this record of the table of call positions: each 16-byte entry holds the
+    // offset from this record of the code a source position marks, then its line and column as
+    // u32s, in the order of the code.
+    //
+    call_site_positions_offset: u64 = 0,
+
+    //
+    // How many entries the table of call positions has.
+    //
+    call_site_position_count: u64 = 0,
 };
 
 //
@@ -210,7 +235,7 @@ pub const ExportInfo = extern struct {
 };
 
 comptime {
-    assert(@sizeOf(ProgramInfo) == 6 * 8);
+    assert(@sizeOf(ProgramInfo) == 10 * 8);
     assert(@sizeOf(ModuleInfo) == 12 * 8);
     assert(@sizeOf(ExportInfo) == 5 * 8);
 }

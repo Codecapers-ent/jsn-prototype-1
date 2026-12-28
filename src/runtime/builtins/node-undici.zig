@@ -194,7 +194,7 @@ fn create_classes(rt: *Runtime, state: Value) Thrown!void {
     node_shared.state_set(rt, state, "legacyHandlers", try node_shared.make_weak_map(rt));
 
     const wrapper = try u.make_class(rt, state, construct_dispatcher1_wrapper, "Dispatcher1Wrapper", 1, dispatcher);
-    _ = node_shared.define_method_on(rt, wrapper, "wrapHandler", wrapper_wrap_handler, 1, state, false);
+    node_shared.define_kept_method(rt, wrapper, "wrapHandler", wrapper_wrap_handler, 1, state, false, @src());
     try u.method(rt, state, wrapper, "dispatch", wrapper_dispatch, 2);
     try u.getter(rt, state, wrapper, "webSocketOptions", wrapper_web_socket_options);
     try u.getter(rt, state, wrapper, "eventSourceOptions", wrapper_event_source_options);

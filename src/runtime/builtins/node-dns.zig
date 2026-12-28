@@ -3335,34 +3335,10 @@ pub fn make_resolver_class(rt: *Runtime, state: Value, promises: bool) Thrown!Va
         base,
         attribute.writable | attribute.configurable,
     );
-    _ = node_shared.define_method_on(rt, base_prototype, "cancel", cancel_body, 0, state, false);
-    _ = node_shared.define_method_on(
-        rt,
-        base_prototype,
-        "getServers",
-        get_servers_body,
-        0,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        base_prototype,
-        "setServers",
-        set_servers_body,
-        1,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        base_prototype,
-        "setLocalAddress",
-        set_local_address_body,
-        2,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, base_prototype, "cancel", cancel_body, 0, state, false, @src());
+    node_shared.define_kept_method(rt, base_prototype, "getServers", get_servers_body, 0, state, false, @src());
+    node_shared.define_kept_method(rt, base_prototype, "setServers", set_servers_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, base_prototype, "setLocalAddress", set_local_address_body, 2, state, false, @src());
     const prototype = object.create_object(rt, base_prototype);
     const resolver = node_shared.create_class(
         rt,

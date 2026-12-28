@@ -176,18 +176,18 @@ pub fn create_zlib_stream_classes(rt: *Runtime, state: Value) Thrown!void {
     const base = try make_function_class(rt, state, zlib_base_body, "ZlibBase", 4, transform);
     const base_prototype = try u.get(rt, base, "prototype");
     node_shared.define_accessor_on(rt, base_prototype, "_closed", base_closed, null, state, true);
-    _ = node_shared.define_method_on(rt, base_prototype, "reset", base_reset, 0, state, true);
-    _ = node_shared.define_method_on(rt, base_prototype, "_flush", base_flush_internal, 1, state, true);
-    _ = node_shared.define_method_on(rt, base_prototype, "_final", base_final, 1, state, true);
-    _ = node_shared.define_method_on(rt, base_prototype, "flush", base_flush, 2, state, true);
-    _ = node_shared.define_method_on(rt, base_prototype, "close", base_close, 1, state, true);
-    _ = node_shared.define_method_on(rt, base_prototype, "_destroy", base_destroy, 2, state, true);
-    _ = node_shared.define_method_on(rt, base_prototype, "_transform", base_transform, 3, state, true);
-    _ = node_shared.define_method_on(rt, base_prototype, "_processChunk", base_process_chunk, 3, state, true);
+    node_shared.define_kept_method(rt, base_prototype, "reset", base_reset, 0, state, true, @src());
+    node_shared.define_kept_method(rt, base_prototype, "_flush", base_flush_internal, 1, state, true, @src());
+    node_shared.define_kept_method(rt, base_prototype, "_final", base_final, 1, state, true, @src());
+    node_shared.define_kept_method(rt, base_prototype, "flush", base_flush, 2, state, true, @src());
+    node_shared.define_kept_method(rt, base_prototype, "close", base_close, 1, state, true, @src());
+    node_shared.define_kept_method(rt, base_prototype, "_destroy", base_destroy, 2, state, true, @src());
+    node_shared.define_kept_method(rt, base_prototype, "_transform", base_transform, 3, state, true, @src());
+    node_shared.define_kept_method(rt, base_prototype, "_processChunk", base_process_chunk, 3, state, true, @src());
     node_shared.state_set(rt, state, "ZlibBase", base);
 
     const zlib = try make_function_class(rt, state, zlib_body, "Zlib", 2, base);
-    _ = node_shared.define_method_on(rt, try u.get(rt, zlib, "prototype"), "params", zlib_params, 3, state, true);
+    node_shared.define_kept_method(rt, try u.get(rt, zlib, "prototype"), "params", zlib_params, 3, state, true, @src());
     node_shared.state_set(rt, state, "Zlib", zlib);
 
     inline for (zlib_classes) |class| {

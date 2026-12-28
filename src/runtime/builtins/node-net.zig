@@ -5806,37 +5806,13 @@ pub fn create_socket_class(rt: *Runtime, state: Value) Thrown!Value {
     define_accessor(rt, prototype, "remoteAddress", socket_remote_address_body, null, state, true);
     define_accessor(rt, prototype, "remoteFamily", socket_remote_family_body, null, state, true);
     define_accessor(rt, prototype, "remotePort", socket_remote_port_body, null, state, true);
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "_getsockname",
-        socket_getsockname_body,
-        0,
-        state,
-        true,
-    );
+    node_shared.define_kept_method(rt, prototype, "_getsockname", socket_getsockname_body, 0, state, true, @src());
     define_accessor(rt, prototype, "localAddress", socket_local_address_body, null, state, true);
     define_accessor(rt, prototype, "localPort", socket_local_port_body, null, state, true);
     define_accessor(rt, prototype, "localFamily", socket_local_family_body, null, state, true);
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "_writeGeneric",
-        socket_prototype_write_body,
-        4,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "_writev", socket_writev_body, 2, state, true);
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "_write",
-        socket_prototype_write_body,
-        3,
-        state,
-        true,
-    );
+    node_shared.define_kept_method(rt, prototype, "_writeGeneric", socket_prototype_write_body, 4, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "_writev", socket_writev_body, 2, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "_write", socket_prototype_write_body, 3, state, true, @src());
     define_accessor(
         rt,
         prototype,
@@ -5847,9 +5823,9 @@ pub fn create_socket_class(rt: *Runtime, state: Value) Thrown!Value {
         true,
     );
     define_accessor(rt, prototype, "bytesWritten", socket_bytes_written_body, null, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "connect", socket_connect_body, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "ref", socket_ref_body, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "unref", socket_unref_body, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "connect", socket_connect_body, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "ref", socket_ref_body, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "unref", socket_unref_body, 0, state, true, @src());
     define_accessor(
         rt,
         prototype,
@@ -6024,48 +6000,16 @@ pub fn create_server_class(rt: *Runtime, state: Value) Thrown!Value {
         emitter,
         state,
     );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "_listen2",
-        server_listen2_body,
-        6,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "listen", server_listen_body, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "_listen2", server_listen2_body, 6, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "listen", server_listen_body, 0, state, true, @src());
     define_accessor(rt, prototype, "listening", server_listening_body, null, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "address", server_address_body, 0, state, true);
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "getConnections",
-        server_get_connections_body,
-        1,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "close", server_close_body, 1, state, true);
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "_emitCloseIfDrained",
-        server_emit_close_body,
-        0,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "_setupWorker",
-        server_setup_worker_body,
-        1,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "ref", server_ref_body, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "unref", server_unref_body, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "address", server_address_body, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "getConnections", server_get_connections_body, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "close", server_close_body, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "_emitCloseIfDrained", server_emit_close_body, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "_setupWorker", server_setup_worker_body, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "ref", server_ref_body, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "unref", server_unref_body, 0, state, true, @src());
     assert(value_module.is_object(constructor));
     return constructor;
 }
@@ -6120,15 +6064,7 @@ pub fn create_block_list_class(rt: *Runtime, state: Value) Thrown!Value {
     }
     define_accessor(rt, prototype, "rules", block_list_rules_body, null, state, false);
     define_accessor(rt, prototype, "size", block_list_size_body, null, state, false);
-    _ = node_shared.define_method_on(
-        rt,
-        constructor,
-        "isBlockList",
-        block_list_is_block_list_body,
-        1,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, constructor, "isBlockList", block_list_is_block_list_body, 1, state, false, @src());
     const private_ranges = node_shared.make_array(rt);
     const range_texts = [_][]const u8{
         "10.0.0.0/8",    "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
@@ -6168,33 +6104,9 @@ pub fn create_socket_address_class(rt: *Runtime, state: Value) Thrown!Value {
     define_accessor(rt, prototype, "port", socket_address_port_body, null, state, false);
     define_accessor(rt, prototype, "family", socket_address_family_body, null, state, false);
     define_accessor(rt, prototype, "flowlabel", socket_address_flowlabel_body, null, state, false);
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "toJSON",
-        socket_address_to_json_body,
-        0,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        constructor,
-        "isSocketAddress",
-        socket_address_is_socket_address_body,
-        1,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        constructor,
-        "parse",
-        socket_address_parse_body,
-        1,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, prototype, "toJSON", socket_address_to_json_body, 0, state, false, @src());
+    node_shared.define_kept_method(rt, constructor, "isSocketAddress", socket_address_is_socket_address_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, constructor, "parse", socket_address_parse_body, 1, state, false, @src());
     assert(value_module.is_object(constructor));
     return constructor;
 }
@@ -6215,33 +6127,9 @@ pub fn create_bound_socket_class(rt: *Runtime, state: Value) Thrown!Value {
         0,
         state,
     );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "address",
-        bound_socket_address_body,
-        0,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "fd",
-        bound_socket_fd_body,
-        0,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "close",
-        bound_socket_close_body,
-        0,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, prototype, "address", bound_socket_address_body, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "fd", bound_socket_fd_body, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "close", bound_socket_close_body, 0, state, false, @src());
     define_accessor(rt, prototype, "isPipe", bound_socket_is_pipe_body, null, state, false);
     assert(value_module.is_object(constructor));
     return constructor;

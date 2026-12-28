@@ -108,8 +108,8 @@ pub fn create_websocket_class(rt: *Runtime, state: Value) Thrown!Value {
     const unref_key = symbol_builtins.registered_symbol(rt, string.string_from_latin1(rt, "nodejs.unref"));
     define_symbol_method(rt, state, prototype, ref_key, websocket_ref);
     define_symbol_method(rt, state, prototype, unref_key, websocket_unref);
-    _ = node_shared.define_method_on(rt, prototype, "close", websocket_close, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "send", websocket_send, 1, state, true);
+    node_shared.define_kept_method(rt, prototype, "close", websocket_close, 0, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "send", websocket_send, 1, state, true, @src());
     node_shared.define_accessor_on(rt, prototype, "readyState", get_ready_state, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "bufferedAmount", get_buffered_amount, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "url", get_url, null, state, true);

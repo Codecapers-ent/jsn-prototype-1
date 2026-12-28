@@ -856,6 +856,15 @@ pub const Runtime = struct {
     uncloneable_objects: Value = value_module.undefined_value,
 
     //
+    // The tables builtins/call-sites.zig keeps for V8's stack trace API, made the first time an
+    // error's call sites are captured: WeakMaps from an object to the array of its CallSites,
+    // and from a CallSite to the array of its data, and CallSite.prototype.
+    //
+    error_call_sites: Value = value_module.undefined_value,
+    call_site_data: Value = value_module.undefined_value,
+    call_site_prototype: Value = value_module.undefined_value,
+
+    //
     // The async context running now: a Map from AsyncLocalStorage instances to their
     // stores, or undefined for the empty context. async-context.zig captures and
     // restores it around timers, immediates, ticks, microtasks and promise reactions.

@@ -64,9 +64,9 @@ pub fn create_response_class(rt: *Runtime, state: Value) Thrown!Value {
     const prototype = object.create_plain_object(rt);
     const class = node_shared.create_class(rt, construct_response, "Response", 0, prototype, 0, state);
     node_shared.state_set(rt, state, "Response", class);
-    _ = node_shared.define_method_on(rt, class, "error", response_error, 0, state, true);
-    _ = node_shared.define_method_on(rt, class, "json", response_json, 1, state, true);
-    _ = node_shared.define_method_on(rt, class, "redirect", response_redirect, 1, state, true);
+    node_shared.define_kept_method(rt, class, "error", response_error, 0, state, true, @src());
+    node_shared.define_kept_method(rt, class, "json", response_json, 1, state, true, @src());
+    node_shared.define_kept_method(rt, class, "redirect", response_redirect, 1, state, true, @src());
     node_shared.define_accessor_on(rt, prototype, "type", get_type, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "url", get_url, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "redirected", get_redirected, null, state, true);
@@ -76,7 +76,7 @@ pub fn create_response_class(rt: *Runtime, state: Value) Thrown!Value {
     node_shared.define_accessor_on(rt, prototype, "headers", get_headers, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "body", get_body, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "bodyUsed", get_body_used, null, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "clone", response_clone, 0, state, true);
+    node_shared.define_kept_method(rt, prototype, "clone", response_clone, 0, state, true, @src());
     const custom_key = symbol_builtins.registered_symbol(rt, string.string_from_latin1(rt, "nodejs.util.inspect.custom"));
     const custom = define.create_function(rt, response_inspect, define.symbol_function_name(rt, custom_key, ""), 2);
     define.slots_of(custom)[0] = state;

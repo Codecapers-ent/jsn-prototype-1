@@ -848,15 +848,7 @@ pub fn create_assertion_error(rt: *Runtime, state: Value) Thrown!void {
         error_constructor(rt),
         state,
     );
-    _ = node_shared.define_method_on(
-        rt,
-        prototype,
-        "toString",
-        assertion_error_to_string,
-        0,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, prototype, "toString", assertion_error_to_string, 0, state, false, @src());
     // [inspect.custom](recurseTimes, ctx): inspect.custom is the registered symbol
     // nodejs.util.inspect.custom.
     const custom_key = symbol_builtins.registered_symbol(

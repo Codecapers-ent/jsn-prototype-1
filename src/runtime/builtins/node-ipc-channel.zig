@@ -124,10 +124,10 @@ pub fn create_control_class(rt: *Runtime, shared: Value) Thrown!Value {
         emitter,
         shared,
     );
-    _ = node_shared.define_method_on(rt, prototype, "refCounted", control_ref_counted_body, 0, shared, false);
-    _ = node_shared.define_method_on(rt, prototype, "unrefCounted", control_unref_counted_body, 0, shared, false);
-    _ = node_shared.define_method_on(rt, prototype, "ref", control_ref_body, 0, shared, false);
-    _ = node_shared.define_method_on(rt, prototype, "unref", control_unref_body, 0, shared, false);
+    node_shared.define_kept_method(rt, prototype, "refCounted", control_ref_counted_body, 0, shared, false, @src());
+    node_shared.define_kept_method(rt, prototype, "unrefCounted", control_unref_counted_body, 0, shared, false, @src());
+    node_shared.define_kept_method(rt, prototype, "ref", control_ref_body, 0, shared, false, @src());
+    node_shared.define_kept_method(rt, prototype, "unref", control_unref_body, 0, shared, false, @src());
     node_shared.define_accessor_on(rt, prototype, "fd", control_fd_body, null, shared, false);
     assert(value_module.is_object(constructor));
     return constructor;

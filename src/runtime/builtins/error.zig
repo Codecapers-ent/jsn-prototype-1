@@ -290,7 +290,7 @@ pub fn capture_stack_trace(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!value_module.is_object(target)) {
         return errors.throw_invalid_argument_type(rt, "targetObject", "object", target);
     }
-    try errors.install_stack(rt, target);
+    try errors.install_stack_skipping(rt, target, argument(call, 1));
     return undefined_value;
 }
 
@@ -310,6 +310,10 @@ pub fn stack_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!value_module.is_object(call.this)) {
         return undefined_value;
     }
+    if (try errors.prepared_stack(rt, call.this)) |prepared| {
+        errors.set_stack_value(rt, call.this, prepared);
+        return prepared;
+    }
     const stack = try errors.stack_text(rt, call.this);
     errors.set_stack_value(rt, call.this, stack);
     return stack;
@@ -322,6 +326,10 @@ pub fn stack_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn stack_header_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!value_module.is_object(call.this)) {
         return undefined_value;
+    }
+    if (try errors.prepared_stack(rt, call.this)) |prepared| {
+        errors.set_stack_value(rt, call.this, prepared);
+        return prepared;
     }
     const stack = try errors.stack_header_text(rt, call.this);
     errors.set_stack_value(rt, call.this, stack);

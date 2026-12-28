@@ -6168,16 +6168,8 @@ pub fn create_crypto_classes(rt: *Runtime, state: Value) Thrown!void {
     );
     const key_prototype = try property(rt, key_class, "prototype");
     node_shared.define_accessor_on(rt, key_prototype, "type", key_type_body, null, state, false);
-    _ = node_shared.define_method_on(
-        rt,
-        key_prototype,
-        "toCryptoKey",
-        key_to_crypto_key_body,
-        3,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(rt, key_prototype, "equals", key_equals_body, 1, state, false);
+    node_shared.define_kept_method(rt, key_prototype, "toCryptoKey", key_to_crypto_key_body, 3, state, false, @src());
+    node_shared.define_kept_method(rt, key_prototype, "equals", key_equals_body, 1, state, false, @src());
     node_shared.define_tag(rt, key_prototype, "KeyObject");
     _ = node_shared.define_static_method(rt, key_class, "from", key_object_from_body, 1, state);
     const secret_class = try make_class(
@@ -6199,15 +6191,7 @@ pub fn create_crypto_classes(rt: *Runtime, state: Value) Thrown!void {
         state,
         false,
     );
-    _ = node_shared.define_method_on(
-        rt,
-        secret_prototype,
-        "export",
-        key_export_body,
-        1,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, secret_prototype, "export", key_export_body, 1, state, false, @src());
 
     const crypto_key_class = try make_class(
         rt,
@@ -6267,159 +6251,23 @@ pub fn create_crypto_classes(rt: *Runtime, state: Value) Thrown!void {
         undefined_value,
     );
     const subtle_prototype = try property(rt, subtle_class, "prototype");
-    _ = node_shared.define_method_on(
-        rt,
-        subtle_prototype,
-        "encrypt",
-        subtle_encrypt_body,
-        3,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        subtle_prototype,
-        "decrypt",
-        subtle_decrypt_body,
-        3,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        subtle_prototype,
-        "sign",
-        subtle_sign_body,
-        3,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        subtle_prototype,
-        "verify",
-        subtle_verify_body,
-        4,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        subtle_prototype,
-        "digest",
-        subtle_digest_body,
-        2,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        subtle_prototype,
-        "generateKey",
-        subtle_generate_key_body,
-        3,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        subtle_prototype,
-        "deriveKey",
-        subtle_derive_key_body,
-        5,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        subtle_prototype,
-        "deriveBits",
-        subtle_derive_bits_body,
-        2,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        subtle_prototype,
-        "importKey",
-        subtle_import_key_body,
-        5,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        subtle_prototype,
-        "exportKey",
-        subtle_export_key_body,
-        2,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        subtle_prototype,
-        "wrapKey",
-        subtle_wrap_key_body,
-        4,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        subtle_prototype,
-        "unwrapKey",
-        subtle_unwrap_key_body,
-        7,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        subtle_prototype,
-        "getPublicKey",
-        subtle_not_supported_body,
-        2,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        subtle_prototype,
-        "encapsulateBits",
-        subtle_not_supported_body,
-        2,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        subtle_prototype,
-        "encapsulateKey",
-        subtle_not_supported_body,
-        5,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        subtle_prototype,
-        "decapsulateBits",
-        subtle_not_supported_body,
-        3,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        subtle_prototype,
-        "decapsulateKey",
-        subtle_not_supported_body,
-        6,
-        state,
-        true,
-    );
+    node_shared.define_kept_method(rt, subtle_prototype, "encrypt", subtle_encrypt_body, 3, state, true, @src());
+    node_shared.define_kept_method(rt, subtle_prototype, "decrypt", subtle_decrypt_body, 3, state, true, @src());
+    node_shared.define_kept_method(rt, subtle_prototype, "sign", subtle_sign_body, 3, state, true, @src());
+    node_shared.define_kept_method(rt, subtle_prototype, "verify", subtle_verify_body, 4, state, true, @src());
+    node_shared.define_kept_method(rt, subtle_prototype, "digest", subtle_digest_body, 2, state, true, @src());
+    node_shared.define_kept_method(rt, subtle_prototype, "generateKey", subtle_generate_key_body, 3, state, true, @src());
+    node_shared.define_kept_method(rt, subtle_prototype, "deriveKey", subtle_derive_key_body, 5, state, true, @src());
+    node_shared.define_kept_method(rt, subtle_prototype, "deriveBits", subtle_derive_bits_body, 2, state, true, @src());
+    node_shared.define_kept_method(rt, subtle_prototype, "importKey", subtle_import_key_body, 5, state, true, @src());
+    node_shared.define_kept_method(rt, subtle_prototype, "exportKey", subtle_export_key_body, 2, state, true, @src());
+    node_shared.define_kept_method(rt, subtle_prototype, "wrapKey", subtle_wrap_key_body, 4, state, true, @src());
+    node_shared.define_kept_method(rt, subtle_prototype, "unwrapKey", subtle_unwrap_key_body, 7, state, true, @src());
+    node_shared.define_kept_method(rt, subtle_prototype, "getPublicKey", subtle_not_supported_body, 2, state, true, @src());
+    node_shared.define_kept_method(rt, subtle_prototype, "encapsulateBits", subtle_not_supported_body, 2, state, true, @src());
+    node_shared.define_kept_method(rt, subtle_prototype, "encapsulateKey", subtle_not_supported_body, 5, state, true, @src());
+    node_shared.define_kept_method(rt, subtle_prototype, "decapsulateBits", subtle_not_supported_body, 3, state, true, @src());
+    node_shared.define_kept_method(rt, subtle_prototype, "decapsulateKey", subtle_not_supported_body, 6, state, true, @src());
     node_shared.define_tag(rt, subtle_prototype, "SubtleCrypto");
     _ = node_shared.define_static_method(
         rt,
@@ -6451,24 +6299,8 @@ pub fn create_crypto_classes(rt: *Runtime, state: Value) Thrown!void {
         state,
         true,
     );
-    _ = node_shared.define_method_on(
-        rt,
-        crypto_prototype,
-        "getRandomValues",
-        get_random_values_body,
-        1,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        crypto_prototype,
-        "randomUUID",
-        crypto_random_uuid_body,
-        0,
-        state,
-        true,
-    );
+    node_shared.define_kept_method(rt, crypto_prototype, "getRandomValues", get_random_values_body, 1, state, true, @src());
+    node_shared.define_kept_method(rt, crypto_prototype, "randomUUID", crypto_random_uuid_body, 0, state, true, @src());
     node_shared.define_tag(rt, crypto_prototype, "Crypto");
     const crypto = object.create_object(rt, crypto_prototype);
     node_shared.state_set(rt, state, "crypto", crypto);
@@ -6637,43 +6469,11 @@ pub fn create_stream_classes(rt: *Runtime, state: Value) Thrown!void {
         transform,
     );
     const hash_prototype = try property(rt, hash_class, "prototype");
-    _ = node_shared.define_method_on(rt, hash_prototype, "copy", hash_copy_body, 1, state, false);
-    _ = node_shared.define_method_on(
-        rt,
-        hash_prototype,
-        "_transform",
-        hash_transform_method_body,
-        3,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        hash_prototype,
-        "_flush",
-        hash_flush_method_body,
-        1,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        hash_prototype,
-        "update",
-        hash_update_body,
-        2,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        hash_prototype,
-        "digest",
-        hash_digest_body,
-        1,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, hash_prototype, "copy", hash_copy_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, hash_prototype, "_transform", hash_transform_method_body, 3, state, false, @src());
+    node_shared.define_kept_method(rt, hash_prototype, "_flush", hash_flush_method_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, hash_prototype, "update", hash_update_body, 2, state, false, @src());
+    node_shared.define_kept_method(rt, hash_prototype, "digest", hash_digest_body, 1, state, false, @src());
 
     const hmac_class = try make_class(
         rt,
@@ -6685,42 +6485,10 @@ pub fn create_stream_classes(rt: *Runtime, state: Value) Thrown!void {
         transform,
     );
     const hmac_prototype = try property(rt, hmac_class, "prototype");
-    _ = node_shared.define_method_on(
-        rt,
-        hmac_prototype,
-        "update",
-        hash_update_body,
-        2,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        hmac_prototype,
-        "digest",
-        hmac_digest_body,
-        1,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        hmac_prototype,
-        "_flush",
-        hash_flush_method_body,
-        1,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        hmac_prototype,
-        "_transform",
-        hash_transform_method_body,
-        3,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, hmac_prototype, "update", hash_update_body, 2, state, false, @src());
+    node_shared.define_kept_method(rt, hmac_prototype, "digest", hmac_digest_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, hmac_prototype, "_flush", hash_flush_method_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, hmac_prototype, "_transform", hash_transform_method_body, 3, state, false, @src());
 
     const cipher_class = try make_class(
         rt,
@@ -6732,69 +6500,13 @@ pub fn create_stream_classes(rt: *Runtime, state: Value) Thrown!void {
         transform,
     );
     const cipher_prototype = try property(rt, cipher_class, "prototype");
-    _ = node_shared.define_method_on(
-        rt,
-        cipher_prototype,
-        "_transform",
-        cipher_transform_method_body,
-        3,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        cipher_prototype,
-        "_flush",
-        cipher_flush_method_body,
-        1,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        cipher_prototype,
-        "update",
-        cipher_update_body,
-        3,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        cipher_prototype,
-        "final",
-        cipher_final_body,
-        1,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        cipher_prototype,
-        "setAutoPadding",
-        cipher_set_auto_padding_body,
-        1,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        cipher_prototype,
-        "getAuthTag",
-        cipher_get_auth_tag_body,
-        0,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        cipher_prototype,
-        "setAAD",
-        cipher_set_aad_body,
-        2,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, cipher_prototype, "_transform", cipher_transform_method_body, 3, state, false, @src());
+    node_shared.define_kept_method(rt, cipher_prototype, "_flush", cipher_flush_method_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, cipher_prototype, "update", cipher_update_body, 3, state, false, @src());
+    node_shared.define_kept_method(rt, cipher_prototype, "final", cipher_final_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, cipher_prototype, "setAutoPadding", cipher_set_auto_padding_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, cipher_prototype, "getAuthTag", cipher_get_auth_tag_body, 0, state, false, @src());
+    node_shared.define_kept_method(rt, cipher_prototype, "setAAD", cipher_set_aad_body, 2, state, false, @src());
 
     const decipher_class = try make_class(
         rt,
@@ -6806,69 +6518,13 @@ pub fn create_stream_classes(rt: *Runtime, state: Value) Thrown!void {
         transform,
     );
     const decipher_prototype = try property(rt, decipher_class, "prototype");
-    _ = node_shared.define_method_on(
-        rt,
-        decipher_prototype,
-        "_transform",
-        cipher_transform_method_body,
-        3,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        decipher_prototype,
-        "_flush",
-        cipher_flush_method_body,
-        1,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        decipher_prototype,
-        "update",
-        cipher_update_body,
-        3,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        decipher_prototype,
-        "final",
-        cipher_final_body,
-        1,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        decipher_prototype,
-        "setAutoPadding",
-        cipher_set_auto_padding_body,
-        1,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        decipher_prototype,
-        "setAuthTag",
-        cipher_set_auth_tag_body,
-        1,
-        state,
-        false,
-    );
-    _ = node_shared.define_method_on(
-        rt,
-        decipher_prototype,
-        "setAAD",
-        cipher_set_aad_body,
-        2,
-        state,
-        false,
-    );
+    node_shared.define_kept_method(rt, decipher_prototype, "_transform", cipher_transform_method_body, 3, state, false, @src());
+    node_shared.define_kept_method(rt, decipher_prototype, "_flush", cipher_flush_method_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, decipher_prototype, "update", cipher_update_body, 3, state, false, @src());
+    node_shared.define_kept_method(rt, decipher_prototype, "final", cipher_final_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, decipher_prototype, "setAutoPadding", cipher_set_auto_padding_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, decipher_prototype, "setAuthTag", cipher_set_auth_tag_body, 1, state, false, @src());
+    node_shared.define_kept_method(rt, decipher_prototype, "setAAD", cipher_set_aad_body, 2, state, false, @src());
 
     node_shared.state_set(
         rt,

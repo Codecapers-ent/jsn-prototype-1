@@ -541,9 +541,9 @@ pub fn make_interval_function(rt: *Runtime, state: Value) Value {
         attribute.writable,
     );
     define.slots_of(made)[0] = state;
-    _ = node_shared.define_method_on(rt, prototype, "next", interval_next, 1, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "return", interval_return, 1, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "throw", interval_throw, 1, state, false);
+    node_shared.define_kept_method(rt, prototype, "next", interval_next, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "return", interval_return, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "throw", interval_throw, 1, state, false, @src());
     node_shared.state_set(rt, state, "intervalPrototype", prototype);
     assert(value_module.is_object(made));
     return made;
@@ -929,8 +929,8 @@ pub fn make_scheduler(rt: *Runtime, state: Value) Thrown!Value {
         0,
         state,
     );
-    _ = node_shared.define_method_on(rt, prototype, "yield", scheduler_yield, 0, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "wait", scheduler_wait, 2, state, false);
+    node_shared.define_kept_method(rt, prototype, "yield", scheduler_yield, 0, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "wait", scheduler_wait, 2, state, false, @src());
     const scheduler = object.create_object(rt, prototype);
     const key = try node_shared.state_get(rt, state, "kScheduler");
     try object.set_property(rt, scheduler, key, value_module.true_value);

@@ -202,6 +202,8 @@ pub fn print_instruction(
     switch (instruction) {
         .label => |label| try out.print(gpa, "L{d}:\n", .{label}),
         .jump => |label| try out.print(gpa, "  jump L{d}\n", .{label}),
+        // A source position emits no code; the fixtures leave it out.
+        .source_position => {},
         .load_constant => |fields| try out.print(
             gpa,
             "  s{d} = 0x{x}\n",

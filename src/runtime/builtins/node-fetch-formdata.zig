@@ -42,12 +42,12 @@ pub fn create_form_data_class(rt: *Runtime, state: Value) Thrown!Value {
     const prototype = object.create_plain_object(rt);
     const class = node_shared.create_class(rt, construct_form_data, "FormData", 0, prototype, 0, state);
     node_shared.state_set(rt, state, "FormData", class);
-    _ = node_shared.define_method_on(rt, prototype, "append", form_data_append, 2, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "delete", form_data_delete, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "get", form_data_get, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "getAll", form_data_get_all, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "has", form_data_has, 1, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "set", form_data_set, 2, state, true);
+    node_shared.define_kept_method(rt, prototype, "append", form_data_append, 2, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "delete", form_data_delete, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "get", form_data_get, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "getAll", form_data_get_all, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "has", form_data_has, 1, state, true, @src());
+    node_shared.define_kept_method(rt, prototype, "set", form_data_set, 2, state, true, @src());
     const custom_key = symbol_builtins.registered_symbol(rt, string.string_from_latin1(rt, "nodejs.util.inspect.custom"));
     const custom = define.create_function(rt, form_data_inspect, define.symbol_function_name(rt, custom_key, ""), 2);
     define.slots_of(custom)[0] = state;

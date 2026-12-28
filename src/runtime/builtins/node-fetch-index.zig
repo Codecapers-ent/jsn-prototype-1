@@ -198,8 +198,8 @@ pub fn create_fetch(rt: *Runtime, state: Value) Thrown!Value {
     const prototype = object.create_object(rt, try get(rt, emitter, "prototype"));
     const class = node_shared.create_class(rt, construct_fetch, "Fetch", 1, prototype, emitter, state);
     node_shared.state_set(rt, state, "Fetch", class);
-    _ = node_shared.define_method_on(rt, prototype, "terminate", fetch_terminate, 1, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "abort", fetch_abort, 1, state, false);
+    node_shared.define_kept_method(rt, prototype, "terminate", fetch_terminate, 1, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "abort", fetch_abort, 1, state, false, @src());
     const performance = try node_shared.read_global(rt, "performance");
     node_shared.state_set(rt, state, "markResourceTiming", try get(rt, performance, "markResourceTiming"));
     const made = node_shared.make_plain_function(rt, global_fetch, "fetch", 1, state);
@@ -2838,8 +2838,8 @@ pub fn create_inflate_class(rt: *Runtime, state: Value) Thrown!void {
     const transform = try held(rt, state, "Transform");
     const prototype = object.create_object(rt, try get(rt, transform, "prototype"));
     const class = node_shared.create_class(rt, construct_inflate, "InflateStream", 1, prototype, transform, state);
-    _ = node_shared.define_method_on(rt, prototype, "_transform", inflate_transform, 3, state, false);
-    _ = node_shared.define_method_on(rt, prototype, "_final", inflate_final, 1, state, false);
+    node_shared.define_kept_method(rt, prototype, "_transform", inflate_transform, 3, state, false, @src());
+    node_shared.define_kept_method(rt, prototype, "_final", inflate_final, 1, state, false, @src());
     node_shared.state_set(rt, state, "InflateStream", class);
     node_shared.state_set(rt, state, "inflateOptions", try node_shared.make_weak_map(rt));
 }
