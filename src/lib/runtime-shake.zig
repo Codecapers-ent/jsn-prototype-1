@@ -612,6 +612,13 @@ const Walk = struct {
     // not_kept, and keeps those whose slot is kept.
     //
     fn make_live(walk: *Walk, name: []const u8, by: u32) Allocator.Error!void {
+        // A name that is no member's, no well-known symbol member's and no primordial's names
+        // nothing, so it is passed over without being kept in `named`: a program's string
+        // constants are most of the names, a million in a large program, and keeping each took
+        // tens of megabytes.
+        const may_name_symbol = !std.mem.startsWith(u8, name, symbol_member_prefix) and walk.members.symbol_member(name) != null;
+        const may_be_primordial = name.len > 1 and std.ascii.isUpper(name[0]);
+        if (!may_name_symbol and !may_be_primordial and !walk.members.slots.contains(name)) return;
         const seen = try walk.named.getOrPut(walk.gpa, name);
         if (seen.found_existing) return;
         // A name that is a well-known symbol's, as `iterator` in `Symbol.iterator`, names the
