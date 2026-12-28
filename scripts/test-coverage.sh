@@ -19,6 +19,14 @@ fi
 repository_root=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$1"
 report_directory=$(cd "$1" && pwd)
+#
+# kcov keeps a report for each build of a binary it measures, in a folder named after the build,
+# and --merge counts every one of them, so the reports of earlier builds would count lines that the
+# code no longer has. Each run starts with none, so a local run counts the same lines as CI, which
+# starts from an empty folder.
+#
+rm -rf -- "${report_directory:?}/unit-tests" "${report_directory:?}/runtime-tests" \
+  "${report_directory:?}/compiler" "${report_directory:?}/measure" "${report_directory:?}/merged"
 
 zig build --build-file "$repository_root/build.zig"
 
