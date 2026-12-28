@@ -4,6 +4,27 @@ A JavaScript/TypeScript to native compiler for all platforms aiming for compatib
 
 jsn is a compiler, written in Zig, that compiles the whole of JavaScript, as ECMAScript 2025 defines it for modules, to native executables for Linux or macOS on x86_64 or aarch64 (64-bit Arm), or for Windows on x86_64. Each executable holds the program as machine code and the jsn runtime, written in Zig, which gives the program its garbage-collected values, objects, built-ins, promises and event loop. The program runs as machine code from start to end, never interpreted and with no bytecode virtual machine. [docs/language.md](docs/language.md) defines the language and [docs/how-it-works.md](docs/how-it-works.md) explains how jsn compiles it.
 
+## What jsn does
+
+```sh
+jsn run main.ts           # run a program
+jsn run main.ts --watch   # run it again on each change
+jsn main.ts app           # build an executable
+jsn test                  # run the tests
+jsn fmt                   # format the code
+jsn add zod               # add a package
+```
+
+- **Runs programs directly.** [`jsn run`](docs/run.md) starts a JavaScript or TypeScript program as fast as Node.js or Bun does, with live reload, and runs the scripts in `package.json`, across a whole workspace with `--filter`.
+- **Builds executables.** Each is one native file that needs nothing else to run, for any of the [platforms](#platforms).
+- **Manages packages.** [`jsn install`](docs/package-manager.md) works as Bun's package manager does, with workspaces and the same lockfile.
+- **Tests.** [`jsn test`](docs/test-runner.md) runs tests written for Jest, Vitest, Mocha, Bun or `node:test`, in parallel, with easy mocking of modules.
+- **Formats.** [`jsn fmt`](docs/formatter.md) gives the same output as Prettier.
+- **Explains mistakes.** [Errors](docs/errors.md) show the code, say what is wrong and suggest a fix, and errors at run time have a readable call stack.
+- **Imports data.** JSON, YAML, TOML, CSV and other [data files](docs/data-imports.md) can be imported as values.
+- **Runs threads.** [`jsn:threads`](docs/threads.md) runs functions on several processor cores, protected from each other, with channels between them.
+- **Needs no configuration.** Everything above works in a folder that holds only source files. [docs/configuration.md](docs/configuration.md) lists what can be set.
+
 ## Compatibility
 
 jsn aims to run every program as Node.js v26 runs it, and to give Bun's standard library too. This is where it stands:
@@ -76,6 +97,24 @@ It needs Zig, node v26 and, on macOS, `brew install coreutils`, and says what is
 
 ## Use
 
+### Run a program
+
+```sh
+zig-out/bin/jsn run examples/hello.js
+```
+
+This compiles `examples/hello.js` and runs it at once, and it prints `Hello, world!`. Once jsn is [installed](#install), the command is `jsn run`.
+
+| Command | What it does | Explained in |
+| --- | --- | --- |
+| `jsn run <file or script>` | Runs a program, or a script of `package.json`. `--watch` runs a program again on each change, and `--filter` runs a script in several packages. | [docs/run.md](docs/run.md) |
+| `jsn test` | Runs the tests. | [docs/test-runner.md](docs/test-runner.md) |
+| `jsn fmt` | Formats the code. | [docs/formatter.md](docs/formatter.md) |
+| `jsn install`, `jsn add`, `jsn remove`, `jsn update` and more | Manages packages. | [docs/package-manager.md](docs/package-manager.md) |
+| `jsn <source.js> <executable>` | Builds an executable. | [Build an executable](#build-an-executable) |
+
+### Build an executable
+
 The first command compiles `examples/hello.js` to the executable `zig-out/hello`. The second command runs it, and it prints `Hello, world!`.
 
 ```sh
@@ -99,7 +138,7 @@ zig-out/bin/jsn --parse examples/syntax/classes.js
 ```
 
 ```
-jsn [--parallel <count>] [--target <target>] [--timings] [--runtime-parts] <source.js> <executable>
+jsn [--parallel <count>] [--target <target>] [--error-format <format>] [--timings] [--runtime-parts] <source.js> <executable>
 jsn --parse <source.js>
 ```
 
@@ -107,13 +146,14 @@ jsn --parse <source.js>
 | --- | --- | --- |
 | `--parallel <count>` | No | The most files to load at once, a whole number from 1 to 256. The default is 10. The executable is the same whatever the count. |
 | `--target <target>` | No | The platform to write the executable for, one of the targets in [Platforms](#platforms). The default is the platform jsn runs on. |
+| `--error-format <format>` | No | `full`, the default, prints each error with the code it is in. `short` prints each on one line, as `<file>:<line>:<column>: <message>`. |
 | `--timings` | No | Prints how long each stage of the compile took on standard error once the executable is written: loading (reading, parsing, lowering and making the machine code of every module), resolving, laying out, generating, freeing and writing, then the total. |
 | `--runtime-parts` | No | Prints, on standard output, each part of the runtime the executable holds, the largest first: its size in bytes, its name and why it is there, the chain of references back to the runtime function the program's code calls and the module that calls it, or to `jsn_runtime_start`, which starts every program. A part is a function, a piece of data or a string of the runtime; the linker leaves out every part the program cannot reach ([docs/tree-shaking.md](docs/tree-shaking.md)). |
 | `--parse` | No | Parses `<source.js>` alone and prints its syntax tree to standard output, instead of compiling. It takes no other option and no `<executable>`. |
-| `<source.js>` | Yes | The entry module of the jsn program to compile, or the file to parse with `--parse`. |
+| `<source.js>` | Yes | The entry module of the jsn program to compile, or the file to parse with `--parse`. A file with the name of a command, such as `run`, needs its path: `./run`. |
 | `<executable>` | Yes, without `--parse` | The file to write the executable to. jsn sets its executable permission on Linux and macOS. On Windows, give the name an `.exe` ending to run it from the Command Prompt or PowerShell. Git Bash runs it without one. |
 
-jsn streams each source file and never holds a whole file in memory, so a file can be any size. A JSON module, and a module with an `await` that it reads again for its source lines, are the exceptions. It exits with code 0 when it writes the executable, 1 when a file cannot be read or written or the program has a syntax or link error, and 2 when the arguments are wrong, including a `--parallel` count that is not a whole number from 1 to 256 or a `--target` that is not in [Platforms](#platforms). An error in the program is printed as `<file>:<line>:<column>: <message>`, where `<file>` is the module the error is in.
+jsn streams each source file and never holds a whole file in memory, so a file can be any size. A JSON module, and a module with an `await` that it reads again for its source lines, are the exceptions. It exits with code 0 when it writes the executable, 1 when a file cannot be read or written or the program has a syntax or link error, and 2 when the arguments are wrong, including a `--parallel` count that is not a whole number from 1 to 256 or a `--target` that is not in [Platforms](#platforms). An error in the program is printed with its file, line and column and the code it is in, as [docs/errors.md](docs/errors.md) shows.
 
 ## Limitations
 
@@ -197,6 +237,11 @@ Node is the only reference: the smoke tests read no stored output, except the tw
 │   ├── language.md             Defines the language jsn compiles and its grammar in EBNF.
 │   ├── how-it-works.md         Explains how the compiler turns modules into an executable.
 │   ├── runtime.md              Explains the runtime linked into every executable.
+│   ├── run.md                  Explains jsn run: programs, live reload and package.json scripts.
+│   ├── package-manager.md      Explains the package manager and workspaces.
+│   ├── test-runner.md          Explains jsn test and mocking modules.
+│   ├── formatter.md            Explains jsn fmt.
+│   ├── future-features.md      Lists the planned features.
 │   ├── testing.md              Explains the unit, smoke, performance and compatibility tests.
 │   ├── compatibility.md        Explains how the compatibility checks measure jsn against node and Bun.
 │   ├── bun.md                  Explains the goal of giving Bun's standard library.

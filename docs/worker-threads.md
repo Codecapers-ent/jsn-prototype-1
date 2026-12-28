@@ -1,6 +1,6 @@
 # Workers, forks and threads
 
-jsn compiles a program ahead of time into one executable, and the runtime inside it is single-threaded: one `Runtime` holds the whole state of the program, its heap, its realm and its event loop. Every form of parallel work Node.js offers, `worker_threads`' `Worker`, `child_process.fork` and `node:cluster`, therefore runs as another process of the same executable, started with an environment variable that says which module it runs and with an IPC channel to its parent. No code is made or loaded at run time: every module a worker or a forked child runs is compiled into the executable beforehand.
+jsn compiles a program ahead of time into one executable. One `Runtime` holds the whole state of a thread of the program, its heap, its realm and its event loop. [threads.md](threads.md) explains the threads a program starts with `jsn:threads`. Every form of parallel work Node.js offers, `worker_threads`' `Worker`, `child_process.fork` and `node:cluster`, therefore runs as another process of the same executable, started with an environment variable that says which module it runs and with an IPC channel to its parent. No code is made or loaded at run time: every module a worker or a forked child runs is compiled into the executable beforehand.
 
 ```mermaid
 flowchart LR
@@ -64,7 +64,7 @@ Server handles are not shared between the primary and its workers, since the IPC
 
 ## Threads
 
-No part of jsn runs JavaScript on more than one thread. The runtime is built with `-fsingle-threaded`, and the event loop, the garbage collector and every built-in assume one thread. Work that node gives to libuv's thread pool, such as file system calls and `crypto.pbkdf2`, runs on the main thread when the event loop reaches it, and the compiler's own parallel stages run only while it compiles, never in a generated executable.
+Node.js's workers, forks and clusters are processes, and the threads of [`jsn:threads`](threads.md) run inside one process. Each thread has a `Runtime` of its own, and the event loop, the garbage collector and every built-in work on one `Runtime` alone. Work that node gives to libuv's thread pool, such as file system calls and `crypto.pbkdf2`, runs on the thread that asked for it when its event loop reaches it, and the compiler's own parallel stages run only while it compiles, never in a generated executable.
 
 ## Where the code is
 

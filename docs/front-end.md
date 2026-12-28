@@ -83,6 +83,10 @@ sequenceDiagram
 
 A path that ends in `.json` is read whole and wrapped as the module `export default (<the JSON text>\n);`, which the tokenizer and the parser then read like any other module. JSON text is a JavaScript expression with the same value, so nothing else in the compiler knows about JSON modules. Not every JavaScript expression is JSON, though: node reads a JSON module with JSON.parse, which refuses `{ a: 0 }`, so `json_text_error` in `compiler.zig` first reads the text with `std.json.Scanner`, skipping a byte order mark as node strips one, and a file that is not one JSON value is a syntax error at the place it stops being JSON, "This JSON module is not valid JSON, so it cannot be imported." One JSON key means something else in an object literal: JSON.parse makes a `"__proto__"` key an own property, but `"__proto__": v` in an object literal sets the object's prototype. So `json_module_bracket_proto_keys` writes each key whose value is `__proto__`, however it is escaped, as the computed key `["__proto__"]`, which defines an own property as JSON.parse does. `compiler.test.zig` checks both, and `examples/modules/json-modules` checks a `__proto__` key against node.
 
+### Other data files
+
+The other data files [data-imports.md](data-imports.md) lists, such as YAML and CSV, are read whole too, and the compiler parses each one when it loads it, so a mistake in one is reported as a compile error at its place in the file.
+
 ### Load order
 
 When every file is loaded, `__compile_load_order` in `compiler.zig` works out the program's `LoadPlan`: the modules that run, in load order, and the modules only `import()` or `require` reaches that cannot run. It walks the imports breadth first from the entry file, in the order each file declares them, with a file's static imports before the files its `import()` calls name. Workers finish in any order, but the modules are linked in this order, so the executable is the same byte for byte for any `--parallel` count.
@@ -241,7 +245,7 @@ When every module is lowered, `link_modules` in `module-linker.zig` runs on the 
 
 ## Errors
 
-Every stage reports a compile error the same way. The tokenizer and the parser fill in a `Diagnostic`, a `SourceLocation` (line and byte column, from 1) and a message, and return `error.InvalidSyntax`. The stages that work on every module at once fill in a `ModuleDiagnostic`, which adds the module's index in load order, and return `error.InvalidProgram`. The compiler prints `<file>:<line>:<column>: <message>`. Because load order fixes which error comes first, the same files always give the same error.
+Every stage reports a compile error the same way. The tokenizer and the parser fill in a `Diagnostic`, a `SourceLocation` (line and byte column, from 1) and a message, and return `error.InvalidSyntax`. The stages that work on every module at once fill in a `ModuleDiagnostic`, which adds the module's index in load order, and return `error.InvalidProgram`. The compiler prints each error with the code around its location, as [errors.md](errors.md) shows, or as `<file>:<line>:<column>: <message>` with `--error-format=short`. Because load order fixes the order of the errors, the same files always give the same errors.
 
 ## jsn --parse
 

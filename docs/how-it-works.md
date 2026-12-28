@@ -1,6 +1,6 @@
 # How jsn works
 
-jsn compiles a JavaScript program, written as ECMAScript 2025 modules, to one native executable. The executable holds the program's machine code and the jsn runtime, a Zig program that gives the compiled code its values, memory, built-ins and event loop. The program's code runs as machine code from start to end: the executable holds no interpreter and no bytecode. This doc explains how the compiler turns modules into machine code and how that code works with the runtime. [runtime.md](runtime.md) explains the runtime in detail, [testing.md](testing.md) explains the tests, and [compatibility.md](compatibility.md) how the compatibility checks measure jsn against node.
+jsn compiles a JavaScript program, written as ECMAScript 2025 modules, to one native executable. The executable holds the program's machine code and the jsn runtime, a Zig program that gives the compiled code its values, memory, built-ins and event loop. The program's code runs as machine code from start to end: the executable holds no interpreter and no bytecode. This doc explains how the compiler turns modules into machine code and how that code works with the runtime. [runtime.md](runtime.md) explains the runtime in detail, [run.md](run.md#how-it-starts-fast) explains how `jsn run` runs a program with the same compiler and no executable, compiling each file as the program reaches it, [testing.md](testing.md) explains the tests, and [compatibility.md](compatibility.md) how the compatibility checks measure jsn against node.
 
 ## The pipeline
 
@@ -101,6 +101,6 @@ For the same reason the `Function` constructors are not supported: `new Function
 
 ## Errors
 
-The tokenizer, the parser, scope analysis and the module linker report every error in the program the same way: a line and column in a module and a message. The compiler prints `<file>:<line>:<column>: <message>` and exits with code 1. When more than one module has an error, the compiler reports the error of the module that comes first in load order, and within that module the error that comes first in the file, so the same files always give the same error.
+The tokenizer, the parser, scope analysis and the module linker report every error in the program the same way: a line and column in a module and a message. The compiler prints each error with the code it is in, as [errors.md](errors.md) shows, and exits with code 1. It reports errors in load order, and within a module in the order of the file, so the same files always give the same errors.
 
-An error that happens when the program runs, such as a `TypeError`, is a JavaScript exception. An exception or a promise rejection that no code handles prints `Uncaught` and the value, the way Node prints it, to standard error, and the program exits with code 1.
+An error that happens when the program runs, such as a `TypeError`, is a JavaScript exception. An exception or a promise rejection that no code handles is printed to standard error with the code it came from and its call stack, as [errors.md](errors.md#errors-while-a-program-runs) shows, and the program exits with code 1.

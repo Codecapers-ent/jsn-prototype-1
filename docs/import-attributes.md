@@ -49,5 +49,6 @@ The attribute errors are node's own classes from `lib/internal/errors.js`, made 
 
 ## Things to know
 
+- The types of the other data files, such as `yaml` and `csv`, are in [data-imports.md](data-imports.md#naming-the-type).
 - Change the order of the checks only to follow V8 or node: the tests in `language/expressions/dynamic-import/import-attributes` of the JavaScript conformance checklist, and the example, check it.
 - A new format with its own type, such as `text`, needs an entry in `ValidType` and in `valid_type_of`, and its job key in `has_job`.

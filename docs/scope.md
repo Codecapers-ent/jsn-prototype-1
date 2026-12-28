@@ -8,8 +8,17 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 
 - ✅ Compiling a program of ES modules to one native executable, ahead of time, with no interpreter or bytecode in the executable.
 - ✅ Executables for Linux and macOS on x86_64 and aarch64, and for Windows on x86_64.
-- ✅ The full grammar of ECMAScript 2025 for modules, with the early errors, reported as `<file>:<line>:<column>: <message>` on the line node reports. `jsn --parse` prints the same tree as acorn.
+- ✅ The full grammar of ECMAScript 2025 for modules, with the early errors, on the line node reports. `jsn --parse` prints the same tree as acorn.
 - ✅ Streaming source files of any size, and compiling modules in parallel.
+
+### The commands
+
+- [`jsn run`](run.md): running a program directly, started as fast as Node.js and Bun start it, with live reload, and running the scripts of `package.json`, across the packages of a workspace with `--filter`.
+- [`jsn install`, `jsn add` and the rest](package-manager.md): the package manager and workspaces, as Bun has them.
+- [`jsn test`](test-runner.md): the test runner, for tests written for Jest, Vitest, Mocha, Bun and `node:test`, with test files run in parallel and mocking of modules.
+- [`jsn fmt`](formatter.md): the code formatter, with Prettier's output.
+- [Errors](errors.md) that show the code and suggest a fix, with a call stack for errors at run time.
+- [No configuration](configuration.md) needed by any command.
 
 ### The language
 
@@ -41,6 +50,12 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ Dynamic `import()` of modules the compiler can see, and its rejections for a specifier that cannot be resolved and for a module that fails to load or to link, as [front-end.md](front-end.md#modules-that-cannot-run) explains.
 - ✅ Source phase imports, `import source name from "m"` and `import.source("m")`, which node v26 refuses for a JavaScript module with `ERR_SOURCE_PHASE_NOT_DEFINED`, as jsn does.
 - ✅ CommonJS modules, `require`, `module.exports` and `createRequire`, mixed freely with ES modules and JSON, in `.js`, `.mjs`, `.cjs` and `.json` files, with a `package.json`'s `"type"`, packages in `node_modules` with `"exports"` and `"imports"`, and the format of a `.js` file detected from its syntax, all decided at compile time, as [module-formats.md](module-formats.md) explains.
+
+- Imports of YAML, TOML, CSV, TSV, XML, JSON5, JSON with comments and text files as values, as [data-imports.md](data-imports.md) explains.
+
+### Threads
+
+- [`jsn:threads`](threads.md): threads with their own memory, channels between them and a `Mutex` for a shared value.
 
 ### Built-ins of ECMAScript 2025
 
@@ -99,7 +114,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `node:http`, with `createServer`, `Server`, `IncomingMessage`, `ServerResponse`, `ClientRequest`, `request`, `get`, `Agent`, `globalAgent`, `METHODS`, `STATUS_CODES` and the header checks, over `node:net`, as [http.md](http.md) explains. Proxying from the environment, the diagnostics channels and the performance hooks are not there yet, header and request timeouts run as socket idle timeouts, and the parser does not pause a socket for backpressure.
 - ✅ `node:https`, with `Agent`, `globalAgent`, `Server`, `createServer`, `get` and `request`, as [http.md](http.md) explains. TLS is [pending](#pending), so listening and connecting throw `ERR_NOT_IMPLEMENTED`, the server extends `http.Server` where node's extends `tls.Server`, and certificate material is stored without being checked.
 - ✅ `node:http2`, with `connect`, `createServer`, `Http2Server`, the session and stream classes, `Http2ServerRequest`, `Http2ServerResponse`, `constants`, `getDefaultSettings`, `getPackedSettings`, `getUnpackedSettings`, `performServerHandshake` and `sensitiveHeaders`, over plain-text TCP (h2c), as [http2.md](http2.md) explains. TLS is [pending](#pending), so `createSecureServer` is not there and `connect` to an `https:` authority throws `ERR_HTTP2_UNSUPPORTED_PROTOCOL`.
-- ✅ `node:os`, with the identity functions, the processor, memory and network readings, `userInfo`, the constants tables and process priority, as [node-modules.md](node-modules.md#nodejs) explains.
+- ✅ `node:os`, with the identity functions, the processor, memory and network readings, `userInfo`, the constants tables and process priority, as [node-modules.md](node-modules.md#nodeos) explains.
 - ✅ `node:path`, with `node:path/posix` and `node:path/win32`.
 - ✅ `node:perf_hooks`, the performance globals above as a module, with the histograms, as [perf-hooks.md](perf-hooks.md) explains.
 - ✅ `node:process`, the `process` global as a module.

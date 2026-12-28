@@ -11,7 +11,7 @@ The reference is Bun 1.4.5, the release [install-bun.sh](../scripts/install-bun.
 - what Bun adds to the global object, such as `HTMLRewriter`, the web `Worker`, `alert` and `Headers.prototype.toJSON`, to `process` and to `import.meta`;
 - importing `.toml`, `.yaml`, `.jsonc`, `.json5`, `.xml`, `.txt`, `.html` and `bun.lock` files, and a file by its path, as text or as a SQLite database.
 
-Bun's command line is not part of it: the package manager, the bundler, the `bun test` runner and macros are tools, not an API of a running program.
+Bun's command line is not part of this goal, because its commands are tools, not an API of a running program. jsn has its own commands that follow Bun's: [`jsn run`](run.md), the [package manager](package-manager.md), [`jsn test`](test-runner.md) and [`jsn fmt`](formatter.md). Bun's bundler and macros have no counterpart in jsn. The `bun:test` module that a test imports is part of the goal, and so are the imports of data files, which [data-imports.md](data-imports.md) explains.
 
 | Part | Checks |
 | --- | --- |

@@ -392,4 +392,5 @@ Each of these was settled one way here so that the docs agree. The maintainer ma
 - **Threads:** they are a new module, `jsn:threads`, beside `Worker`. The other way is to run `Worker` itself on threads and add nothing new.
 - **CSV values:** every value is a string, since a CSV file has no types. Turning `12` into a number would also turn a phone number or a postcode into one.
 - **`import()` with a name worked out at run time:** `jsn run` finds the same modules an executable does, so a program that runs also builds. It could load any file on disk instead, as Node.js does.
+- **`process.argv`:** under `jsn run` the program's arguments start at `argv[2]`, as in Node.js, and in an executable they start at `argv[1]`, as today. Giving executables a second entry too would make `argv.slice(2)` work in both.
 - **`.env` files:** jsn reads one only when `--env-file` names it, as Node.js does. Bun reads `.env` without being asked.

@@ -1032,7 +1032,7 @@ Program
 ## Modules
 
 - A module path in a static `import`, an `export ... from` or an `import()` names another file relative to the directory of the module that imports it, for example `"./greetings.js"` or `"../lib/greetings.js"`. The compiler reports an error when the file cannot be read, at the module path in the first import of that file in load order.
-- An import with `with { type: "json" }` imports a JSON file. Its default export is the parsed value.
+- An import with `with { type: "json" }` imports a JSON file. Its default export is the parsed value. YAML, TOML, CSV and other data files can be imported too, as [data-imports.md](data-imports.md) explains.
 - Each file is loaded once and evaluated once, however many modules import it and by whatever path. Two paths name the same file when they are the same after resolving their `.` and `..` segments.
 - Every module that a static import or an `import()` with a string literal names is compiled into the executable. An `import()` with any other specifier returns a rejected promise.
 - Imported bindings are live: an importer sees the exporter's current value. The compiler reports a `SyntaxError` for an import of a name the exporter does not export, or exports ambiguously through `export *`.
@@ -1054,4 +1054,4 @@ Program
 
 ## Errors
 
-Every compile error is printed as `<file>:<line>:<column>: <message>`, where `<file>` is the path of the module the error is in, relative to the directory the compiler runs in, with its `.` and `..` segments resolved. The first error stops the compile. When more than one module has an error, the compiler reports the error of the module that comes first in load order, and within that module the error that comes first in the file.
+Every compile error is printed with its file, line and column, a message and the code it is in, as [errors.md](errors.md) shows, or as `<file>:<line>:<column>: <message>` with `--error-format=short` and from `--parse`. `<file>` is the path of the module the error is in, relative to the directory the compiler runs in, with its `.` and `..` segments resolved. The compiler reports every error it finds, in load order, and within a module in the order of the file.

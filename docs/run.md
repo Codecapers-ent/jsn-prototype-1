@@ -13,7 +13,7 @@ jsn compiles the program to machine code and runs it, with no executable left be
 
 The program runs as it does in Node.js:
 
-- `process.argv` holds the path of `jsn`, the path of the file, then the program's arguments.
+- `process.argv` holds the path of `jsn`, the path of the file, then the program's arguments. An executable has no file to name, so its arguments start one place earlier, at `process.argv[1]`. `parseArgs()` from `node:util` finds the program's arguments in both.
 - It reads the terminal's input, gets its signals, and writes to its output directly.
 - `jsn run` exits with the program's exit code. A compile error gives exit code 1, before any of the program runs.
 
@@ -76,7 +76,7 @@ flowchart TD
 4. **The other files are compiled in the background.** Compiler threads work through them while the program runs, the ones it needs soonest first, so most stubs are ready when the program gets to them.
 5. **Compiled files are kept.** The cache is in the user's cache folder, and each entry belongs to the file's content, the version of jsn and the processor. An unchanged file is compiled once, for `jsn run` and `jsn test` alike.
 
-An executable that `jsn main.ts app` writes has none of this: every file is compiled ahead of time and it holds no compiler, as [how-it-works.md](how-it-works.md) explains. A program finds the same modules and gives the same results either way. An `import()` whose name is worked out at run time finds the files the program also names with a literal, in both, as [module-formats.md](module-formats.md#import-and-computed-specifiers) explains.
+An executable that `jsn main.ts app` writes has none of this: every file is compiled ahead of time and it holds no compiler, as [how-it-works.md](how-it-works.md) explains. A program finds the same modules and gives the same results either way, but for [`process.argv`](#run-a-program). An `import()` whose name is worked out at run time finds the files the program also names with a literal, in both, as [module-formats.md](module-formats.md#import-and-computed-specifiers) explains.
 
 ## package.json scripts
 

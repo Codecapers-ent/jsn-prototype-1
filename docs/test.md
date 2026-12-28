@@ -1,6 +1,6 @@
 # node:test
 
-`node:test` is implemented in Zig in `src/runtime/builtins/node-test.zig`, following `lib/test.js` and `lib/internal/test_runner/` from Node.js v26.15.0. [node-modules.md](node-modules.md) explains how built-in modules work in general.
+`node:test` is implemented in Zig in `src/runtime/builtins/node-test.zig`, following `lib/test.js` and `lib/internal/test_runner/` from Node.js v26.15.0. [node-modules.md](node-modules.md) explains how built-in modules work in general, and [test-runner.md](test-runner.md) explains `jsn test`, which finds a project's test files and runs them, `node:test`'s among them. This doc is about a program that uses the module by itself.
 
 ## How it runs
 

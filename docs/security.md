@@ -30,7 +30,7 @@ Code that runs from a string at run time (`eval`, the `Function` constructors) i
 
 **What it is.** Memory that several threads (agents) can share, and atomic operations on it.
 
-**Why it is a risk.** Shared memory with a thread that counts in a loop makes a very precise timer, which is what Spectre-style timing attacks need to read memory they should not see. Browsers only offer it on isolated pages for that reason. A jsn program runs on one agent, so today a `SharedArrayBuffer` is an ordinary buffer and the risk only grows if jsn ever adds workers.
+**Why it is a risk.** Shared memory with a thread that counts in a loop makes a very precise timer, which is what Spectre-style timing attacks need to read memory they should not see. Browsers only offer it on isolated pages for that reason. In a jsn program the threads of [`jsn:threads`](threads.md#shared-memory) can share one, so a program that runs code it doesn't trust should give it no threads. A `Worker` is a process of its own and shares none.
 
 **Where it is.** `src/runtime/typed-array-buffer.zig`, `src/runtime/builtins/typed-arrays.zig` and `src/runtime/builtins/atomics.zig`; [builtin-internals.md](builtin-internals.md) explains them.
 
