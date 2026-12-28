@@ -16,7 +16,7 @@ Each section says what the feature does, gives its commands and options, and end
 | [Test runner](#test-runner) | `jsn test` | [test-runner.md](test-runner.md) |
 | [Module mocking](#module-mocking) | `jest.mock`, `__mocks__` | [test-runner.md](test-runner.md#mocking-modules) |
 | [Threads](#threads) | `import { spawn } from "jsn:threads"` | [threads.md](threads.md) |
-| [Readable errors and call stacks](#readable-errors-and-call-stacks) | every command | [errors.md](errors.md) |
+| [Readable errors and call stacks](#readable-errors-and-call-stacks) | every command | [errors.md](errors.md), [error-handling.md](error-handling.md) |
 | [Importing data files](#importing-data-files) | `import rows from "./rows.csv"` | [data-imports.md](data-imports.md) |
 | [Zero configuration](#zero-configuration) | every command | [configuration.md](configuration.md) |
 
@@ -334,6 +334,29 @@ call stack, the latest call first:
 
 **Today:** jsn stops at the first compile error and prints it on one line. A compiled program doesn't record its call frames, so an error has no useful call stack. Recording them was put aside on 23 December 2026, as [HANDOVER.md](HANDOVER.md#dropped-to-pick-up-later) says, and this feature needs it.
 
+[error-handling.md](error-handling.md) explains how errors work inside. Most of it is the code as it is today: who finds an error, how a `Diagnostic` and a thrown value travel, uncaught errors and exit codes. These sections of it are the plan:
+
+- [What a compile error report holds](error-handling.md#what-a-compile-error-report-holds): today a `Diagnostic` holds a line, a column and a message.
+- [Several errors at once](error-handling.md#several-errors-at-once): today the first error ends the compile.
+- [Printing a compile error](error-handling.md#printing-a-compile-error): today `main.zig` prints the one-line form.
+- [Call stacks](error-handling.md#call-stacks): today every `stack` ends with the one line `at <anonymous>`.
+- [Printing an uncaught error](error-handling.md#printing-an-uncaught-error): today `report_uncaught` writes `Uncaught` and the value as `console.log` shows it, and `smoke_test_remove_crash_reports` looks for a line that starts with that word.
+- **Naming what was called.** A call of something that isn't a function gives `undefined is not a function` today, where node names it, `cart.totl is not a function`, so the message itself needs work too.
+- [Example messages](error-handling.md#example-messages), and the error examples that [How this fits with matching Node.js](error-handling.md#how-this-fits-with-matching-nodejs) and [Adding or changing an error](error-handling.md#adding-or-changing-an-error) describe.
+
+**This needs many example programs.** Good messages come from looking at real mistakes, so building this feature takes a large set of programs that each cause one error, with the report jsn must print beside each. They are written first, so that they are the specification of the messages, and then they are the tests:
+
+| Programs that cause | What they cover |
+| --- | --- |
+| Compile errors | Every message the compiler has, about 200, each made in the different ways people make it: brackets, quotes and commas left out, misspelt keywords and names, names declared twice, wrong imports, missing files and packages, `await` in the wrong place, TypeScript syntax, JSON, YAML and CSV files with mistakes, CommonJS and ES modules mixed up, and code jsn refuses, such as `eval`. |
+| Several compile errors | Mistakes in one file and in several, and one mistake that causes others, which must give one report. |
+| Run-time errors | Every kind of error the runtime throws: properties of `undefined` and `null`, calls of what isn't a function, names that aren't there, constants changed, bad arguments, invalid dates, lengths and JSON, recursion without an end, and the system's errors for files and the network. |
+| Errors the program throws | Error classes of its own, properties, a `cause`, an `AggregateError`, and values that aren't errors. |
+| Different call stacks | Calls through several files, methods, callbacks of built-in functions, `async` functions, generators, timers, event listeners, packages, workers and threads. |
+| Different ways to run | An executable with its source files and without them, `jsn run`, `jsn test`, output to a terminal and to a file. |
+
+`examples/syntax-errors` is a start, with 148 programs for the parser, but it checks only the line of each error. The reports are jsn's own, so they are stored with the programs, and node checks the rest: that it refuses the program too, on the same line, or ends with the same exit code, error name and message.
+
 ## Importing data files
 
 ```ts
@@ -388,6 +411,7 @@ Every command works in a folder that holds nothing but source files. jsn has no 
 Each of these was settled one way here so that the docs agree. The maintainer may want another:
 
 - **The lockfile:** jsn uses `bun.lock`. Its own `jsn.lock` would keep the two tools apart, but then a project could not use both.
+- **The bottom of a call stack:** node's `error.stack` ends with calls inside node's own loader, such as `at ModuleJob.run (node:internal/modules/esm/module_job:343:25)`. jsn has no such loader. The docs leave these lines out, which is a difference from node that needs the maintainer's word.
 - **Reload:** `--watch` restarts the program, as in Node.js and Bun. Swapping the changed code into the running program would keep its state, as `bun --hot` does.
 - **Threads:** they are a new module, `jsn:threads`, beside `Worker`. The other way is to run `Worker` itself on threads and add nothing new.
 - **CSV values:** every value is a string, since a CSV file has no types. Turning `12` into a number would also turn a phone number or a postcode into one.

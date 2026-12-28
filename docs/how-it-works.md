@@ -101,6 +101,6 @@ For the same reason the `Function` constructors are not supported: `new Function
 
 ## Errors
 
-The tokenizer, the parser, scope analysis and the module linker report every error in the program the same way: a line and column in a module and a message. The compiler prints each error with the code it is in, as [errors.md](errors.md) shows, and exits with code 1. It reports errors in load order, and within a module in the order of the file, so the same files always give the same errors.
+[error-handling.md](error-handling.md) explains errors in full, in the compiler and in the runtime. The tokenizer, the parser, the loader and the module linker report every error in the program the same way: a line and column in a module and a message. The compiler prints each error with the code it is in, as [errors.md](errors.md) shows, and exits with code 1. It reports errors in load order, and within a module in the order of the file, so the same files always give the same errors.
 
 An error that happens when the program runs, such as a `TypeError`, is a JavaScript exception. An exception or a promise rejection that no code handles is printed to standard error with the code it came from and its call stack, as [errors.md](errors.md#errors-while-a-program-runs) shows, and the program exits with code 1.

@@ -245,7 +245,7 @@ When every module is lowered, `link_modules` in `module-linker.zig` runs on the 
 
 ## Errors
 
-Every stage reports a compile error the same way. The tokenizer and the parser fill in a `Diagnostic`, a `SourceLocation` (line and byte column, from 1) and a message, and return `error.InvalidSyntax`. The stages that work on every module at once fill in a `ModuleDiagnostic`, which adds the module's index in load order, and return `error.InvalidProgram`. The compiler prints each error with the code around its location, as [errors.md](errors.md) shows, or as `<file>:<line>:<column>: <message>` with `--error-format=short`. Because load order fixes the order of the errors, the same files always give the same errors.
+[error-handling.md](error-handling.md) explains compile errors in full, with examples of what is printed. Every stage reports a compile error the same way. The tokenizer and the parser fill in a `Diagnostic`, a `SourceLocation` (line and byte column, from 1) and a message, and return `error.InvalidSyntax`. The stages that work on every module at once fill in a `ModuleDiagnostic`, which adds the module's index in load order, and return `error.InvalidProgram`. The compiler prints each error with the code around its location, as [errors.md](errors.md) shows, or as `<file>:<line>:<column>: <message>` with `--error-format=short`. Because load order fixes the order of the errors, the same files always give the same errors.
 
 ## jsn --parse
 

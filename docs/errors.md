@@ -1,6 +1,6 @@
 # Errors and call stacks
 
-An error from jsn says what went wrong, shows the code it is about, and suggests a fix when there is a likely one. The form is the same for a mistake the compiler finds and for an error while the program runs.
+An error from jsn says what went wrong, shows the code it is about, and suggests a fix when there is a likely one. The form is the same for a mistake the compiler finds and for an error while the program runs. [error-handling.md](error-handling.md) explains how it works inside, with [an example](error-handling.md#example-messages) of each kind of message.
 
 ## Compile errors
 
@@ -35,7 +35,7 @@ error: "price" is declared twice
 
 A mistake in a data file, such as a comma missing from a `.json` file, is shown the same way.
 
-jsn reports every error it finds in one go, in load order: the entry file's first, then those of the files it imports. A mistake that follows from another is left out, so each error is worth reading. The compiler writes no executable and exits with code 1.
+jsn reports every error it finds in one go, in load order: the entry file's first, then those of the files it imports. A mistake that follows from another is left out, so each error is worth reading. The last line counts them, such as `2 errors in 2 files. No executable was written.` jsn exits with code 1.
 
 ### On one line
 
@@ -84,7 +84,7 @@ An executable knows the function, file, line and column of each call. It holds n
 
 ## In the program
 
-`error.stack` is the text Node.js gives, line for line in the same form, because programs and packages read it. `error.message`, `error.name` and `error.code` are Node.js's too. Only the printed report is jsn's own.
+`error.stack` is text in the form Node.js gives, because programs and packages read it. `error.message`, `error.name` and `error.code` are Node.js's too. Only the printed report is jsn's own.
 
 `process.on("uncaughtException")` and `process.on("unhandledRejection")` work as in Node.js. A program that handles an error prints what it likes.
 
