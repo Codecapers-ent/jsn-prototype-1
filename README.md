@@ -25,6 +25,15 @@ jsn add zod               # add a package
 - **Runs threads.** [`jsn:threads`](docs/threads.md) runs functions on several processor cores, protected from each other, with channels between them.
 - **Needs no configuration.** Everything above works in a folder that holds only source files. [docs/configuration.md](docs/configuration.md) lists what can be set.
 
+## Getting started
+
+Each guide goes from getting jsn to a program of your own, built as an executable:
+
+- [New to jsn](docs/getting-started.md)
+- [For Node.js users](docs/getting-started-node.md)
+- [For Bun users](docs/getting-started-bun.md)
+- [For web developers](docs/getting-started-web.md)
+
 ## Compatibility
 
 jsn aims to run every program as Node.js v26 runs it, and to give Bun's standard library too. This is where it stands:
