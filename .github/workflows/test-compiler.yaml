@@ -243,15 +243,6 @@ jobs:
         run: scripts/install-typescript.sh
 
       #
-      # Checks every name that the type definitions of the Bun release scripts/install-bun.sh pins
-      # declare, and the behaviour checks in compat/bun, against that Bun, which the script
-      # fetches into tmp/bun, and writes the checklist to the run summary.
-      #
-      - name: Check Bun standard library compatibility
-        if: ${{ !cancelled() }}
-        run: scripts/check-compat-bun.sh zig-out/bin/jsn tmp/compat-bun
-
-      #
       # Runs every smoke test but test-targets, which writes executables for other platforms and
       # runs only by hand, as many at once as the runner has processors, and writes the overview to
       # the run summary.
@@ -821,9 +812,18 @@ jobs:
         run: scripts/install-typescript.sh
 
       #
+      # Checks every name that the type definitions of the Bun release scripts/install-bun.sh pins
+      # declare, and the behaviour checks in compat/bun, against that Bun, which the script
+      # fetches into tmp/bun, and writes the checklist to the run summary.
+      #
+      - name: Check Bun standard library compatibility
+        if: ${{ !cancelled() }}
+        run: scripts/check-compat-bun.sh zig-out/bin/jsn tmp/compat-bun
+
+      #
       # Checks the TypeScript checks in compat/typescript, one folder per chapter of the
       # TypeScript Handbook, and TypeScript's own conformance tests, and writes the checklist to
-      # the run summary. jsn does not compile TypeScript yet, so most checks fail.
+      # the run summary.
       #
       - name: Check TypeScript compatibility
         if: ${{ !cancelled() }}
