@@ -7,6 +7,7 @@ This guide takes you from nothing to a small program that you have run, tested a
 - [Getting started for Node.js users](getting-started-node.md)
 - [Getting started for Bun users](getting-started-bun.md)
 - [Getting started for web developers](getting-started-web.md)
+- [Getting started for TypeScript developers](getting-started-typescript.md)
 
 ## Get jsn
 

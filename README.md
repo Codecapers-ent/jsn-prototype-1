@@ -33,6 +33,7 @@ Each guide goes from getting jsn to a program of your own, built as an executabl
 - [For Node.js users](docs/getting-started-node.md)
 - [For Bun users](docs/getting-started-bun.md)
 - [For web developers](docs/getting-started-web.md)
+- [For TypeScript developers](docs/getting-started-typescript.md)
 
 ## Compatibility
 
