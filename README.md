@@ -104,7 +104,7 @@ One script prints how complete jsn is, as a percentage. It builds the compiler, 
 scripts/check-completion.sh
 ```
 
-It needs Zig, node v26 and, on macOS, `brew install coreutils`, and says what is missing before it starts. The first run takes about an hour on four CPUs. [scripts/check-completion.md](scripts/check-completion.md) shows how to use it, and [docs/compatibility.md](docs/compatibility.md) explains what the percentage counts.
+It needs Zig, node v26 and, on macOS, `brew install coreutils`, and says what is missing before it starts. [scripts/check-completion.md](scripts/check-completion.md) shows how to use it, and [docs/compatibility.md](docs/compatibility.md) explains what the percentage counts.
 
 ## Use
 
@@ -190,9 +190,18 @@ flowchart LR
     executable -- "./hello" --> output(["Hello, world!"])
 ```
 
-The compiler parses each module one top-level item at a time, analyses its scopes, lowers each function to IR and generates machine code from the IR. The linker places the code of every module and the parts of the prebuilt runtime the program can reach into one executable. [docs/how-it-works.md](docs/how-it-works.md) explains the compiler, and [docs/runtime.md](docs/runtime.md) explains the runtime: NaN-boxed values, the garbage collector, objects, closures, exceptions, coroutines for generators and async functions, the event loop and the built-ins.
+The compiler parses each module one top-level item at a time, analyses its scopes, lowers each function to IR and generates machine code from the IR. The linker places the code of every module and the parts of the prebuilt runtime the program can reach into one executable. [docs/how-it-works.md](docs/how-it-works.md) explains the compiler, and [docs/runtime.md](docs/runtime.md) explains the runtime: NaN-boxed values, the garbage collector, objects, closures, exceptions, coroutines for [generators and async functions](docs/async.md), [the event loop](docs/event-loop.md) and the built-ins.
 
 ## Test
+
+One command runs the tests: every build and test target whose files changed since it last passed, as [what-changed](docs/what-changed.md) decides. `--force` runs every one of them, and `--plan` prints which would run and runs nothing. The pre-commit hook runs the same script.
+
+```sh
+scripts/test-everything.sh
+scripts/test-everything.sh --force
+```
+
+It needs what `mise install` installs from `mise.toml`, and kcov on Linux for the coverage check. Each suite can also run on its own, as below.
 
 Install node v26 and run `zig build`, then run every smoke test with one command:
 
@@ -221,6 +230,7 @@ Node is the only reference: the smoke tests read no stored output, except the tw
 
 | Command | What it tests |
 | --- | --- |
+| `scripts/test-everything.sh` | Every build and test target whose files changed since it last passed, or every target with `--force`; `--plan` only lists them. |
 | `zig build test` | Every unit test, of the compiler and of the runtime. |
 | `zig build test-file -Dtest-files=src/runtime/builtins/node-stream.test.zig,src/runtime/builtins/node-web-streams.test.zig` | The unit tests of the test files named, comma separated, built into one test binary with what they import. `-Dtest-file=<path>` names one file. Add `-Dtest-filter=<text>` to run only the tests whose names hold the text. |
 | `scripts/test-coverage.sh tmp/coverage` | Runs the unit tests and one compile under kcov and fails unless every line of `src/` ran. |

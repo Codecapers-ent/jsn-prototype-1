@@ -1,5 +1,5 @@
 # what-changed configuration: the build and test targets of jsn, and the paths whose content
-# decides whether each has to run again. scripts/run-changed.sh runs the targets that
+# decides whether each has to run again. scripts/test-everything.sh runs the targets that
 # `what-changed targets` prints, and the pre-commit hook in .githooks runs that script.
 # docs/what-changed.md explains the set-up.
 
@@ -12,6 +12,10 @@ always:
   # Each suite's target time, and the watchdog that fails a suite that runs past it.
   - scripts/test-target-lib.sh
   - scripts/test-targets.tsv
+  # What records each target's baseline when its own command passed, and the compile target's
+  # command.
+  - scripts/baseline-lib.sh
+  - scripts/build.sh
 
 # Markdown is documentation in this repository: no build or test reads it.
 ignore:

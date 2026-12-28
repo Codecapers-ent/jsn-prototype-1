@@ -1046,7 +1046,7 @@ Program
 
 ## Meaning
 
-- Running the program evaluates the entry module and every module it imports, then runs the event loop until no promise job, timer or immediate is left.
+- Running the program evaluates the entry module and every module it imports, then runs the event loop until nothing is left that keeps the program alive, as [event-loop.md](event-loop.md#what-keeps-a-program-alive) explains.
 - `console.log` and its relatives write each line to standard output, or standard error for `console.error` and `console.warn`, formatted as Node v26 formats it. A failed or short write ends the program with exit code 1.
 - The program exits with code 0 when it finishes. An exception or a promise rejection that no code handles prints `Uncaught` and the value to standard error, and the program exits with code 1.
 - Every call that has not finished yet takes space on the stack. A program that recurses without end runs until the stack runs out, and the operating system then ends it: Linux and macOS with the signal `SIGSEGV`, which a shell reports as exit code 139, and Windows with the exception code `STATUS_STACK_OVERFLOW` (`0xC00000FD`). Everything it wrote before that has already gone to standard output.

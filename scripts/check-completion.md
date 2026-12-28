@@ -23,16 +23,16 @@ It needs an internet connection the first time, to fetch the published tests the
 
 ## What it does
 
-The first run takes about an hour on four CPUs, most of it in JavaScript conformance: a first run on 27 December 2026 took 72 minutes on four CPUs that another test run shared. A later run takes a few minutes when `src/` has not changed, because the conformance results are kept. It prints one line for each step and, for a checklist, how many of its checks jsn passes:
+Most of a first run is JavaScript conformance, whose results are kept, so a later run is quicker when `src/` has not changed. Conformance runs first and alone, since it uses every processor, and the other five checklists then run side by side, as the pre-commit hook runs them. It prints one line for each step, in this order, and, for a checklist, how many of its checks jsn passes:
 
 | Step | What it runs | Results |
 | --- | --- | --- |
 | Building the compiler | `zig build` | `zig-out/` |
+| JavaScript conformance | [check-conformance.sh](check-conformance.md) | `tmp/compat-conformance` |
 | ECMAScript | [check-compat-esm.sh](check-compat-esm.md) | `tmp/compat-esm` |
 | JavaScript standard library | [check-compat-stdlib.sh](check-compat-stdlib.md) | `tmp/compat-stdlib` |
 | Node.js | [check-compat-node.sh](check-compat-node.md) | `tmp/compat-node` |
 | Bun standard library | [check-compat-bun.sh](check-compat-bun.md) | `tmp/compat-bun` |
-| JavaScript conformance | [check-conformance.sh](check-conformance.md) | `tmp/compat-conformance` |
 | TypeScript | [check-compat-typescript.sh](check-compat-typescript.md) | `tmp/compat-typescript` |
 
 Then [write-compat-completion.sh](write-compat-completion.md) works out the completion from the six results. The [Test Compiler workflow](../docs/workflows/test-compiler.md) does the same. [compatibility.md](../docs/compatibility.md) explains what the percentage counts and what it leaves out.

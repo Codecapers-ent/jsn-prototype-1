@@ -1,6 +1,6 @@
-# Coroutines, promises and the event loop
+# Async code: coroutines and promises
 
-Generators, async functions, async generators and module bodies with top-level `await` stop in the middle of their machine code and go on later from the same place. jsn does this with coroutines: each such body runs on a stack of its own, and the runtime switches stacks at `yield` and `await`. Promises and their jobs, and an event loop modelled on node's, decide when each body goes on. This doc explains how all of it works, for someone about to change it. [runtime.md](runtime.md) gives the overview.
+Generators, async functions, async generators and module bodies with top-level `await` stop in the middle of their machine code and go on later from the same place. jsn does this with coroutines: each such body runs on a stack of its own, and the runtime switches stacks at `yield` and `await`. Promises and the event loop decide when each body goes on. This doc explains coroutines, async functions, generators, iteration and promises, for someone about to change them. [event-loop.md](event-loop.md) explains the event loop, and [runtime.md](runtime.md) gives the overview.
 
 ## Where the code is
 
@@ -12,8 +12,7 @@ Generators, async functions, async generators and module bodies with top-level `
 | `src/runtime/iteration.zig` | Iterator records for `for`-`of`, spread, destructuring and `yield*`, async iteration, and `for`-`in` keys. |
 | `src/runtime/promise.zig` | Settling and resolving promises, reactions, capabilities, the job queue and the tracking of unhandled rejections. |
 | `src/runtime/builtins/promise.zig` | The `Promise` constructor and prototype and the combinators. |
-| `src/runtime/event-loop.zig` | The event loop: microtasks, timers and immediates. |
-| `src/runtime/builtins/timer.zig` | `setTimeout`, `setInterval`, `setImmediate`, their clear functions, `queueMicrotask`, and the `Timeout` and `Immediate` prototypes. |
+| `src/runtime/event-loop.zig` | The event loop, which [event-loop.md](event-loop.md) explains. |
 | `src/runtime/builtins/iterator.zig` | The iterator prototypes, the `Iterator` helpers, and the prototypes of generators, async generators and async functions. |
 
 ## Coroutines
@@ -73,7 +72,6 @@ Calling a generator function binds its parameters, then makes the generator obje
 
 The compiler and the runtime decide which way from the same test, so a change to one must change the other.
 
-
 - **next, throw and return.** `generator_resume` follows the specification's GeneratorResume and GeneratorResumeAbrupt: it puts the completion in the transfer fields, resumes the coroutine and returns the iterator result of where the body stopped. A generator that hasn't started and gets `throw()` or `return()` completes without running.
 - **yield.** `yield_value` puts the value in the transfer fields and suspends. When the generator resumes, `unwrap_resumption` turns the completion into the result of `yield`: the value of `next()`, a throw for `throw()`, or a return completion for `return()`.
 - **return() inside the body.** A return completion travels like an exception: the value is pending, and `pending_is_return` tells `catch` blocks to pass it on rather than catch it, so `finally` blocks run and the body ends with the value.
@@ -83,26 +81,26 @@ The compiler and the runtime decide which way from the same test, so a change to
 
 An async generator's `return value` awaits the value where the statement stands: the compiler adds a `jsn_await` after the value (`lower_statement` in `lower-statements.zig`), so a rejected promise is thrown inside the `try` block around the `return`, and its `catch` and `finally` blocks run. A bare `return` and the end of the body await nothing, so `finish_body` completes the request with the value as it is, a turn sooner than a `return` of a value.
 
-An async generator combines both. `async_generator_enqueue`, behind `next`, `throw` and `return`, queues a request with its own promise and runs the generator if it is idle. `async_generator_yield` awaits the value, completes the oldest request with `{ value, done: false }`, then takes the next request at once if one is queued, or suspends until one comes. `async_generator_drain` serves the queue while the generator is idle: it resumes it for a request it can take, completes the requests of a finished generator, and awaits the value of a `return()` on a finished one.
+An async generator combines both. `async_generator_enqueue`, behind `next`, `throw` and `return`, queues a request with its own promise and runs the generator if it is idle. `yield_value` awaits the value, and `async_generator_yield` completes the oldest request with `{ value, done: false }`, then takes the next request at once if one is queued, or suspends until one comes. `async_generator_drain` serves the queue while the generator is idle: it resumes it for a request it can take, completes the requests of a finished generator, and awaits the value of a `return()` on a finished one.
 
 ## Iteration
 
 `for`-`of`, spread, destructuring and `yield*` work through an iterator record object: the iterator, its `next` method, whether it is done, and whether it is sync, async, or sync used by `for await`.
 
-- **Arrays.** When the value is an array whose `Symbol.iterator` is still the original `Array.prototype.values` and whose iterator prototype's `next` is the original, `get_iterator` marks the record as a plain array and steps through the elements directly, with no iterator object and no result objects. Replacing either method turns the shortcut off. `yield*` never uses it, because it calls the iterator's methods itself.
+- **Arrays.** When the value is an array whose `Symbol.iterator` is still the original `Array.prototype.values` and whose iterator prototype's `next` is the original, `get_iterator` marks the record as a plain array and steps through the elements directly, with no iterator object and no result objects. Replacing either method turns the shortcut off. `yield*` never uses it, because it calls the iterator's methods itself, and neither does `for await`.
 - **Async.** `for await` uses `Symbol.asyncIterator`, or else a sync iterator, which `iteration.__step_sync_as_async` wraps as the specification's async-from-sync iterator does. Each step makes a promise with `__sync_as_async_next`, which calls the sync iterator's `next`, resolves the value as a promise (PromiseResolve, which reads a promise's `constructor`) and settles the promise a turn later through two native closures: `__sync_as_async_unwrap` makes `{ value, done }`, and `__sync_as_async_close` closes the sync iterator when the value is a promise that rejects and the result was not done. When `next` throws, gives no object, or reading `done` or `value` throws, the sync iterator is closed first, as V8 does though the specification does not ask for it (`__sync_as_async_result`), and the promise rejects instead of the step throwing. The loop then awaits the promise, so each step takes two turns and two `constructor` reads for a promise value, as AsyncFromSyncIteratorContinuation and the loop's Await do, and the record stays done after a throw, so the loop does not close the iterator again. `yield*` in an async generator over a sync iterator does the same in `generator.yield_delegate` for a value from `next` or `throw` that can't be awaited, but not for one from `return`, as AsyncFromSyncIteratorContinuation's closeOnRejection says.
 - **Closing.** `close_iterator` calls `return` for a normal exit and throws if it throws or gives a non-object. On an async-from-sync record it also reads `done`, awaits `value` and awaits once more, as AsyncIteratorClose does through the async-from-sync wrapper's `return`, so later reactions run in the same turn as in node. `close_on_throw` calls it for a throw and keeps the original exception.
 - **for-in.** `for_in_create` collects the enumerable string keys of the object and its prototypes, each once, own keys first, and `for_in_step` skips keys deleted since the loop started.
 
 ## Promises
 
-A promise object holds its state, its result, and an array of reactions waiting on it. A reaction is fulfill or reject, with a handler and the capability of the derived promise, or with the coroutine object an `await` resumes.
+A promise object holds its state, its result, and an array of reactions waiting on it. A reaction is fulfill or reject, with a handler and the capability of the derived promise, or with the coroutine object an `await` resumes. An `await` makes a derived promise too, as V8 does, which only `node:async_hooks` and the promise hooks can see.
 
 - **Settling.** `fulfill_promise` and `reject_promise` set the state and queue one job for each reaction of the matching type, then drop the reactions.
 - **Resolving.** `resolve_promise` rejects a promise resolved with itself, fulfills it with a value that isn't a thenable, and otherwise queues a job that calls the thenable's `then` with new resolving functions, as NewPromiseResolveThenableJob does.
 - **Capabilities.** When the derived promise is an intrinsic `Promise`, its capability holds no resolve and reject functions, and the runtime settles the promise directly. For a subclass, `new_capability` constructs it with an executor that captures them, so subclasses see every call the specification makes.
 - **then.** `perform_then` adds the reactions, or queues one at once when the promise has already settled.
-- **Unhandled rejections.** A promise rejected with no reaction joins `unhandled_rejections`, and leaves it when a handler is added. Once the job queue drains, the first one left ends the program with `Uncaught` and the reason, as node does.
+- **Unhandled rejections.** A promise rejected with no reaction joins `unhandled_rejections`, and leaves it when a handler is added. Once the tick queue and the job queue are empty, `run_program` gives the first one left to the process's `'unhandledRejection'` and `'uncaughtException'` listeners. If none takes it, the program ends with `Uncaught` and the reason, and exit code 1.
 - **Promise hooks.** `node:v8`'s `promiseHooks` sets the four functions V8's `SetPromiseHooks` takes in `Runtime.promise_hook_init`, `promise_hook_before`, `promise_hook_after` and `promise_hook_settled`, undefined when none is set. `create_promise` calls the init hook with the new promise and `Runtime.promise_hook_parent`, the promise it derives from, which `Promise.prototype.then` sets to the promise it was called on, `perform_then` to the promise an `await` waits on, and `await_value` to the async function's own promise for the promise it makes of a value; `create_promise` clears it. `settle_promise` calls the settled hook, and `run_reaction_job` and `run_thenable_job` call the before and after hooks around the job, with the derived promise of the reaction or the promise being resolved. `run_promise_hook` keeps any pending exception aside around the call, and what a hook throws goes to the process global's uncaught hook through `trigger_uncaught_exception`, as node's `triggerUncaughtException`, ending the program when nothing takes it. [v8.md](v8.md#promisehooks) explains the module's side.
 
 ### Jobs
@@ -111,39 +109,14 @@ The job queue is one list, run from its head. A job is a promise reaction, a the
 
 ## The event loop
 
-`run_program` calls `run_event_loop` once the module graph has been evaluated. The loop follows node's, which runs on libuv, so a program's lines come out in the order node prints them.
-
-```mermaid
-flowchart TB
-    start([Module graph evaluated]) --> drain0["Drain microtasks"]
-    drain0 --> timers0["Run the due timers"]
-    timers0 --> alive{"A referenced timer<br>or an immediate left?"}
-    alive -- no --> done([Return to run_program])
-    alive -- yes --> wait["Sleep until the next timer is due,<br>unless an immediate or a port message waits"]
-    wait --> ports["Deliver the waiting MessagePort messages"]
-    ports --> immediates["Run the immediates queued before this turn"]
-    immediates --> closes["Run the close callbacks of closing ports"]
-    closes --> timers["Run the due timers"]
-    timers --> alive
-```
-
-Every timer and immediate callback is followed by a drain of the microtasks, and an uncaught exception or an unhandled rejection from any of them ends the loop.
-
-- **The clock.** `update_loop_time` reads whole milliseconds of the monotonic clock since the runtime started, each time before the loop runs the timers, and `get_libuv_now`, node's `binding.getLibuvNow()`, reads it afresh whenever a timer is set, refreshed or about to repeat, since node's `Environment::GetNowUint64` calls `uv_update_time` before `uv_now`. So a timer set late in a long turn starts when it is set, not when the turn began.
-- **Timers.** `setTimeout` and `setInterval` take a delay from 1 ms to 2^31 - 1 ms, and anything else becomes 1, as node's `Timeout` does. Timers live in reusable slots. Timers of the same duration wait in one list in the order they started, and the lists wait in a binary min-heap ordered by expiry, then by list id. `run_timer_list` runs a list's due timers in order and, at the first that isn't due, puts the list back with a new id. A repeating timer starts again from the clock read just before its callback was called, as `listOnTimeout` reads `getLibuvNow()` there.
-- **Immediates.** `setImmediate` callbacks wait in a queue. `run_immediates` runs the ones queued before it started, so callbacks queued during the run wait for the next turn.
-- **Message ports.** In the poll phase, after the wait, `run_port_messages` calls the `message_hook` `node:internal/globals/messaging` set, which delivers the messages waiting on each `MessagePort` that was sent one, the ports in the order they were made, one callback at a time with the ticks and microtasks drained after each, as node's `uv_async_t` callbacks run. After the immediates, `run_port_closes` runs the close callbacks of the ports closing, last closed first, as libuv runs its closing handles. A referenced open port, and a closing one, keep the loop alive, and the loop does not sleep while a port has messages or a close waiting.
-- **ref and unref.** A timer counts toward keeping the loop alive until `unref()`. The loop ends when no referenced timer and no immediate is left.
-- **Exit.** `run_program` then reports an uncaught exception or rejection with exit code 1, warns and exits with code 13 if the entry module's top-level `await` never settled, and otherwise exits with code 0. [runtime-abi.md](runtime-abi.md#evaluation) explains the warning.
-
-There is no I/O: no sockets or files wait in the loop, and there is no `process.nextTick`, because jsn has no `process` object.
+`run_program` starts the event loop once the module graph has been evaluated. The loop runs the job queue after the entry module and after every callback, so a promise's reactions run before the next timer, immediate or socket callback. The `process.nextTick` queue runs before the job queue, except right after an entry module with a top-level `await`. [event-loop.md](event-loop.md) explains the order of each turn, what keeps a program alive and how it ends.
 
 ## Changing it
 
 - **A new kind of suspendable body.** Give it a `FunctionKind`, run it through `create_coroutine_object` and `run_coroutine`, and teach `finish_body` how its completion settles.
 - **The stack switch.** `switch_stack`, `start_trampoline` and the first frame in `__create_coroutine_initial_frame` must agree on the order of the saved registers, on both processors.
-- **Job and timer order.** The smoke tests compare the order of every line with node's, so a change to when jobs, timers or immediates run shows up there first.
+- **Job order.** The smoke tests compare the order of every line with node's, so a change to when jobs run shows up there first.
 
 ## Tests
 
-Each runtime file here has unit tests in the file of the same name ending in `.test.zig`. The event loop's tests stop the clock with the platform's `test_monotonic_nanoseconds` and move it by hand rather than wait. The examples in `examples/async/` and `examples/async-functions/` run in the smoke tests on every platform and must write exactly what node v26 writes, in the same order, with the same exit code. [testing.md](testing.md) explains each kind of test.
+Each runtime file here has unit tests in the file of the same name ending in `.test.zig`. The examples in `examples/async/` and `examples/async-functions/` run in the smoke tests on every platform and must write exactly what node v26 writes, in the same order, with the same exit code. [testing.md](testing.md) explains each kind of test.

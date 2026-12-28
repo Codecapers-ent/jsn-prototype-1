@@ -14,6 +14,8 @@ set -euo pipefail
 # Fails when the suite runs past its target time (scripts/test-targets.tsv).
 source "$(dirname "$0")/test-target-lib.sh"
 run_within_target coverage "$0" "$@"
+# Records the target's what-changed baseline as the last step of a full run that passed.
+source "$(dirname "$0")/baseline-lib.sh"
 
 if [ "$#" -ne 1 ]; then
   echo "Usage: scripts/test-coverage.sh <report-directory>" >&2
@@ -99,10 +101,17 @@ fi
 
 if ! grep -q '^FAIL' "$results_file"; then
   echo "PASS: Every line of src/ ran. Coverage $percent%."
+  record_baseline coverage
   exit 0
 fi
 if awk -v percent="$percent" -v minimum="$minimum_percent" 'BEGIN { exit !(minimum < 100 && percent >= minimum) }'; then
   echo "PASS: Coverage $percent%, at least the $minimum_percent% required here, though some files in src/ have lines that never ran."
+  # The hook holds coverage to the 90% CI requires, so a lower minimum records nothing.
+  baseline_partial=""
+  if awk -v minimum="$minimum_percent" 'BEGIN { exit !(minimum < 90) }'; then
+    baseline_partial="its minimum of $minimum_percent% is below the hook's 90%"
+  fi
+  record_baseline coverage "" "$baseline_partial"
   exit 0
 fi
 echo "FAIL: Some files in src/ have lines that never ran. Coverage $percent%, and $minimum_percent% is required here." >&2

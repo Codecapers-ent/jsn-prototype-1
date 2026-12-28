@@ -41,6 +41,8 @@ if [ -n "${CONFORMANCE_SHARD:-}" ]; then
 else
   run_within_target conformance "$0" "$@"
 fi
+# Records the target's what-changed baseline as the last step of a full run that passed.
+source "$(dirname "$0")/baseline-lib.sh"
 
 merge=0
 if [ "${1:-}" = "--merge" ]; then
@@ -857,3 +859,14 @@ echo "Skipped: $skipped_file"
 echo "Results: $results_file"
 echo "Checklist: $results_file.md"
 echo "jsn passes $passed of $counted checks ($percent%)."
+if [ "$merge" -eq 0 ]; then
+  baseline_partial=""
+  if [ -n "${CONFORMANCE_SHARD:-}" ]; then
+    baseline_partial="it ran one share of the tests"
+  elif [ "${#directories[@]}" -ne 2 ] || [ "${directories[0]}" != language ] || [ "${directories[1]}" != built-ins ]; then
+    baseline_partial="it ran only the tests under ${directories[*]}"
+  elif [ -n "${TEST262_DIRECTORY:-}" ] || [ -n "${TEST262_TIMEOUT:-}" ]; then
+    baseline_partial="it ran another clone of Test262 or another time limit"
+  fi
+  record_baseline conformance "$compiler" "$baseline_partial"
+fi

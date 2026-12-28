@@ -30,6 +30,12 @@ set -euo pipefail
 # Fails when the suite runs past its target time (scripts/test-targets.tsv).
 source "$(dirname "$0")/test-target-lib.sh"
 run_within_target parser-check "$0" "$@"
+# Records the target's what-changed baseline as the last step of a full run that passed.
+source "$(dirname "$0")/baseline-lib.sh"
+baseline_partial=""
+if [ "$#" -gt 2 ]; then
+  baseline_partial="it read acorn or Test262 from another directory"
+fi
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 4 ]; then
   echo "Usage: scripts/check-test262-parser.sh <compiler> <result-directory> [<acorn-directory>] [<test262-directory>]" >&2
@@ -328,3 +334,4 @@ if [ "$failure_count" -gt 0 ]; then
   exit 1
 fi
 echo "PASS: Every one of the $job_count files gave the expected result."
+record_baseline parser-check "$compiler" "$baseline_partial"

@@ -25,6 +25,8 @@ set -euo pipefail
 # Fails when the suite runs past its target time (scripts/test-targets.tsv).
 source "$(dirname "$0")/test-target-lib.sh"
 run_within_target compat-bun "$0" "$@"
+# Records the target's what-changed baseline as the last step of a full run that passed.
+source "$(dirname "$0")/baseline-lib.sh"
 
 if [ "$#" -ne 2 ]; then
   echo "Usage: scripts/check-compat-bun.sh <compiler> <result-directory>" >&2
@@ -177,3 +179,4 @@ description+=" passes only when it works: $compat_stub_count names that jsn give
 description+=" type but that throw \`ERR_NOT_IMPLEMENTED\` when called fail, as a probe that calls each"
 description+=" function with no arguments in jsn finds."
 compat_write_checklist "Bun standard library compatibility" "$description" "$results_file"
+record_baseline compat-bun "$compiler"

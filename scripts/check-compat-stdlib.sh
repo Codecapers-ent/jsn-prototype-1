@@ -27,6 +27,12 @@ set -euo pipefail
 # Fails when the suite runs past its target time (scripts/test-targets.tsv).
 source "$(dirname "$0")/test-target-lib.sh"
 run_within_target compat-stdlib "$0" "$@"
+# Records the target's what-changed baseline as the last step of a full run that passed.
+source "$(dirname "$0")/baseline-lib.sh"
+baseline_partial=""
+if [ -n "${BCD_VERSION:-}" ] || [ -n "${BCD_SHA256:-}" ]; then
+  baseline_partial="it checked another version of browser-compat-data than the one it pins"
+fi
 
 if [ "$#" -ne 2 ]; then
   echo "Usage: scripts/check-compat-stdlib.sh <compiler> <result-directory>" >&2
@@ -274,3 +280,4 @@ description+=" each member is defined, not what it does; Test262's run-time test
 description+=" $left_out listed members that node itself does not have, such as those of proposals"
 description+=" node does not ship yet, are left out."
 compat_write_checklist "JavaScript standard library compatibility" "$description" "$results_file"
+record_baseline compat-stdlib "$compiler" "$baseline_partial"

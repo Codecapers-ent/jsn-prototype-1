@@ -17,6 +17,8 @@ set -euo pipefail
 # Fails when the suite runs past its target time (scripts/test-targets.tsv).
 source "$(dirname "$0")/test-target-lib.sh"
 run_within_target performance-tests "$0" "$@"
+# Records the target's what-changed baseline as the last step of a full run that passed.
+source "$(dirname "$0")/baseline-lib.sh"
 
 if [ "$#" -lt 2 ]; then
   echo "Usage: scripts/test-performance.sh <compiler> <log-directory> [<test-to-skip>...]" >&2
@@ -62,3 +64,12 @@ if [ "$failed" -ne 0 ]; then
   exit 1
 fi
 echo "PASS: Every performance test met its targets."
+# The hook holds the tests to CI's targets, times 20 and memory times 1.5 (scripts/test-everything.sh),
+# so looser targets or a test left out record nothing.
+baseline_partial=""
+if [ -n "${skipped_tests// /}" ]; then
+  baseline_partial="it left out$skipped_tests"
+elif awk -v time="${PERF_TIME_FACTOR:-1}" -v memory="${PERF_MEMORY_FACTOR:-1}" 'BEGIN { exit !(time > 20 || memory > 1.5) }'; then
+  baseline_partial="its targets were looser than the hook's"
+fi
+record_baseline performance-tests "$compiler" "${baseline_partial% }"

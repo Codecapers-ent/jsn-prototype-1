@@ -16,7 +16,7 @@ The runtime keeps two kinds of memory. The heap holds every JavaScript value tha
 2. It creates the realm: every intrinsic object, such as `Object.prototype` and `Array`, and the global object.
 3. It reads the program info table and makes one record per module, then runs each module's `instantiate` function, which gives each of the module's global cells its first value, creates its hoisted functions and leaves its `let`, `const` and `class` bindings empty.
 4. It evaluates the module graph with the specification's Evaluate and InnerModuleEvaluation algorithms, so cycles and modules with top-level `await` run in the order the specification gives. [runtime-abi.md](runtime-abi.md) explains the records the linker writes, the functions compiled code calls and how modules are linked and evaluated.
-5. It runs the event loop until no job, timer or immediate is left.
+5. It runs the event loop until nothing is left that keeps the program alive, such as a timer, an open socket or a signal listener.
 6. It exits with code 0, or prints `Uncaught` and the value to standard error and exits with code 1 after an uncaught exception or an unhandled rejection. When nothing is left to run and the entry module is still waiting, because a top-level `await` never settled, it prints node's warning `Warning: Detected unsettled top-level await at <file URL>:<line>` with the source line and a caret, once for each module still waiting at an `await`, and exits with code 13 as node does. Each top-level `await` calls `jsn_module_await`, which keeps the text after the file URL on the module's record before it awaits; the compiler builds that text from the source, which it reads a second time for a module that has an `await`, since the tokenizer streams the source without keeping it.
 
 ## Values
@@ -77,7 +77,7 @@ A CommonJS module's non-strict code calls its own runtime functions where non-st
 
 ## Coroutines: generators and async functions
 
-Every generator, async function, async generator and async module body runs on a coroutine: a stack of its own, mapped from the platform with an inaccessible guard page below it. A small assembly routine switches stacks by saving the callee-saved registers and the stack pointer of one stack and loading those of another. [async.md](async.md) explains coroutines, generators, async functions, iteration, promises and the event loop in full.
+Every generator, async function, async generator and async module body runs on a coroutine: a stack of its own, mapped from the platform with an inaccessible guard page below it. A small assembly routine switches stacks by saving the callee-saved registers and the stack pointer of one stack and loading those of another. [async.md](async.md) explains coroutines, generators, async functions, iteration and promises in full.
 
 - **Generators.** Calling a generator function makes the generator object, and the first `next()` makes its coroutine. `next()` switches to the coroutine, and `yield` switches back with the value. `throw()` resumes the coroutine with the exception value and `return()` with a return completion, so the body's own `catch` and `finally` code runs.
 - **Async functions.** Calling an async function makes its promise and runs the body on its coroutine until the first `await`. `await` switches back to the caller after it registers a reaction on the awaited promise. When the promise settles, a job resumes the coroutine with the value, or with the exception value for a rejection.
@@ -86,13 +86,13 @@ Every generator, async function, async generator and async module body runs on a
 
 ## The event loop
 
-The event loop follows Node's, which is built on libuv, so a program prints its lines in the order Node prints them. [async.md](async.md#the-event-loop) explains each turn in full.
+The event loop follows Node's, which is built on libuv, so a program prints its lines in the order Node prints them. [event-loop.md](event-loop.md) explains it in full, with the places where it still differs from Node.
 
-- **Microtasks.** Promise jobs and `queueMicrotask` callbacks wait in one queue. The runtime drains it after the module graph has evaluated, and after every timer and immediate callback.
-- **Timers.** `setTimeout` and `setInterval` timers with the same duration wait in one list, in the order they started. The lists wait in a heap ordered by their next expiry. Each turn runs every timer that is due, list by list, as Node does. `refresh()` moves a timer to the end of its list from now; a timer refreshed from its own callback, which is in no list while the callback runs, is put back and kept, as Node's `listOnTimeout` keeps it, so it fires again.
-- **Immediates.** `setImmediate` callbacks run after the timers of each turn, in the order they were queued. Callbacks queued while immediates run wait for the next turn.
-- **Waiting.** When no timer is due and no immediate is queued, the loop sleeps until the next timer expires. The loop ends when no job, timer or immediate is left. A timer after `unref()` lets the loop end while it waits.
-- **Rejections.** A promise rejected with no handler once the microtask queue drains ends the program, with `Uncaught` and the reason on standard error and exit code 1.
+- **Ticks and microtasks.** `process.nextTick` callbacks wait in one queue, and promise jobs and `queueMicrotask` callbacks in another. The runtime empties both after the module graph has evaluated and after every callback.
+- **Each turn.** The loop waits for sockets or for the next timer, then runs socket callbacks, message port messages, immediates, close callbacks and the timers that are due. Signals are delivered between callbacks.
+- **Files, name lookups, compression and slow cryptography.** These run on the loop's own thread, as immediates.
+- **The end.** The loop ends when nothing is left that keeps the program alive. A timer or socket after `unref()` doesn't.
+- **Rejections.** A promise rejected with no handler, once both queues are empty, goes to the process's listeners. If none takes it, the program ends with `Uncaught` and the reason on standard error and exit code 1.
 
 ## The built-ins
 

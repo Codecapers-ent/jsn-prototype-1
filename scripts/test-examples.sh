@@ -16,6 +16,8 @@ set -euo pipefail
 # Fails when the suite runs past its target time (scripts/test-targets.tsv).
 source "$(dirname "$0")/test-target-lib.sh"
 run_within_target smoke-tests "$0" "$@"
+# Records the target's what-changed baseline as the last step of a full run that passed.
+source "$(dirname "$0")/baseline-lib.sh"
 
 if [ "$#" -lt 2 ]; then
   echo "Usage: scripts/test-examples.sh <compiler> <log-directory> [<test-to-skip>...]" >&2
@@ -34,7 +36,7 @@ skipped_tests=" $* "
 smoke_tests=()
 for script in "$repository_root"/scripts/test-*.sh; do
   case "$(basename "$script")" in
-    test-examples.sh | test-unit.sh | test-coverage.sh | test-performance.sh | test-smoke.sh) ;;
+    test-examples.sh | test-unit.sh | test-coverage.sh | test-performance.sh | test-smoke.sh | test-everything.sh) ;;
     *)
       if [[ "$skipped_tests" == *" $(basename "$script" .sh) "* ]]; then
         echo "--- $(basename "$script" .sh) skipped"
@@ -93,3 +95,8 @@ if [ "$failed" -ne 0 ]; then
   exit 1
 fi
 echo "PASS: Every smoke test passed."
+baseline_partial=""
+if [ -n "${skipped_tests// /}" ]; then
+  baseline_partial="it left out$skipped_tests"
+fi
+record_baseline smoke-tests "$compiler" "${baseline_partial% }"

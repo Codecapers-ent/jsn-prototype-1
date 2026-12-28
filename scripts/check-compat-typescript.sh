@@ -42,6 +42,12 @@ set -euo pipefail
 # Fails when the suite runs past its target time (scripts/test-targets.tsv).
 source "$(dirname "$0")/test-target-lib.sh"
 run_within_target compat-typescript "$0" "$@"
+# Records the target's what-changed baseline as the last step of a full run that passed.
+source "$(dirname "$0")/baseline-lib.sh"
+baseline_partial=""
+if [ -n "${TYPESCRIPT_COMMIT:-}" ]; then
+  baseline_partial="it checked another commit of TypeScript than the one it pins"
+fi
 
 if [ "$#" -ne 2 ]; then
   echo "Usage: scripts/check-compat-typescript.sh <compiler> <result-directory>" >&2
@@ -516,3 +522,4 @@ description+=" function and class they declare at the top level once they have r
 description+=" compares those values too. The tests that need a feature jsn bans, such as a"
 description+=" function's source text, are taken out, as scope.md explains."
 compat_write_checklist "TypeScript compatibility" "$description" "$results_file"
+record_baseline compat-typescript "$compiler" "$baseline_partial"

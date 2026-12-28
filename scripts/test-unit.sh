@@ -11,6 +11,8 @@ set -euo pipefail
 # Fails when the suite runs past its target time (scripts/test-targets.tsv).
 source "$(dirname "$0")/test-target-lib.sh"
 run_within_target unit-tests "$0" "$@"
+# Records the target's what-changed baseline as the last step of a full run that passed.
+source "$(dirname "$0")/baseline-lib.sh"
 
 if [ "$#" -ne 1 ]; then
   echo "Usage: scripts/test-unit.sh <log-directory>" >&2
@@ -103,3 +105,4 @@ if [ "$exit_code" -ne 0 ]; then
   exit 1
 fi
 echo "PASS: Every unit test passed."
+record_baseline unit-tests

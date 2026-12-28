@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Refuses a commit whose tests do not pass: runs scripts/run-changed.sh, which runs every
+# Refuses a commit whose tests do not pass: runs scripts/test-everything.sh, which runs every
 # build and test target whose watched files changed since it last passed, as what-changed
 # decides. A change no target watches, such as documentation alone, runs nothing. It changes and
 # stages nothing. scripts/install-hooks.sh enables it in a clone, and docs/what-changed.md
@@ -21,9 +21,9 @@ cd "$repository_root"
 
 run_everything() {
   if command -v mise > /dev/null 2>&1; then
-    mise exec -- ./scripts/run-changed.sh
+    mise exec -- ./scripts/test-everything.sh
   else
-    ./scripts/run-changed.sh
+    ./scripts/test-everything.sh
   fi
 }
 

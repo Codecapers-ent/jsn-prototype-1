@@ -36,7 +36,7 @@ log_directory=$(mktemp -d "$repository_root/tmp/smoke-logs.XXXXXX")
 scripts=()
 for script in "$repository_root"/scripts/test-*.sh; do
   case "$(basename "$script")" in
-    test-smoke.sh | test-examples.sh | test-unit.sh | test-coverage.sh | test-performance.sh) ;;
+    test-smoke.sh | test-examples.sh | test-unit.sh | test-coverage.sh | test-performance.sh | test-everything.sh) ;;
     *) scripts+=("$script") ;;
   esac
 done

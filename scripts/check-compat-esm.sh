@@ -24,6 +24,12 @@ set -euo pipefail
 # Fails when the suite runs past its target time (scripts/test-targets.tsv).
 source "$(dirname "$0")/test-target-lib.sh"
 run_within_target compat-esm "$0" "$@"
+# Records the target's what-changed baseline as the last step of a full run that passed.
+source "$(dirname "$0")/baseline-lib.sh"
+baseline_partial=""
+if [ -n "${COMPAT_TABLE_COMMIT:-}" ]; then
+  baseline_partial="it checked another commit of compat-table than the one it pins"
+fi
 
 if [ "$#" -ne 2 ]; then
   echo "Usage: scripts/check-compat-esm.sh <compiler> <result-directory>" >&2
@@ -320,3 +326,4 @@ description+=" output and exit code match node's."
 description+=" The table's tests that run source text, with eval or a Function constructor, are left"
 description+=" out, because jsn bans both ([docs/scope.md]($(compat_repository_url docs/scope.md)))."
 compat_write_checklist "ESM JavaScript compatibility" "$description" "$results_file"
+record_baseline compat-esm "$compiler" "$baseline_partial"

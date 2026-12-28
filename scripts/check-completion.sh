@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
 # Prints the project's completion percentage with one command: builds the compiler, runs the six
-# compatibility checklists one after another, check-compat-esm.sh, check-compat-stdlib.sh,
-# check-compat-node.sh, check-compat-bun.sh, check-conformance.sh (the JavaScript conformance
-# checklist) and
-# check-compat-typescript.sh, then has write-compat-completion.sh add them up. The Test Compiler
+# compatibility checklists, check-conformance.sh (the JavaScript conformance checklist) first and
+# alone, as it uses every processor, then check-compat-esm.sh, check-compat-stdlib.sh,
+# check-compat-node.sh, check-compat-bun.sh and check-compat-typescript.sh side by side, as the
+# pre-commit hook runs them, then has write-compat-completion.sh add them up. The Test Compiler
 # workflow runs the same scripts, so the percentage is worked out the way CI's is.
 #
 # It takes no arguments. It first checks that every tool those scripts need is there, and names
@@ -105,6 +105,22 @@ mkdir -p "$log_directory"
 step=0
 
 #
+# Prints that the step whose log is `log_file` could not run, with the end of its log.
+#
+report_failed_step() {
+  local log_file=$1
+  echo "FAIL: This step could not run. The end of its log, $log_file:" >&2
+  tail -n 20 "$log_file" | sed 's/^/  /' >&2
+}
+
+#
+# Prints the count the checklist whose log is `log_file` ends with, when it has one.
+#
+print_count() {
+  sed -n 's/^\(jsn passes [ 0-9]* of [ 0-9]* checks\) .*/        \1/p' "$1" | tail -n 1
+}
+
+#
 # Runs one step with its output in a log file, and prints the step's name, then the count its
 # checklist ends with, when it has one. When the step cannot run, prints the end of its log and
 # ends the script with code 1.
@@ -120,28 +136,53 @@ run_step() {
   step=$((step + 1))
   echo "[$step of 7] $name"
   if ! "$@" > "$log_file" 2>&1; then
-    echo "FAIL: This step could not run. The end of its log, $log_file:" >&2
-    tail -n 20 "$log_file" | sed 's/^/  /' >&2
+    report_failed_step "$log_file"
     exit 1
   fi
-  sed -n 's/^\(jsn passes [ 0-9]* of [ 0-9]* checks\) .*/        \1/p' "$log_file" | tail -n 1
+  print_count "$log_file"
 }
 
-echo "Working out jsn's completion. The first run takes about an hour on four CPUs, most of it"
-echo "in JavaScript conformance, whose results are kept for the next run."
+#
+# Runs the checklists named by `steps`, each a name, a log file's name and a command in one
+# array entry of three tab-separated fields, side by side, each with its output in its log file,
+# then prints each step's name and count in order. When a step cannot run, it prints the end of
+# that step's log and ends the script with code 1 once all of them have ended.
+#
+run_steps_side_by_side() {
+  local entry name log command pids=() names=() logs=() index failed=0
+  for entry in "$@"; do
+    IFS=$'\t' read -r name log command <<< "$entry"
+    # shellcheck disable=SC2086 # The command is the script and its two arguments, with no spaces.
+    $command > "$log_directory/$log.log" 2>&1 &
+    pids+=("$!")
+    names+=("$name")
+    logs+=("$log_directory/$log.log")
+  done
+  for index in "${!pids[@]}"; do
+    step=$((step + 1))
+    echo "[$step of 7] ${names[$index]}"
+    if ! wait "${pids[$index]}"; then
+      report_failed_step "${logs[$index]}"
+      failed=1
+      continue
+    fi
+    print_count "${logs[$index]}"
+  done
+  if [ "$failed" -ne 0 ]; then
+    exit 1
+  fi
+}
+
+echo "Working out jsn's completion. JavaScript conformance keeps its results for the next run."
 run_step "Building the compiler" build "$zig" build
-run_step "ECMAScript" compat-esm \
-  scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm
-run_step "JavaScript standard library" compat-stdlib \
-  scripts/check-compat-stdlib.sh zig-out/bin/jsn tmp/compat-stdlib
-run_step "Node.js" compat-node \
-  scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node
-run_step "Bun standard library" compat-bun \
-  scripts/check-compat-bun.sh zig-out/bin/jsn tmp/compat-bun
 run_step "JavaScript conformance" compat-conformance \
   scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance
-run_step "TypeScript" compat-typescript \
-  scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript
+run_steps_side_by_side \
+  "ECMAScript"$'\t'compat-esm$'\t'"scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm" \
+  "JavaScript standard library"$'\t'compat-stdlib$'\t'"scripts/check-compat-stdlib.sh zig-out/bin/jsn tmp/compat-stdlib" \
+  "Node.js"$'\t'compat-node$'\t'"scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node" \
+  "Bun standard library"$'\t'compat-bun$'\t'"scripts/check-compat-bun.sh zig-out/bin/jsn tmp/compat-bun" \
+  "TypeScript"$'\t'compat-typescript$'\t'"scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript"
 
 completion_file="$log_directory/completion.md"
 scripts/write-compat-completion.sh tmp/compat-esm tmp/compat-stdlib tmp/compat-node \
