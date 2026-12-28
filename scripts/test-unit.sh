@@ -43,7 +43,6 @@ cd "$repository_root"
 : > "$log_file"
 : > "$results_file"
 exit_code=0
-declare -A test_pids
 start_tests() {
   local binary=$1 binary_log="$log_directory/$1.log"
   #
@@ -55,11 +54,13 @@ start_tests() {
     "zig-out/bin/$binary" 2>&1 | tee "$binary_log"
     echo "${PIPESTATUS[0]}" > "$binary_log.exit"
   ) &
-  test_pids[$binary]=$!
+  # macOS's bash 3.2 has no associative arrays, so the process id is kept in a file.
+  echo "$!" > "$binary_log.pid"
 }
 finish_tests() {
   local binary=$1 folder=$2 binary_log="$log_directory/$1.log" binary_exit_code
-  wait "${test_pids[$binary]}" || true
+  wait "$(cat "$binary_log.pid")" || true
+  rm -f "$binary_log.pid"
   binary_exit_code=$(cat "$binary_log.exit" 2> /dev/null || echo 1)
   rm -f "$binary_log.exit"
   cat "$binary_log" >> "$log_file"
