@@ -17,6 +17,10 @@
 
 set -euo pipefail
 
+# Fails when the suite runs past its target time (scripts/test-targets.tsv).
+source "$(dirname "$0")/test-target-lib.sh"
+run_within_target hook "$0" "$@"
+
 if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--all" ]; }; then
   echo "Usage: scripts/run-changed.sh [--all]" >&2
   echo "Runs the build and test targets whose files changed since they last passed, or every" >&2
@@ -79,7 +83,7 @@ install_node_tools() {
 run_target() {
   case "$1" in
     compile)
-      zig build && what-changed baseline capture compile
+      run_command_within_target compile zig build && what-changed baseline capture compile
       ;;
     unit-tests)
       scripts/test-unit.sh tmp/unit-tests && what-changed baseline capture unit-tests
@@ -258,6 +262,21 @@ fi
 log_directory="$repository_root/tmp/run-changed"
 rm -rf "$log_directory"
 mkdir -p "$log_directory"
+# Conformance runs first, alone, on every processor: it compiles and runs over 46,000 programs,
+# and beside the other targets it ran past its 30-minute target, where alone it takes about 25
+# minutes from an empty cache, and seconds when nothing it reads changed. The rest then run
+# side by side, as before.
+if wants conformance; then
+  echo "=== conformance"
+  set +e
+  run_target conformance
+  code=$?
+  set -e
+  if [ "$code" -ne 0 ]; then
+    echo "FAIL: The target conformance failed (exit code $code)." >&2
+    exit "$code"
+  fi
+fi
 lane_pids=()
 lane_names=()
 # Job control gives every lane its own process group, which stop_lanes stops whole.
@@ -270,7 +289,7 @@ if [ "${#tests_lane[@]}" -gt 0 ]; then
 fi
 for target in "${targets[@]}"; do
   case "$target" in
-    unit-tests | coverage | performance-tests) ;;
+    unit-tests | coverage | performance-tests | conformance) ;;
     *) start_lane "$target" "$target" ;;
   esac
 done

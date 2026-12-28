@@ -50,6 +50,7 @@ jsn leaves out on purpose what would need code compiled while a program runs, su
 
 - [docs/scope.md](docs/scope.md) lists each feature, and each one left out with the reason.
 - [docs/compatibility.md](docs/compatibility.md) explains how the compatibility checks measure jsn against Node.js and Bun.
+- [docs/remaining-work.md](docs/remaining-work.md) shows everything left to do, with a count and a size for each part.
 
 ## Requirements
 
@@ -252,6 +253,7 @@ Node is the only reference: the smoke tests read no stored output, except the tw
 │   ├── test-runner.md          Explains jsn test and mocking modules.
 │   ├── formatter.md            Explains jsn fmt.
 │   ├── future-features.md      Lists the planned features.
+│   ├── remaining-work.md       Shows everything left to do, with a count and a size for each part.
 │   ├── testing.md              Explains the unit, smoke, performance and compatibility tests.
 │   ├── compatibility.md        Explains how the compatibility checks measure jsn against node and Bun.
 │   ├── bun.md                  Explains the goal of giving Bun's standard library.

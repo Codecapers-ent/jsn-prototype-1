@@ -62,7 +62,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `Object`, `Function`, `Array`, `String`, `Number`, `Boolean`, `Symbol`, `BigInt` and `Math`.
 - ✅ The `Error` types, with `Error.isError` and `SuppressedError`.
 - ✅ `JSON`, with `JSON.rawJSON` and `JSON.isRawJSON`.
-- ✅ `Date`, with the local time zone.
+- ✅ `Date`, with the local time zone, but on Linux, where a program always runs in UTC, as [executables.md](executables.md) explains.
 - ✅ `RegExp`, on jsn's own engine, with every flag, `v` included, the `Symbol.match`, `search`, `matchAll`, `replace` and `split` methods, and V8's legacy static accessors such as `RegExp.lastMatch`.
 - ✅ `Symbol.dispose` and `Symbol.asyncDispose`, `DisposableStack`, `AsyncDisposableStack`, `Iterator.prototype[Symbol.dispose]` and `AsyncIterator.prototype[Symbol.asyncDispose]`.
 - ✅ `Map`, `Set`, `WeakMap`, `WeakSet`, `WeakRef` and `FinalizationRegistry`.

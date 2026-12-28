@@ -100,8 +100,8 @@ Each departure is noted in a comment at its place in
   list it and its source keeps it only "for compatibility with
   dgram_legacy.js", so it is legacy, and [scope.md](scope.md#left-out-because-they-are-legacy)
   lists it.
-- jsn has no `node:cluster`, so a socket always binds in its own
-  process; node's cluster branch of `bind` is left out and
+- jsn's `node:cluster` shares no handles between processes, so a socket
+  always binds in its own process; node's cluster branch of `bind` is left out and
   `exclusive` changes nothing.
 - `bind({ fd })` throws `ERR_INVALID_FD_TYPE` with the type `UNKNOWN`,
   because jsn has no `guessHandleType` that could adopt an existing

@@ -9,6 +9,9 @@ always:
   - build.zig.zon
   - mise.toml
   - what-changed.yaml
+  # Each suite's target time, and the watchdog that fails a suite that runs past it.
+  - scripts/test-target-lib.sh
+  - scripts/test-targets.tsv
 
 # Markdown is documentation in this repository: no build or test reads it.
 ignore:
@@ -123,3 +126,4 @@ targets:
     paths:
       - src
       - scripts/check-conformance.sh
+      - scripts/install-acorn.sh

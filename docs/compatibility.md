@@ -17,6 +17,8 @@ Every check runs the same program twice: under node v26, and as the executable j
 
 [write-compat-completion.sh](../scripts/write-compat-completion.md) adds the six checklists up. The completion is the number of counted checks jsn passes divided by the number of counted checks, and each checklist shows its own share beside it. [check-completion.sh](../scripts/check-completion.md) builds jsn, runs the six checklists and prints the completion, all with one command.
 
+A seventh checklist is to be built, a goal the maintainer set on 28 December 2026: the top npm packages, which [remaining-work.md](remaining-work.md#top-npm-packages) names. It will run a real program that uses each package under node and compiled by jsn, pass when the two do the same, and count toward the completion. It isn't built yet, so the completion leaves it out.
+
 ```mermaid
 flowchart LR
     sources["Published sources:<br/>compatibility table, MDN data,<br/>node's API docs, Bun's types,<br/>Test262, TypeScript tests, compat/ checks"] --> programs["One program per check"]

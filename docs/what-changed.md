@@ -37,7 +37,7 @@ flowchart LR
 | `compat-esm`, `compat-stdlib`, `compat-node`, `compat-typescript` | `src`, their checks and scripts | the compatibility checklists, which never fail on a failed check |
 | `conformance` | `src`, its script | the JavaScript conformance checklist |
 
-Every target also watches `build.zig`, `build.zig.zon`, `mise.toml` and `what-changed.yaml`. CI's Windows unit tests run in the `unit-tests` target on a Windows machine; jsn has no local way to run them on another system.
+Every target also watches `build.zig`, `build.zig.zon`, `mise.toml`, `what-changed.yaml`, and `scripts/test-targets.tsv` and `scripts/test-target-lib.sh`, which hold each suite's target time and fail a suite that runs past it ([testing.md](testing.md#target-times)). CI's Windows unit tests run in the `unit-tests` target on a Windows machine; jsn has no local way to run them on another system.
 
 ## Working with it
 

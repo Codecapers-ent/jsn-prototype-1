@@ -24,6 +24,10 @@
 
 set -euo pipefail
 
+# Fails when the suite runs past its target time (scripts/test-targets.tsv).
+source "$(dirname "$0")/test-target-lib.sh"
+run_within_target compat-stdlib "$0" "$@"
+
 if [ "$#" -ne 2 ]; then
   echo "Usage: scripts/check-compat-stdlib.sh <compiler> <result-directory>" >&2
   echo "Checks <compiler> against every built-in of the JavaScript standard library that MDN's" >&2

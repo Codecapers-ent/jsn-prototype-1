@@ -6,18 +6,24 @@
 // byte for byte. scripts/check-test262-parser.sh runs it as `<acorn-directory>/tree.mjs`.
 //
 // Usage: node scripts/acorn-tree.mjs <file> [<acorn-directory>]
+//        node scripts/acorn-tree.mjs --batch <list-file> [<acorn-directory>]
 //
 // <acorn-directory> holds node_modules/acorn (default /tmp/acorncheck). On a syntax error it
-// prints acorn's message to standard error and exits with code 1.
+// prints acorn's message to standard error and exits with code 1. With --batch it reads lines of
+// `<file>\t<output-file>` from <list-file> and writes each file's tree to its output file, or
+// an empty output file on a syntax error, in one process, as scripts/check-test262-parser.sh
+// needs for thousands of files.
 //
 
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [path, acornDirectory = "/tmp/acorncheck"] = process.argv.slice(2);
+const batch = process.argv[2] === "--batch";
+const [path, acornDirectory = "/tmp/acorncheck"] = process.argv.slice(batch ? 3 : 2);
 if (path === undefined) {
-  process.stderr.write("Usage: node scripts/acorn-tree.mjs <file> [<acorn-directory>]\n");
+  process.stderr.write("Usage: node scripts/acorn-tree.mjs <file> [<acorn-directory>]\n" +
+    "       node scripts/acorn-tree.mjs --batch <list-file> [<acorn-directory>]\n");
   process.exit(2);
 }
 const acorn = await import(pathToFileURL(join(acornDirectory, "node_modules/acorn/dist/acorn.mjs")));
@@ -95,41 +101,63 @@ function nodeChildren(node) {
 // a long chain of `+`, cannot run the native stack out. A step is a node with its field name (null
 // for an item of a list) and depth, or a list field's line.
 //
-const lines = [];
-const steps = [{ node: null, field: null, depth: 0, program: true }];
-const source = readFileSync(path, "utf8");
-let program;
-try {
-  program = acorn.parse(source, { ecmaVersion: 2025, sourceType: "module" });
-} catch (error) {
-  process.stderr.write(error.message + "\n");
-  process.exit(1);
-}
-steps[0].node = program;
-while (steps.length > 0) {
-  const step = steps.pop();
-  const indentation = "  ".repeat(step.depth);
-  if (step.list !== undefined) {
-    lines.push(indentation + step.field + ":");
-    for (let position = step.list.length - 1; position >= 0; position -= 1) {
-      steps.push({ node: step.list[position], field: null, depth: step.depth + 1 });
+//
+// Returns the tree of `source` as `jsn --parse` prints it, or throws acorn's SyntaxError.
+//
+function treeOf(source) {
+  const lines = [];
+  const steps = [{ node: null, field: null, depth: 0, program: true }];
+  const program = acorn.parse(source, { ecmaVersion: 2025, sourceType: "module" });
+  steps[0].node = program;
+  while (steps.length > 0) {
+    const step = steps.pop();
+    const indentation = "  ".repeat(step.depth);
+    if (step.list !== undefined) {
+      lines.push(indentation + step.field + ":");
+      for (let position = step.list.length - 1; position >= 0; position -= 1) {
+        steps.push({ node: step.list[position], field: null, depth: step.depth + 1 });
+      }
+      continue;
     }
-    continue;
-  }
-  const prefix = step.field === null ? "" : step.field + ": ";
-  if (step.node === null) {
-    lines.push(indentation + prefix + "null");
-    continue;
-  }
-  lines.push(indentation + prefix + nodeHead(step.node));
-  const children = nodeChildren(step.node);
-  for (let position = children.length - 1; position >= 0; position -= 1) {
-    const [field, value] = children[position];
-    if (Array.isArray(value)) {
-      steps.push({ list: value, field, depth: step.depth + 1 });
-    } else {
-      steps.push({ node: value, field, depth: step.depth + 1 });
+    const prefix = step.field === null ? "" : step.field + ": ";
+    if (step.node === null) {
+      lines.push(indentation + prefix + "null");
+      continue;
+    }
+    lines.push(indentation + prefix + nodeHead(step.node));
+    const children = nodeChildren(step.node);
+    for (let position = children.length - 1; position >= 0; position -= 1) {
+      const [field, value] = children[position];
+      if (Array.isArray(value)) {
+        steps.push({ list: value, field, depth: step.depth + 1 });
+      } else {
+        steps.push({ node: value, field, depth: step.depth + 1 });
+      }
     }
   }
+  return lines.join("\n") + "\n";
 }
-process.stdout.write(lines.join("\n") + "\n");
+
+if (batch) {
+  for (const line of readFileSync(path, "utf8").split("\n")) {
+    if (line === "") continue;
+    const [file, output] = line.split("\t");
+    let tree = "";
+    try {
+      tree = treeOf(readFileSync(file, "utf8"));
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+    writeFileSync(output, tree);
+  }
+} else {
+  let tree;
+  try {
+    tree = treeOf(readFileSync(path, "utf8"));
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    process.stderr.write(error.message + "\n");
+    process.exit(1);
+  }
+  process.stdout.write(tree);
+}

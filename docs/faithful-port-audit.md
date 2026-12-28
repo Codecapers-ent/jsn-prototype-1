@@ -4,7 +4,7 @@ The maintainer asked on 23 December 2026: "When ci is fixed do a full audit to m
 
 The audit goes on, so the list grows as more is found.
 
-On 27 December 2026: 73 items done, 96 open. Each open item that was worked on says what is still missing.
+On 28 December 2026: 75 items done, 96 open. Each open item that was worked on says what is still missing.
 
 ## Modules written to match node, not translated
 
@@ -46,6 +46,8 @@ These files cite no upstream source in their header and read as written from nod
 - [ ] `src/runtime/builtins/node-crypto.zig`: re-translate from lib/crypto.js and lib/internal/crypto/*.js.
 - [ ] `node-util-types.zig` `isKeyObject` and `isCryptoKey`: node's types.js returns false when `process.versions.openssl` is not set and otherwise calls `isKeyObject` and `isCryptoKey` of lib/internal/crypto/keys.js; jsn reads a `Symbol.for` brand that node:crypto puts on its keys, which any program can also set.
 - [ ] `src/runtime/builtins/node-sqlite.zig`: re-translate from src/node_sqlite.cc.
+- [ ] `src/runtime/builtins/node-stream.zig`: re-translate from lib/internal/streams/*.js, lib/stream.js, lib/stream/promises.js and lib/stream/consumers.js. Found on 28 December 2026: it was written from node's API, as [the audit of 17 December](audits/node-differences.md) records, and keeps each stream's state in a record of its own in a WeakMap.
+- [ ] `src/runtime/inspect.zig`: re-translate from lib/internal/util/inspect.js. Found on 28 December 2026: it was written to give inspect's default output, so only the `depth` and `customInspect` options work, and a symbol key prints as `Symbol(k)` where node prints `[Symbol(k)]`.
 
 ## Specific spots
 
@@ -163,8 +165,8 @@ Each line is a comment in the code that says jsn does something other than what 
 - [ ] `node-zip-core.zig:713`: "the length of a self-extracting stub for one that carries a stub."
 - [x] `node-uv-errors.zig:103`: ".{ .name = "ENOSYS", .message = "function not implemented", .linux = -38, .macos = -78, .windows = -4054 }," Checked: "function not implemented" is libuv's own text for ENOSYS, not a departure.
 - [x] `node-process-module.zig:6`: "method on the process, as the JavaScript module's arrow functions did, where node's"
-- [ ] `node-zlib.zig:1108`: "stream in jsn, so a flush validates its kind and calls back on the"
-- [ ] `node-brotli-core.zig:4760`: ""lculatedsimplifiedle","
+- [x] `node-zlib.zig:1108`: "stream in jsn, so a flush validates its kind and calls back on the" Done on 27 December 2026 with the re-translation of zlib.js: `flush` is `base_flush` in `node-zlib-stream.zig`, for the brotli and zstd streams too.
+- [x] `node-brotli-core.zig:4760`: ""lculatedsimplifiedle"," Checked: it is text of brotli's own dictionary, not a departure.
 
 ## Files that cite node's source: functions with no counterpart
 

@@ -2149,6 +2149,103 @@ pub fn environment_source_entry(source: EnvironmentSource, index: u32) ?[]const 
 }
 
 //
+// Walks the entries of a starting environment source in order, each "NAME=value" text, as
+// environment_source_entry numbers them. Reading entry after entry this way costs one pass
+// over the source, where asking environment_source_entry for each index in turn starts over
+// every time, which made listing process.env's keys take time growing with the fourth power
+// of the number of variables.
+//
+pub const EnvironmentEntries = struct {
+    //
+    // The source walked.
+    //
+    source: EnvironmentSource,
+
+    //
+    // The entries of the table read so far, and the number of the next one.
+    //
+    index: u32 = 0,
+
+    //
+    // Where the next entry of the text starts.
+    //
+    offset: usize = 0,
+
+    //
+    // Returns the next entry, or null after the last.
+    //
+    pub fn next(entries: *EnvironmentEntries) ?[]const u8 {
+        if (entries.source.table != 0) {
+            // As platform.string_table_entry reads an entry, without counting the table
+            // again for each one.
+            const table: [*]const u64 = @ptrFromInt(entries.source.table);
+            if (entries.index >= 1_000_000 or table[entries.index] == 0) {
+                return null;
+            }
+            const text: [*]const u8 = @ptrFromInt(table[entries.index]);
+            var length: u32 = 0;
+            while (length < 16 * 1024 * 1024 and text[length] != 0) {
+                length += 1;
+            }
+            if (text[length] != 0) {
+                return null;
+            }
+            entries.index += 1;
+            return text[0..length];
+        }
+        const text = entries.source.text;
+        while (entries.offset < text.len) {
+            const start = entries.offset;
+            var end = start;
+            while (end < text.len and text[end] != 0) {
+                end += 1;
+            }
+            entries.offset = end + 1;
+            if (end > start) {
+                entries.index += 1;
+                return text[start..end];
+            }
+        }
+        return null;
+    }
+};
+
+//
+// Returns whether one of the first `count` entries of the source is named `name`.
+//
+pub fn __environment_name_among_first(source: EnvironmentSource, count: u32, name: []const u8) bool {
+    var entries: EnvironmentEntries = .{ .source = source };
+    var seen: u32 = 0;
+    while (seen < count) {
+        const entry = entries.next() orelse return false;
+        if (std.mem.eql(u8, environment_entry_name(entry), name)) {
+            return true;
+        }
+        seen += 1;
+    }
+    return false;
+}
+
+//
+// Returns whether entry number `index`, which is `entry`, is one environment_count and
+// environment_at report: the first entry of its name, and not removed in the overlay.
+//
+pub fn __environment_visible_entry(source: EnvironmentSource, index: u32, entry: []const u8) bool {
+    const name = environment_entry_name(entry);
+    if (__environment_name_among_first(source, index, name)) {
+        return false;
+    }
+    switch (environment_overlay_lookup(name)) {
+        .removed => {
+            return false;
+        },
+        .value, .unchanged => {
+            return true;
+        },
+    }
+}
+
+//
 // Returns the name of an environment entry, the part before its first '=', or the whole
 // entry when it has none.
 //
@@ -2164,39 +2261,14 @@ pub fn environment_entry_name(entry: []const u8) []const u8 {
 //
 pub fn __environment_entry_visible(source: EnvironmentSource, index: u32) bool {
     const entry = environment_source_entry(source, index) orelse return false;
-    const name = environment_entry_name(entry);
-    var earlier: u32 = 0;
-    while (earlier < index) {
-        const other = environment_source_entry(source, earlier) orelse break;
-        if (std.mem.eql(u8, environment_entry_name(other), name)) {
-            return false;
-        }
-        earlier += 1;
-    }
-    switch (environment_overlay_lookup(name)) {
-        .removed => {
-            return false;
-        },
-        .value, .unchanged => {
-            return true;
-        },
-    }
+    return __environment_visible_entry(source, index, entry);
 }
 
 //
 // Returns whether the source holds an entry named `name`.
 //
 pub fn __environment_source_has(source: EnvironmentSource, name: []const u8) bool {
-    const count = environment_source_count(source);
-    var index: u32 = 0;
-    while (index < count) {
-        const entry = environment_source_entry(source, index) orelse return false;
-        if (std.mem.eql(u8, environment_entry_name(entry), name)) {
-            return true;
-        }
-        index += 1;
-    }
-    return false;
+    return __environment_name_among_first(source, std.math.maxInt(u32), name);
 }
 
 //
@@ -2205,10 +2277,10 @@ pub fn __environment_source_has(source: EnvironmentSource, name: []const u8) boo
 //
 pub fn __environment_count_over(source: EnvironmentSource) u32 {
     var total: u32 = 0;
-    const count = environment_source_count(source);
+    var entries: EnvironmentEntries = .{ .source = source };
     var index: u32 = 0;
-    while (index < count) {
-        if (__environment_entry_visible(source, index)) {
+    while (entries.next()) |entry| {
+        if (__environment_visible_entry(source, index, entry)) {
             total += 1;
         }
         index += 1;
@@ -2261,12 +2333,11 @@ pub fn __copy_environment_name_value(name: []const u8, value: []const u8, buffer
 //
 pub fn __environment_at_over(source: EnvironmentSource, index: u32, buffer: []u8) ?[]u8 {
     var seen: u32 = 0;
-    const count = environment_source_count(source);
+    var entries: EnvironmentEntries = .{ .source = source };
     var entry_index: u32 = 0;
-    while (entry_index < count) {
-        if (__environment_entry_visible(source, entry_index)) {
+    while (entries.next()) |entry| {
+        if (__environment_visible_entry(source, entry_index, entry)) {
             if (seen == index) {
-                const entry = environment_source_entry(source, entry_index) orelse return null;
                 const name = environment_entry_name(entry);
                 switch (environment_overlay_lookup(name)) {
                     .value => |value| {
@@ -2370,15 +2441,12 @@ pub fn environment_variable_from(environment: u64, name: []const u8, buffer: []u
             .table = environment,
             .text = "",
         };
-        const count = environment_source_count(source);
-        var index: u32 = 0;
-        while (index < count) {
-            const entry = environment_source_entry(source, index) orelse return null;
+        var entries: EnvironmentEntries = .{ .source = source };
+        while (entries.next()) |entry| {
             if (std.mem.eql(u8, environment_entry_name(entry), name)) {
                 const equals = std.mem.indexOfScalar(u8, entry, '=') orelse return null;
                 return __copy_environment_text(entry[equals + 1 ..], buffer);
             }
-            index += 1;
         }
         return null;
     }

@@ -1,6 +1,6 @@
 # Tree shaking the runtime
 
-This is the plan for leaving unused parts of the runtime out of an executable, and how far it is built. The linker now keeps only the runtime code and data a program reaches through the runtime's own references: hello world went from 14.4 MB to 16.2 MB, depending on the target, to 0.68 MB to 0.93 MB (27 December 2026), as an ES module and as CommonJS. What is still in it comes mostly from startup, which creates every ECMAScript built-in whatever the program uses; the stages below take that out. [How it works now](#how-it-works-now) describes what is built.
+This is the plan for leaving unused parts of the runtime out of an executable, and how far it is built. The linker now keeps only the runtime code and data a program reaches through the runtime's own references: hello world went from 14.4 MB to 16.2 MB, depending on the target, to 0.68 MB to 0.93 MB (27 December 2026), as an ES module and as CommonJS. Startup now installs only the built-in areas a program keeps and defines only the methods something names; the [stages](#stages) below say what is still to do. [How it works now](#how-it-works-now) describes what is built.
 
 ## How it works now
 
@@ -157,7 +157,6 @@ node stays the reference, and the examples, the compatibility checklists and Jav
 
 ## Not known yet
 
-- **Whether 1 MB is reachable.** Counting the source lines hello world reaches suggests 0.6 to 0.9 MB of code, plus data, after stage 6.
 - **How big real programs are.** Many have wildcards on unknown values.
 - **How long the graph is.** Today's source files have about 1,000 links between them besides those to the 14 files nearly everything uses. Links from single members add to that.
 - **What `jsn` grows by.** The graph should take well under 0.5 MB. The relocations for both processors could take 5 to 8 MB.

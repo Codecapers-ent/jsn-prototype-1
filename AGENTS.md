@@ -94,6 +94,7 @@ The maintainer plans features by documenting them first, 28 December 2026: the R
 - Don't take a description of a planned feature out of a doc, or "correct" it, because the feature is missing. Don't add notes to those docs that say it is missing either: the list says so.
 - Don't count a planned feature as done: it gets no tick in `docs/scope.md`, no pass in a checklist and no part in the completion percentage, and every measured figure stays a measured one.
 - When a feature is planned, or its commands or design change, change the list first, then the docs it names.
+- The bans in this file stay in force until opting in to banned features, which that list plans, is built and the maintainer changes them. Don't prepare for it.
 - When a feature is built, bring its docs into line with what was built and take it off the list, in the same commit.
 
 ## Diagrams
@@ -104,7 +105,7 @@ Diagrams in `.md` files are Mermaid diagrams, in a fenced code block marked `mer
 
 The JavaScript conformance checklist is Test262, the official test suite for the JavaScript language standard (ECMA-262, published by Ecma International). It runs about 45,000 tests of the language itself and counts toward the completion figure. Tests of excluded run-time code features (eval, the Function constructor and the other exclusions listed in docs/compatibility.md) are left out. Call it "JavaScript conformance" in docs, script output and messages, and mention Test262 only to say where the tests come from.
 
-Run it locally with `zig build`, then `scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance`, with node v26 on the PATH. The script fetches the pinned Test262 commit into `/tmp/test262` when that folder is missing, takes about 25 minutes on four CPUs the first time and seconds when nothing changed, and writes the checklist to `tmp/compat-conformance/results.tsv.md` and the failures to `tmp/compat-conformance/failures.txt`. `scripts/check-conformance.md` and `docs/compatibility.md` explain it.
+Run it locally with `zig build`, then `scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance`, with node v26 on the PATH. The script fetches the pinned Test262 commit into `/tmp/test262` when that folder is missing, has a target of 30 minutes on four CPUs the first time, and takes seconds when nothing changed, and writes the checklist to `tmp/compat-conformance/results.tsv.md` and the failures to `tmp/compat-conformance/failures.txt`. `scripts/check-conformance.md` and `docs/compatibility.md` explain it.
 
 ## Security concerns and JavaScript design flaws
 
@@ -140,6 +141,8 @@ The hook runs only the targets whose files changed, so before a batch is pushed,
 - the compatibility checklists and the JavaScript conformance checklist.
 
 [docs/testing.md](docs/testing.md) gives each command. Never push with a test failing or not run.
+
+Every suite has a target time, local and in the workflow, in `scripts/test-targets.tsv`, and fails with an error when it runs past it (Ashley's rule, 28 December 2026). A suite that gets slower is fixed where it got slower, not given a higher target; [docs/testing.md](docs/testing.md#target-times) lists the targets.
 
 ## Handover
 

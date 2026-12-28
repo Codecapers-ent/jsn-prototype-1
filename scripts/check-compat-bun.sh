@@ -22,6 +22,10 @@
 
 set -euo pipefail
 
+# Fails when the suite runs past its target time (scripts/test-targets.tsv).
+source "$(dirname "$0")/test-target-lib.sh"
+run_within_target compat-bun "$0" "$@"
+
 if [ "$#" -ne 2 ]; then
   echo "Usage: scripts/check-compat-bun.sh <compiler> <result-directory>" >&2
   echo "Checks <compiler> against the API that Bun's type definitions declare and the behaviour" >&2

@@ -8,6 +8,10 @@
 
 set -euo pipefail
 
+# Fails when the suite runs past its target time (scripts/test-targets.tsv).
+source "$(dirname "$0")/test-target-lib.sh"
+run_within_target unit-tests "$0" "$@"
+
 if [ "$#" -ne 1 ]; then
   echo "Usage: scripts/test-unit.sh <log-directory>" >&2
   echo "Runs every unit test and writes the log and the results to <log-directory>." >&2
@@ -29,22 +33,35 @@ zig build --build-file "$repository_root/build.zig"
 # (src/runtime/runtime.zig and what it imports), so a runtime test file's category is under
 # src/runtime/.
 #
-# Usage: run_tests <binary> <source folder of its root file>
+# The two binaries run side by side, each on a processor of its own, since each test runner runs
+# its tests one at a time: start_tests starts one, and finish_tests waits for it and adds its log
+# and results, the compiler's first, so the files read the same as when they ran in turn.
+#
+# Usage: start_tests <binary>; finish_tests <binary> <source folder of its root file>
 #
 cd "$repository_root"
 : > "$log_file"
 : > "$results_file"
 exit_code=0
-run_tests() {
-  local binary=$1 folder=$2 binary_log="$log_directory/$1.log" binary_exit_code
+declare -A test_pids
+start_tests() {
+  local binary=$1 binary_log="$log_directory/$1.log"
   #
   # The output goes to the console as each test runs, as well as to the log, so a test that
   # never ends shows in a CI job's log as the last name printed.
   #
-  set +e
-  "zig-out/bin/$binary" 2>&1 | tee "$binary_log"
-  binary_exit_code=${PIPESTATUS[0]}
-  set -e
+  (
+    set +e
+    "zig-out/bin/$binary" 2>&1 | tee "$binary_log"
+    echo "${PIPESTATUS[0]}" > "$binary_log.exit"
+  ) &
+  test_pids[$binary]=$!
+}
+finish_tests() {
+  local binary=$1 folder=$2 binary_log="$log_directory/$1.log" binary_exit_code
+  wait "${test_pids[$binary]}" || true
+  binary_exit_code=$(cat "$binary_log.exit" 2> /dev/null || echo 1)
+  rm -f "$binary_log.exit"
   cat "$binary_log" >> "$log_file"
   #
   # "lib.parser.test.test.<name>" is a test in src/lib/parser.test.zig.
@@ -65,8 +82,10 @@ run_tests() {
     fi
   fi
 }
-run_tests jsn-tests src
-run_tests jsn-runtime-tests src/runtime
+start_tests jsn-tests
+start_tests jsn-runtime-tests
+finish_tests jsn-tests src
+finish_tests jsn-runtime-tests src/runtime
 
 bash "$repository_root/scripts/write-test-overview.sh" "Unit tests" \
   "Every function in src/, the compiler and the runtime, each called directly by its own tests." "$results_file"

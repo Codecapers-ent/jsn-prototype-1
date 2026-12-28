@@ -13,6 +13,8 @@ cp scripts/acorn-tree.mjs /tmp/acorncheck/tree.mjs
 | `<file>` | Yes | The file to parse. |
 | `<acorn-directory>` | No | The directory whose `node_modules` holds `acorn`. The default is `/tmp/acorncheck`. |
 
+With `--batch <list-file>` in place of `<file>`, it reads lines of `<file>\t<output-file>` from the list and writes each file's tree to its output file, or an empty file where acorn finds a syntax error, all in one process, as the parser check does for its thousands of tree files.
+
 It prints one line for each node, indented two spaces deeper than its parent: the field name, the node type, then the node's name or value and its flags. A string literal prints its value as `JSON.stringify` writes it, and a number, BigInt or regular expression literal prints its source text. A string field prints as `name=value`, such as `operator=+` or `kind=let`, and a flag prints its name only when it is true. Fields come in the order acorn adds them to the node, and a field that is null or an empty list prints no line. It leaves out the positions, `sourceType` and `directive`. It walks the tree with its own stack, so a deep tree does not run out of stack.
 
 It needs `node`. It exits with code 0 after printing the tree, with code 1 and acorn's message on standard error when the file has a syntax error, and with code 2 when no file is given.

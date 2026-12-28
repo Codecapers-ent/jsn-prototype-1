@@ -39,6 +39,10 @@
 
 set -euo pipefail
 
+# Fails when the suite runs past its target time (scripts/test-targets.tsv).
+source "$(dirname "$0")/test-target-lib.sh"
+run_within_target compat-typescript "$0" "$@"
+
 if [ "$#" -ne 2 ]; then
   echo "Usage: scripts/check-compat-typescript.sh <compiler> <result-directory>" >&2
   echo "Checks <compiler> against the TypeScript checks in compat/typescript and TypeScript's" >&2

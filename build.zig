@@ -122,6 +122,11 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(unit_tests).step);
     test_step.dependOn(&b.addRunArtifact(runtime_tests).step);
     add_test_file_step(b, target, optimize, runtime_images);
+    // `zig build runtime-packages` installs only the two runtime packages, in lib/, for CI's job
+    // that builds them for every other job.
+    const packages_step = b.step("runtime-packages", "Build only the two runtime packages, into lib/.");
+    packages_step.dependOn(&b.addInstallFile(runtime_images.x86_64, "lib/jsn-runtime-x86_64").step);
+    packages_step.dependOn(&b.addInstallFile(runtime_images.aarch64, "lib/jsn-runtime-aarch64").step);
 }
 
 //
@@ -672,6 +677,16 @@ pub fn link_c_library(
 // places it at any address.
 //
 pub fn add_runtime_images(b: *std.Build) RuntimeImages {
+    // CI builds the two packages once, in the job that the build of every other job waits for,
+    // and hands them to the rest in the folder JSN_RUNTIME_PACKAGES names, since they are the same
+    // files whatever machine builds them: the runtime is built for freestanding targets
+    // (docs/testing.md, "CI").
+    if (b.graph.environ_map.get("JSN_RUNTIME_PACKAGES")) |directory| {
+        return .{
+            .x86_64 = .{ .cwd_relative = b.pathJoin(&.{ directory, "jsn-runtime-x86_64" }) },
+            .aarch64 = .{ .cwd_relative = b.pathJoin(&.{ directory, "jsn-runtime-aarch64" }) },
+        };
+    }
     return .{
         .x86_64 = __add_runtime_images_image(b, .x86_64),
         .aarch64 = __add_runtime_images_image(b, .aarch64),

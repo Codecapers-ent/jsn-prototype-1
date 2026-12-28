@@ -19,6 +19,7 @@ Each section says what the feature does, gives its commands and options, and end
 | [Readable errors and call stacks](#readable-errors-and-call-stacks) | every command | [errors.md](errors.md), [error-handling.md](error-handling.md) |
 | [Importing data files](#importing-data-files) | `import rows from "./rows.csv"` | [data-imports.md](data-imports.md) |
 | [Zero configuration](#zero-configuration) | every command | [configuration.md](configuration.md) |
+| [Opting in to banned features](#opting-in-to-banned-features) | `--allow=<feature>` | Only here |
 
 ## How they fit together
 
@@ -399,12 +400,49 @@ Every command works in a folder that holds nothing but source files. jsn has no 
 
 **Today:** the compiler needs no configuration. The rest comes with each feature above.
 
+## Opting in to banned features
+
+Some features are banned from jsn today, such as `eval`. Later, a program that needs one can have it, but only when the person who compiles it asks with a compiler argument. Without the argument jsn refuses the program, as it does now.
+
+```sh
+jsn --allow=dynamic-code main.ts app
+jsn run --allow=dynamic-code main.ts
+```
+
+| Argument | What it allows | What it means for the program |
+| --- | --- | --- |
+| `--allow=dynamic-code` | `eval`, the `Function` constructors, `node:vm`, `node:repl`, `import()` and `require` of files that weren't compiled in, `module.stripTypeScriptTypes`, `ShadowRealm`, `Bun.build` and `Bun.Transpiler` | The executable holds a compiler, so it is larger, and it can run code nobody saw when it was built. Text from outside that reaches `eval` can take over the program. |
+| `--allow=webassembly` | `WebAssembly` and `node:wasi` | The executable holds a compiler for WebAssembly, and makes machine code while it runs. |
+| `--allow=native-libraries` | `node:ffi`, `process.dlopen`, native addons (`.node` files), `bun:ffi` and SQLite extensions | The program needs the library's file beside it, so it is no longer one file. A mistake in the library can crash the program or damage its memory. |
+
+Several are given as `--allow=dynamic-code,webassembly`. An executable holds only what its own arguments allow, so one built without them is the same as today.
+
+The error for a banned feature shows the argument and warns what it means:
+
+```
+error: eval is not supported unless you allow it
+  --> src/main.ts:3:1
+   |
+ 3 | eval(code);
+   | ^^^^ compiles and runs text while the program runs
+   |
+help: to allow it, compile with: --allow=dynamic-code
+warning: this puts a compiler in your executable, and lets the program run code
+         that nobody saw when it was built. If "code" can come from outside the
+         program, someone else can take it over.
+```
+
+Where jsn can't see the use until the program runs, such as `(0, eval)(code)`, the `EvalError` names the argument too. When a package is what needs the feature, the error names the package, so that the person can choose another one.
+
+**Today:** all of these are refused and no argument allows them. The bans in [CLAUDE.md](../CLAUDE.md) stay in force until this is built, and the maintainer changes them then. Until that day nothing is added to prepare for it. [scope.md](scope.md#skipped-on-purpose) lists each banned feature with the reason.
+
 ## What stays out
 
-- `bun -e`, `bun -p`, `bun run -` and `bun repl`, which take a program as text.
+- `bun -e`, `bun -p`, `bun run -` and `bun repl`, which take a program as text. [Opting in](#opting-in-to-banned-features) is for what a program does, and adds no commands.
 - Bun commands that aren't on the maintainer's list: `bun build` with its bundler options, `bun lint`, `bun check`, `bun init`, `bun create` and `bun upgrade`.
 - `bun --hot`, which keeps the process and its globals between reloads. `--watch` restarts the program.
-- Packages that need a native addon, a `.node` file. They install, but importing the addon fails, as it does today.
+- Packages that need a native addon, a `.node` file, unless `--allow=native-libraries` is given. They install, but importing the addon fails, as it does today.
+- What Node.js and Bun deprecate, and legacy features. They are left out, not banned, so no argument brings them back.
 
 ## Open questions
 

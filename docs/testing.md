@@ -99,6 +99,25 @@ scripts/check-completion.sh
 
 [compatibility.md](compatibility.md) explains how the checklists decide that a check passes, what they leave out and what a completion of 100% guarantees. [compat/README.md](../compat/README.md) explains how to write an ES module check, a Node.js or Bun behaviour check or a TypeScript check.
 
+## Target times
+
+Every test suite has a target time, one for a local run and one for the workflow, and a suite that has not finished by its target fails with an error, at Ashley's word on 28 December 2026. `scripts/test-targets.tsv` holds the targets, which the pre-commit hook and the workflow both read, so they cannot drift apart. Each suite's script sources `scripts/test-target-lib.sh` and calls `run_within_target` first thing, so the limit holds however the script is started: the hook, the workflow or by hand. When a suite reaches its target, the library stops the script and every process it started and fails with an error that names the suite, its target, the platform and the script's last line of output. A finished suite prints how long it took against its target, and every run is added to `tmp/test-durations.tsv`, so the hook records each target's time. `JSN_TEST_TARGETS_FILE` names another file of targets, which is how the library is tested with a target set absurdly low. A checklist's failing checks still do not fail a run; only running past the target, or not being able to run, does.
+
+The workflow targets are each job's time on 30d58d2, the last green run before tree shaking (run 52054193798), plus about half, rounded up: they come from a healthy run, never a slow one. The local targets are the measured ones where there is a measurement: conformance 30 minutes, against 24 on 23 December, and the whole hook 60 minutes, against 50 on 23 December. The other local targets are provisional, the x86_64 Linux workflow targets, until the next healthy hook run records their times in `tmp/test-durations.tsv`.
+
+| Suite | Local | Workflow |
+| --- | --- | --- |
+| Whole hook (`hook`) | 60 min | - |
+| `compile` (`zig build`) | 10 min | - |
+| Unit tests | 11 min | 11 min x86_64 Linux, 10 aarch64 Linux, 30 x86_64 macOS, 23 aarch64 macOS, 14 Windows |
+| Coverage | 14 min | 14 min |
+| Smoke tests | 10 min | 10 min x86_64 Linux, 11 aarch64 Linux, 22 x86_64 macOS, 17 aarch64 macOS, 16 Windows |
+| Performance tests | 16 min | 16 min Linux, 34 x86_64 macOS, 23 aarch64 macOS, 21 Windows |
+| Parser check | 10 min | 10 min |
+| Each compatibility checklist | 12 min | 12 min |
+| JavaScript conformance | 30 min | - |
+| A conformance share | - | 17 min |
+
 ## Before every push
 
 The pre-commit hook runs [scripts/run-changed.sh](../scripts/run-changed.md), which runs every target above whose files changed since it last passed, as [what-changed](what-changed.md) decides, and refuses the commit when one fails. `scripts/install-hooks.sh` enables it in a clone. Before pushing, run every test above in full as well, as [CLAUDE.md](../CLAUDE.md) says, and push only when all of them pass.
@@ -106,3 +125,7 @@ The pre-commit hook runs [scripts/run-changed.sh](../scripts/run-changed.md), wh
 ## Continuous integration
 
 The [Test Compiler workflow](workflows/test-compiler.md) runs the unit tests, the smoke tests and the performance tests on every platform, and the coverage check and the compatibility checks on Linux x86_64, on every push to `main` and on pull requests, and shows an overview of each on the run page.
+
+### CI
+
+The two runtime packages, which every build compiles optimized for freestanding x86_64 and aarch64, are the longest part of a build, several minutes even on a fast runner, and they are the same files whatever machine builds them. So the workflow's runtime packages job builds them once, with `zig build runtime-packages`, and every job that builds the compiler waits for it, downloads them and names their folder in `JSN_RUNTIME_PACKAGES`, which `build.zig` (`add_runtime_images`) then uses in place of building them. A local build never sets it and builds them itself. The unit test script runs `jsn-tests` and `jsn-runtime-tests` side by side, since each test runner runs its tests one at a time, and adds their logs and results in the same order as before.

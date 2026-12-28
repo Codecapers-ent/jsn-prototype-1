@@ -457,6 +457,58 @@ test "environment source entries split the environ text" {
 }
 
 //
+// Checks EnvironmentEntries walks the same entries environment_source_entry numbers, for the
+// environ text and for a table, and that a long environment lists its variables, the first of
+// each name only, with environment_count and environment_at's walk, which once asked for every
+// entry by its number and took time growing with the fourth power of the variables.
+//
+test "environment entries walk the text and the table in order" {
+    const text_source: platform_linux.EnvironmentSource = .{
+        .table = 0,
+        .text = "A=1\x00\x00B=two=2\x00C\x00",
+    };
+    var walk: platform_linux.EnvironmentEntries = .{ .source = text_source };
+    try testing.expectEqualStrings("A=1", walk.next().?);
+    try testing.expectEqualStrings("B=two=2", walk.next().?);
+    try testing.expectEqualStrings("C", walk.next().?);
+    try testing.expect(walk.next() == null);
+    const first: [*:0]const u8 = "X=1";
+    const second: [*:0]const u8 = "Y=2";
+    const table = [_]u64{ @intFromPtr(first), @intFromPtr(second), 0 };
+    const table_source: platform_linux.EnvironmentSource = .{
+        .table = @intFromPtr(&table),
+        .text = "",
+    };
+    var table_walk: platform_linux.EnvironmentEntries = .{ .source = table_source };
+    try testing.expectEqualStrings("X=1", table_walk.next().?);
+    try testing.expectEqualStrings("Y=2", table_walk.next().?);
+    try testing.expect(table_walk.next() == null);
+    try testing.expect(platform_linux.__environment_source_has(table_source, "Y"));
+    try testing.expect(!platform_linux.__environment_source_has(table_source, "Z"));
+
+    // 400 variables, every tenth named again later, which getenv and so the count hide.
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    var index: u32 = 0;
+    while (index < 400) : (index += 1) {
+        const name = if (index % 10 == 9) index - 9 else index;
+        try text.print(testing.allocator, "V{d}={d}\x00", .{ name, index });
+    }
+    const long_source: platform_linux.EnvironmentSource = .{ .table = 0, .text = text.items };
+    // Variables only the overlay holds, which an earlier test may have set, follow the source's.
+    const overlay_only = platform_linux.__environment_count_over(.{ .table = 0, .text = "" });
+    const count = platform_linux.__environment_count_over(long_source);
+    try testing.expectEqual(@as(u32, 360) + overlay_only, count);
+    var buffer: [64]u8 = undefined;
+    try testing.expectEqualStrings("V0=0", platform_linux.__environment_at_over(long_source, 0, &buffer).?);
+    try testing.expectEqualStrings("V10=10", platform_linux.__environment_at_over(long_source, 9, &buffer).?);
+    try testing.expectEqualStrings("V398=398", platform_linux.__environment_at_over(long_source, 359, &buffer).?);
+    try testing.expect(platform_linux.__environment_at_over(long_source, count, &buffer) == null);
+    try testing.expect(platform_linux.__environment_entry_visible(long_source, 0));
+    try testing.expect(!platform_linux.__environment_entry_visible(long_source, 9));
+}
+
+//
 // Checks the process operations against the test process itself on Linux: the executable
 // path is absolute, the parent id is read, the ids match the system calls, signal zero
 // to this process succeeds and to a process that cannot exist fails, the resource use

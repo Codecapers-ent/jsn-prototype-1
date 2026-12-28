@@ -13,6 +13,10 @@
 
 set -euo pipefail
 
+# Fails when the suite runs past its target time (scripts/test-targets.tsv).
+source "$(dirname "$0")/test-target-lib.sh"
+run_within_target smoke-tests "$0" "$@"
+
 if [ "$#" -lt 2 ]; then
   echo "Usage: scripts/test-examples.sh <compiler> <log-directory> [<test-to-skip>...]" >&2
   echo "Runs every example's smoke test with <compiler> and writes the logs to <log-directory>," >&2

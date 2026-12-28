@@ -21,6 +21,10 @@
 
 set -euo pipefail
 
+# Fails when the suite runs past its target time (scripts/test-targets.tsv).
+source "$(dirname "$0")/test-target-lib.sh"
+run_within_target compat-esm "$0" "$@"
+
 if [ "$#" -ne 2 ]; then
   echo "Usage: scripts/check-compat-esm.sh <compiler> <result-directory>" >&2
   echo "Checks <compiler> against the ECMAScript compatibility table and the ES module checks" >&2

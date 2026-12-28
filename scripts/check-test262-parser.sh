@@ -27,6 +27,10 @@
 
 set -euo pipefail
 
+# Fails when the suite runs past its target time (scripts/test-targets.tsv).
+source "$(dirname "$0")/test-target-lib.sh"
+run_within_target parser-check "$0" "$@"
+
 if [ "$#" -lt 2 ] || [ "$#" -gt 4 ]; then
   echo "Usage: scripts/check-test262-parser.sh <compiler> <result-directory> [<acorn-directory>] [<test262-directory>]" >&2
   echo "Parses the Test262 parser tests and Test262's language and built-ins tests with" >&2
@@ -182,22 +186,21 @@ EOF
 #   $1  the job's line from jobs.tsv
 #
 check_one_file() {
-  local group expectation path
-  IFS=$'\t' read -r group expectation path <<< "$1"
-  local name
-  name=$(printf '%s' "$path" | cksum | cut -d ' ' -f 1)
+  local name group expectation path
+  IFS=$'\t' read -r name group expectation path <<< "$1"
   local tree_file="$output_directory/$name.jsn"
   local error_file="$output_directory/$name.error"
   local exit_code=0
-  $timeout_command "$compiler" --parse "$path" > "$tree_file" 2> "$error_file" || exit_code=$?
-  local message
-  message=$(head -n 1 "$error_file" | cut -c 1-300)
-  #
-  # Direct eval is banned in jsn (CLAUDE.md, "No dynamically compiled code"), so a file it should
-  # accept is a banned test when the only error is jsn's own eval refusal, word for word, at a
-  # position in that file. Any other error, or an eval refusal for a file that must be rejected,
-  # still fails.
-  #
+  # Only a tree job compares jsn's tree, so the others send it nowhere.
+  local tree_output=/dev/null
+  if [ "$expectation" = tree ]; then
+    tree_output=$tree_file
+  fi
+  $timeout_command "$compiler" --parse "$path" > "$tree_output" 2> "$error_file" || exit_code=$?
+  local message=""
+  if [ "$exit_code" -ne 0 ]; then
+    message=$(head -n 1 "$error_file" | cut -c 1-300)
+  fi
   if [ "$exit_code" -eq 1 ] && [ "$expectation" != reject ] &&
     [ "$(wc -l < "$error_file")" -eq 1 ] &&
     [[ "$message" =~ ^"$path":[0-9]+:[0-9]+:\ eval\ is\ not\ supported:\ jsn\ compiles\ programs\ ahead\ of\ time$ ]]; then
@@ -225,38 +228,53 @@ check_one_file() {
     tree)
       if [ "$exit_code" -ne 0 ]; then
         printf 'FAIL\t%s\t%s\texit code %s %s\n' "$group" "$path" "$exit_code" "$message"
+        rm -f "$output_directory/$name.acorn"
+      elif cmp -s "$tree_file" "$output_directory/$name.acorn"; then
+        printf 'PASS\t%s\t%s\n' "$group" "$path"
+        rm -f "$output_directory/$name.acorn"
       else
-        node "$acorn_directory/tree.mjs" "$path" > "$output_directory/$name.acorn"
-        if cmp -s "$tree_file" "$output_directory/$name.acorn"; then
-          printf 'PASS\t%s\t%s\n' "$group" "$path"
-          rm -f "$output_directory/$name.acorn"
-        else
-          printf 'FAIL\t%s\t%s\ttree differs from acorn: diff %s %s\n' "$group" "$path" \
-            "$output_directory/$name.acorn" "$tree_file"
-          rm -f "$error_file"
-          return
-        fi
+        printf 'FAIL\t%s\t%s\ttree differs from acorn: diff %s %s\n' "$group" "$path" \
+          "$output_directory/$name.acorn" "$tree_file"
+        rm -f "$error_file"
+        return
       fi
       ;;
   esac
   rm -f "$tree_file" "$error_file"
 }
+
 #
-# A parse that runs for longer than 20 seconds has hung, so it fails rather than stopping the
-# check, where the timeout command is there.
+# Checks each job of a batch, so xargs starts one shell for many files rather than one for each.
 #
+check_files() {
+  local job
+  for job in "$@"; do
+    check_one_file "$job"
+  done
+}
+
 timeout_command=""
 if command -v timeout > /dev/null; then
   timeout_command="timeout 20"
 fi
-export -f check_one_file
+export -f check_one_file check_files
 export compiler acorn_directory output_directory timeout_command
+
+#
+# Each job gets its line number as its name, for its output files. acorn's tree of every tree
+# job is written first, by one node process, rather than one process for each file.
+#
+numbered_jobs_file="$result_directory/numbered-jobs.tsv"
+awk -F '\t' 'BEGIN { OFS = "\t" } { print NR, $0 }' "$jobs_file" > "$numbered_jobs_file"
+awk -F '\t' -v directory="$output_directory" '$3 == "tree" { print $4 "\t" directory "/" $1 ".acorn" }' \
+  "$numbered_jobs_file" > "$result_directory/trees.tsv"
+node "$acorn_directory/tree.mjs" --batch "$result_directory/trees.tsv" "$acorn_directory"
 
 job_count=$(wc -l < "$jobs_file")
 parallel_count=${PARALLEL_COUNT:-$(getconf _NPROCESSORS_ONLN)}
 echo "Parsing $job_count files, $parallel_count at a time..."
-tr '\n' '\0' < "$jobs_file" |
-  xargs -0 -n 1 -P "$parallel_count" bash -c 'check_one_file "$1"' _ > "$results_file"
+tr '\n' '\0' < "$numbered_jobs_file" |
+  xargs -0 -n 64 -P "$parallel_count" bash -c 'check_files "$@"' _ > "$results_file"
 
 #
 # The banned tests, which call eval directly, go in their own list, with their reason.

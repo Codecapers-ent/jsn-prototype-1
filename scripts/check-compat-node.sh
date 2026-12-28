@@ -23,6 +23,10 @@
 
 set -euo pipefail
 
+# Fails when the suite runs past its target time (scripts/test-targets.tsv).
+source "$(dirname "$0")/test-target-lib.sh"
+run_within_target compat-node "$0" "$@"
+
 if [ "$#" -ne 2 ]; then
   echo "Usage: scripts/check-compat-node.sh <compiler> <result-directory>" >&2
   echo "Checks <compiler> against the Node.js API that node's documentation lists and the" >&2

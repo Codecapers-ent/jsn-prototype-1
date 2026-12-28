@@ -33,6 +33,15 @@
 
 set -euo pipefail
 
+# Fails when the check runs past its target time (scripts/test-targets.tsv): a workflow share's
+# when CONFORMANCE_SHARD names one, and the whole run's otherwise.
+source "$(dirname "$0")/test-target-lib.sh"
+if [ -n "${CONFORMANCE_SHARD:-}" ]; then
+  run_within_target conformance-share "$0" "$@"
+else
+  run_within_target conformance "$0" "$@"
+fi
+
 merge=0
 if [ "${1:-}" = "--merge" ]; then
   merge=1
@@ -61,6 +70,7 @@ else
   result_directory=$(cd "$2" && pwd)
   shift 2
 fi
+repository_root=$(cd "$(dirname "$0")/.." && pwd)
 test262_directory=${TEST262_DIRECTORY:-/tmp/test262}
 test_timeout=${TEST262_TIMEOUT:-10}
 directories=("$@")
@@ -147,15 +157,22 @@ else
   # One node process reads every test, because starting a process for each would take most of the
   # listing.
   #
+  # acorn tells which tests read the global object through `this` (see globalObjectUse below).
+  node_tools_directory="$repository_root/tmp/node-tools"
+  if [ ! -f "$node_tools_directory/node_modules/acorn/package.json" ]; then
+    bash "$repository_root/scripts/install-acorn.sh" "$node_tools_directory" > /dev/null
+  fi
   echo "Listing the tests..."
   node --input-type=module - "$test262_directory" "$jobs_file" "$skipped_file" \
-    "$modules_directory" "${directories[@]}" <<'EOF'
+    "$modules_directory" "$node_tools_directory" "${directories[@]}" <<'EOF'
   import { readdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
-  import { join } from "node:path";
+  import { join, dirname } from "node:path";
   import { createHash } from "node:crypto";
+  import { createRequire } from "node:module";
 
-  const [test262Directory, jobsFile, skippedFile, modulesDirectory, ...directories] =
-    process.argv.slice(2);
+  const [test262Directory, jobsFile, skippedFile, modulesDirectory, nodeToolsDirectory,
+    ...directories] = process.argv.slice(2);
+  const acorn = createRequire(join(nodeToolsDirectory, "package.json"))("acorn");
 
   // The features of Test262 that need a second realm or a host hook a compiled program cannot
   // provide. Every language feature runs, whether or not node v26 ships it: node runs each test
@@ -230,6 +247,55 @@ else
     detachArrayBuffer: function (buffer) { buffer.transfer(); return null; },
   };
   `;
+  // The shim for a test that never names the global object: the same without $262.global.
+  const shimWithoutGlobal = `var print = function (message) { console.log(String(message)); };
+  var $262 = {
+    detachArrayBuffer: function (buffer) { buffer.transfer(); return null; },
+  };
+  `;
+
+  //
+  // Whether a test may reach the global object through the shim or the wrapper: whether any of
+  // its files (its source, its harness files and the fixture files beside it) names globalThis
+  // or $262 anywhere, comments included, or the wrapped code reads `this` outside every function
+  // of its own, where `this` is the wrapper's, or acorn cannot parse it. A program that names
+  // globalThis keeps the whole runtime, every Node.js global module included, which makes each
+  // compile several times slower, so a test that cannot reach the global object runs without
+  // it: its harness and source run inside a function called with no `this`, which in a test that
+  // never reads `this` there changes nothing, and its shim has no $262.global. A `this` inside a
+  // function of the test's own, or inside sta.js's Test262Error, is that function's, so it does
+  // not count; one in a class body's field or static block counts, to be safe.
+  //
+  function globalObjectUse(texts, wrapped) {
+    if (texts.some(text => /globalThis|\$262/.test(text))) return true;
+    let tree;
+    try {
+      tree = acorn.parse(wrapped, { ecmaVersion: "latest", sourceType: "script" });
+    } catch {
+      return true;
+    }
+    // The wrapper is the one function expression of the program's one statement.
+    let found = false;
+    function visit(node, depth) {
+      if (found || node === null || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+        for (const item of node) visit(item, depth);
+        return;
+      }
+      if (typeof node.type !== "string") return;
+      if (node.type === "ThisExpression" && depth <= 1) {
+        found = true;
+        return;
+      }
+      const ownThis = node.type === "FunctionExpression" || node.type === "FunctionDeclaration";
+      for (const key of Object.keys(node)) {
+        if (key === "type" || key === "start" || key === "end") continue;
+        visit(node[key], ownThis ? depth + 1 : depth);
+      }
+    }
+    visit(tree, 0);
+    return found;
+  }
 
   function listFiles(directory) {
     const files = [];
@@ -379,12 +445,23 @@ else
       const raw = flags.includes("raw");
       const nonStrict = raw || flags.includes("noStrict");
       const kind = flags.includes("module") ? "module" : (nonStrict ? "cjs" : "script");
-      let module = shim + parts.join("\n") + "\n" + source;
+      const fixtures = readdirSync(dirname(path)).filter(name => name.includes("_FIXTURE"))
+        .map(name => readFileSync(join(dirname(path), name), "utf8"));
+      const body = parts.join("\n") + "\n" + source;
+      let module;
       if (raw) {
         module = source;
       } else if (kind !== "module" && phase !== "parse") {
-        module = shim + "(function () {\n" + parts.join("\n") + "\n" + source +
-          "\n}).call(globalThis);\n";
+        const wrapped = "(function () {\n" + body + "\n})";
+        if (globalObjectUse([source, ...parts, ...fixtures], wrapped)) {
+          module = shim + wrapped + ".call(globalThis);\n";
+        } else {
+          module = shimWithoutGlobal + wrapped + "();\n";
+        }
+      } else if (globalObjectUse([source, ...parts, ...fixtures], "")) {
+        module = shim + body;
+      } else {
+        module = shimWithoutGlobal + body;
       }
       const name = createHash("sha1").update(path).digest("hex");
       writeFileSync(join(modulesDirectory, name + (kind === "cjs" ? ".cjs" : ".js")), module);

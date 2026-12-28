@@ -11,6 +11,10 @@
 
 set -euo pipefail
 
+# Fails when the suite runs past its target time (scripts/test-targets.tsv).
+source "$(dirname "$0")/test-target-lib.sh"
+run_within_target coverage "$0" "$@"
+
 if [ "$#" -ne 1 ]; then
   echo "Usage: scripts/test-coverage.sh <report-directory>" >&2
   echo "Measures the line coverage of src/ with kcov and writes the report to <report-directory>." >&2

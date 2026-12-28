@@ -14,6 +14,10 @@
 
 set -euo pipefail
 
+# Fails when the suite runs past its target time (scripts/test-targets.tsv).
+source "$(dirname "$0")/test-target-lib.sh"
+run_within_target performance-tests "$0" "$@"
+
 if [ "$#" -lt 2 ]; then
   echo "Usage: scripts/test-performance.sh <compiler> <log-directory> [<test-to-skip>...]" >&2
   echo "Runs every performance test with <compiler> and writes the logs to <log-directory>," >&2
