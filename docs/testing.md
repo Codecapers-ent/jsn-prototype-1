@@ -101,20 +101,20 @@ scripts/check-completion.sh
 
 ## Target times
 
-Every test suite has a target time, one for a local run and one for the workflow, and a suite that has not finished by its target fails with an error, at Ashley's word on 28 December 2026. `scripts/test-targets.tsv` holds the targets, which the pre-commit hook and the workflow both read, so they cannot drift apart. Each suite's script sources `scripts/test-target-lib.sh` and calls `run_within_target` first thing, so the limit holds however the script is started: the hook, the workflow or by hand. When a suite reaches its target, the library stops the script and every process it started and fails with an error that names the suite, its target, the platform and the script's last line of output. A finished suite prints how long it took against its target, and every run is added to `tmp/test-durations.tsv`, so the hook records each target's time. `JSN_TEST_TARGETS_FILE` names another file of targets, which is how the library is tested with a target set absurdly low. A checklist's failing checks still do not fail a run; only running past the target, or not being able to run, does.
+Every test suite has a target time, one for a local run and one for the workflow, and a suite that has not finished by its target fails with an error, at the maintainer's word on 28 December 2026. `scripts/test-targets.tsv` holds the targets, which the pre-commit hook and the workflow both read, so they cannot drift apart. Each suite's script sources `scripts/test-target-lib.sh` and calls `run_within_target` first thing, so the limit holds however the script is started: the hook, the workflow or by hand. When a suite reaches its target, the library stops the script and every process it started and fails with an error that names the suite, its target, the platform and the script's last line of output. A finished suite prints how long it took against its target, and every run is added to `tmp/test-durations.tsv`, so the hook records each target's time. `JSN_TEST_TARGETS_FILE` names another file of targets, which is how the library is tested with a target set absurdly low. A checklist's failing checks still do not fail a run; only running past the target, or not being able to run, does.
 
-The workflow targets are each job's time on 30d58d2, the last green run before tree shaking (run 52054193798), plus about half, rounded up: they come from a healthy run, never a slow one. The local targets are the measured ones where there is a measurement: conformance 30 minutes, against 24 on 23 December, and the whole hook 60 minutes, against 50 on 23 December. The other local targets are provisional, the x86_64 Linux workflow targets, until the next healthy hook run records their times in `tmp/test-durations.tsv`.
+The workflow targets are each job's time on 30d58d2, the last green run before tree shaking (run 52054193798), plus about half, rounded up: they come from a healthy run, never a slow one. The local targets are the measured ones where there is a measurement: conformance 30 minutes, against 24 on 23 December, and the whole hook 60 minutes, against 50 on 23 December. The other local targets come from the slowest passing time each suite had in the hooks of 28 December 2026, with the other suites running beside it, plus a margin of a quarter to a half, rounded up: unit tests 458 s, coverage 436 s, compatibility checks from 54 s (standard library) to 229 s (ESM) and 525 s (TypeScript, whose 12 minutes stand), and performance tests 29 s. A target is only ever tightened from a measured time, never loosened.
 
 | Suite | Local | Workflow |
 | --- | --- | --- |
 | Whole hook (`hook`) | 60 min | - |
 | `compile` (`zig build`) | 10 min | - |
-| Unit tests | 11 min | 11 min x86_64 Linux, 10 aarch64 Linux, 30 x86_64 macOS, 23 aarch64 macOS, 14 Windows |
-| Coverage | 14 min | 14 min |
+| Unit tests | 10 min | 11 min x86_64 Linux, 10 aarch64 Linux, 30 x86_64 macOS, 23 aarch64 macOS, 14 Windows |
+| Coverage | 10 min | 14 min |
 | Smoke tests | 10 min | 10 min x86_64 Linux, 11 aarch64 Linux, 22 x86_64 macOS, 17 aarch64 macOS, 16 Windows |
-| Performance tests | 16 min | 16 min Linux, 34 x86_64 macOS, 23 aarch64 macOS, 21 Windows |
+| Performance tests | 3 min | 16 min Linux, 34 x86_64 macOS, 23 aarch64 macOS, 21 Windows |
 | Parser check | 10 min | 10 min |
-| Each compatibility checklist | 12 min | 12 min |
+| Each compatibility checklist | 2 min standard library, 2.5 Node.js and Bun, 6 ESM, 12 TypeScript | 12 min |
 | JavaScript conformance | 30 min | - |
 | A conformance share | - | 17 min |
 

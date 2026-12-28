@@ -41,11 +41,11 @@ The maintainer's rule, 27 December 2026: "I want 100% compatibility with bun std
 
 ## Debug builds for every test
 
-Ashley's rule, 28 December 2026: "debug builds are the default and used for all tests". Every test, check and checklist, local and in CI, runs with the debug build of jsn (`zig build`, `zig-out/bin/jsn`), never a release build.
+The maintainer's rule, 28 December 2026: "debug builds are the default and used for all tests". Every test, check and checklist, local and in CI, runs with the debug build of jsn (`zig build`, `zig-out/bin/jsn`), never a release build.
 
 ## No branches
 
-Ashley's rule, 28 December 2026: "agents should not use branches unless instructed explicitly by the human." Work and push on main unless Ashley explicitly asks for a branch.
+The maintainer's rule, 28 December 2026: "agents should not use branches unless instructed explicitly by the human." Work and push on main unless the maintainer explicitly asks for a branch.
 
 ## Commit messages
 
@@ -142,7 +142,7 @@ The hook runs only the targets whose files changed, so before a batch is pushed,
 
 [docs/testing.md](docs/testing.md) gives each command. Never push with a test failing or not run.
 
-Every suite has a target time, local and in the workflow, in `scripts/test-targets.tsv`, and fails with an error when it runs past it (Ashley's rule, 28 December 2026). A suite that gets slower is fixed where it got slower, not given a higher target; [docs/testing.md](docs/testing.md#target-times) lists the targets.
+Every suite has a target time, local and in the workflow, in `scripts/test-targets.tsv`, and fails with an error when it runs past it (the maintainer's rule, 28 December 2026). A suite that gets slower is fixed where it got slower, not given a higher target; [docs/testing.md](docs/testing.md#target-times) lists the targets.
 
 ## Handover
 
