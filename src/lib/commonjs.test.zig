@@ -5,6 +5,7 @@
 const std = @import("std");
 const commonjs = @import("commonjs.zig");
 const fixture = @import("lower-fixture.test.zig");
+const node_modules = @import("node-modules.zig");
 const syntax_tree = @import("syntax-tree.zig");
 
 const Allocator = std.mem.Allocator;
@@ -142,14 +143,13 @@ test "analyse_tree finds requires and import.meta" {
     try analyse(gpa,
         \\const a = require("./a.js");
         \\const b = require("./b.js"), again = require("./a.js");
-        \\require(name);
         \\require();
         \\other("./c.js");
         \\console.log(import.meta);
     , &analysis);
     defer commonjs.free_analysis(gpa, &analysis);
     try expect_strings(&.{ "./a.js", "./b.js" }, analysis.require_specifiers.items);
-    try expectEqual(6, analysis.import_meta_location.?.line);
+    try expectEqual(5, analysis.import_meta_location.?.line);
     const checked = try commonjs.check_source(gpa, "exports.a = require(\"x\"); module.exports = { b };");
     defer gpa.free(checked);
     var parsed: fixture.ParsedModule = undefined;
@@ -174,7 +174,7 @@ test "required_specifiers finds the requires of an ES module" {
     try fixture.parse_source(gpa,
         \\import { createRequire } from "node:module";
         \\const require = createRequire(import.meta.url);
-        \\require("./a.cjs"); require("./b.json"); require("./a.cjs"); require(x); require();
+        \\require("./a.cjs"); require("./b.json"); require("./a.cjs"); require();
     , &parsed);
     defer fixture.deinit_parsed(gpa, &parsed);
     var specifiers: std.ArrayList([]u8) = .empty;
@@ -186,6 +186,48 @@ test "required_specifiers finds the requires of an ES module" {
     }
     try commonjs.required_specifiers(gpa, &parsed.tree, &specifiers);
     try expect_strings(&.{ "./a.cjs", "./b.json" }, specifiers.items);
+}
+
+//
+// Checks a `require(name)` or `getBuiltinModule(name)` with a name worked out as the program
+// runs brings in every built-in module that is not internal, once each, after what a literal
+// names, in an ES module's createRequire and in a CommonJS module, as node can load any of them.
+//
+test "a require or getBuiltinModule of a computed name brings in every built-in module" {
+    const gpa = std.testing.allocator;
+    const sources = [_][]const u8{
+        "require(\"./a.cjs\"); require(name); require(\"node:fs\");\n",
+        "require(\"./a.cjs\"); process.getBuiltinModule(\"node:\" + name);\n",
+    };
+    var builtin_count: usize = 0;
+    for (node_modules.modules) |node_module| {
+        if (!node_module.is_internal) builtin_count += 1;
+    }
+    for (sources) |source| {
+        var parsed: fixture.ParsedModule = undefined;
+        try fixture.parse_source(gpa, source, &parsed);
+        defer fixture.deinit_parsed(gpa, &parsed);
+        var specifiers: std.ArrayList([]u8) = .empty;
+        defer {
+            for (specifiers.items) |specifier| gpa.free(specifier);
+            specifiers.deinit(gpa);
+        }
+        try commonjs.required_specifiers(gpa, &parsed.tree, &specifiers);
+        try expectEqual(1 + builtin_count, specifiers.items.len);
+        try expectEqualStrings("./a.cjs", specifiers.items[0]);
+        var analysis: commonjs.Analysis = .empty;
+        defer commonjs.free_analysis(gpa, &analysis);
+        try commonjs.analyse_tree(gpa, &parsed.tree, &analysis);
+        try expectEqual(1 + builtin_count, analysis.require_specifiers.items.len);
+        var has_fs = false;
+        var has_internal = false;
+        for (analysis.require_specifiers.items) |specifier| {
+            if (std.mem.eql(u8, specifier, "node:fs")) has_fs = true;
+            if (std.mem.startsWith(u8, specifier, "node:internal/")) has_internal = true;
+        }
+        try expect(has_fs);
+        try expect(!has_internal);
+    }
 }
 
 //

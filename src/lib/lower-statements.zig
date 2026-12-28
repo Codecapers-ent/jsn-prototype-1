@@ -181,7 +181,7 @@ pub fn initialize_scope_values(
             }
             // EMPTY is never read as a value, and undefined as a key names `undefined`, which
             // names no method, so neither stops a binding from holding only numbers.
-            try lower_context.expect_numeric_store(gpa, function.module, null, null);
+            try lower_context.expect_numeric_store(gpa, function.module, null, false, null);
             try lower_context.initialize_binding(gpa, function, binding, slot.*);
         }
         binding = record.next_in_scope;
@@ -577,7 +577,7 @@ pub fn lower_variable_declaration(
                 try __lower_variable_declaration_add_using(gpa, function, fields.kind, value);
             }
             if (lower_context.node_of(function, declaration.id).data == .identifier) {
-                try lower_context.expect_numeric_store(gpa, function.module, init, null);
+                try lower_context.expect_numeric_store(gpa, function.module, init, false, null);
             }
             try lower_patterns.bind_pattern(gpa, function, declaration.id, value, mode);
             function.module.numeric_store_reads = null;
@@ -585,7 +585,7 @@ pub fn lower_variable_declaration(
             // undefined as a key names `undefined`, which names no method.
             try constant(gpa, function, value, values.undefined_value);
             if (lower_context.node_of(function, declaration.id).data == .identifier) {
-                try lower_context.expect_numeric_store(gpa, function.module, null, null);
+                try lower_context.expect_numeric_store(gpa, function.module, null, false, null);
             }
             try lower_patterns.bind_pattern(gpa, function, declaration.id, value, mode);
             function.module.numeric_store_reads = null;

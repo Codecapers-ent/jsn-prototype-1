@@ -26,6 +26,7 @@
 //
 
 const std = @import("std");
+const runtime_module = @import("../runtime.zig");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const function = @import("../function.zig");
@@ -92,6 +93,8 @@ pub const export_names = [_][]const u8{
 // node:diagnostics_channel, in that order.
 //
 pub fn evaluate_worker_threads(rt: *Runtime, index: u64) Thrown!void {
+    // Keeps the runtime's reading of JSN_WORKER_ENTRY, which only a program with workers needs.
+    std.mem.doNotOptimizeAway(&runtime_module.worker_entry_module);
     const state = try make_module_state(rt, index);
     const process = try node_shared.state_get(rt, state, "process");
     const emitter = try node_shared.state_get(rt, state, "EventEmitter");

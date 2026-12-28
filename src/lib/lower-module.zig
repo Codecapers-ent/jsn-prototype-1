@@ -924,11 +924,11 @@ pub fn emit_module_instantiation(gpa: Allocator, function: *FunctionLowering) Al
             // EMPTY is never read as a value, and undefined as a key names `undefined`, which
             // names no method, so neither stops a binding from holding only numbers.
             .let_binding, .const_binding, .class_binding, .default_export => {
-                try lower_context.expect_numeric_store(gpa, function.module, null, null);
+                try lower_context.expect_numeric_store(gpa, function.module, null, false, null);
                 try lower_context.initialize_binding(gpa, function, binding, empty);
             },
             .var_binding => {
-                try lower_context.expect_numeric_store(gpa, function.module, null, null);
+                try lower_context.expect_numeric_store(gpa, function.module, null, false, null);
                 try lower_context.initialize_binding(gpa, function, binding, undefined_slot);
             },
             else => {},

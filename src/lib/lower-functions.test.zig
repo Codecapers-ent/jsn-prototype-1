@@ -14,7 +14,7 @@ test "a generator yields and delegates, and for-of steps and closes its iterator
     try expect_calls_in_order(
         "function* g() { yield 1; yield* [2]; }\nfor (const v of g()) console.log(v);\n",
         &.{
-            "jsn_function_create", "jsn_yield",          "jsn_yield_delegate", "jsn_call",
+            "jsn_generator_function_create", "jsn_yield", "jsn_yield_delegate", "jsn_call",
             "jsn_get_iterator",    "jsn_iterator_step",  "jsn_call",           "jsn_iterator_close",
         },
     );
@@ -23,7 +23,7 @@ test "a generator yields and delegates, and for-of steps and closes its iterator
 test "an async function awaits through jsn_await and top-level await through jsn_module_await" {
     try expect_calls_in_order(
         "async function f() { await 1; }\nawait f();\n",
-        &.{ "jsn_function_create", "jsn_await", "jsn_call", "jsn_module_await" },
+        &.{ "jsn_async_function_create", "jsn_await", "jsn_call", "jsn_module_await" },
     );
 }
 

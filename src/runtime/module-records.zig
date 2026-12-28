@@ -17,6 +17,7 @@ const inspect = @import("inspect.zig");
 const module_namespace = @import("module-namespace.zig");
 const object = @import("object.zig");
 const program_info = @import("program-info.zig");
+const function_info_module = @import("function-info.zig");
 const promise = @import("promise.zig");
 const object_layout = @import("object-layout.zig");
 const property_table = @import("property-table.zig");
@@ -218,7 +219,11 @@ pub fn info_of(rt: *Runtime, index: u64) *const program_info.ModuleInfo {
 //
 pub fn call_module_function(rt: *Runtime, info_address: u64) Thrown!Value {
     const info = program_info.function_info_at(info_address);
-    const callee = function.create_function(rt, info, 0, undefined_value);
+    // A module body is a plain or an async function, so no generator's built-ins come in here.
+    const callee = if (function.closure_group_of(function_info_module.kind_of(info)) == .async_function)
+        function.create_closure(rt, info, 0, undefined_value, .async_function)
+    else
+        function.create_closure(rt, info, 0, undefined_value, .plain);
     return function.call_function(rt, callee, undefined_value, &.{});
 }
 

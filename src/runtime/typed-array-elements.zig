@@ -6,6 +6,7 @@
 //
 
 const std = @import("std");
+const runtime_state = @import("runtime-state.zig");
 
 const assert = std.debug.assert;
 

@@ -386,7 +386,22 @@ pub export fn jsn_rest_array(rt: *Runtime, count: u64, values: u64, start: u64) 
 
 pub export fn jsn_function_create(rt: *Runtime, info: u64, environment: u64, home_object: Value) callconv(.c) Value {
     const record: *const function_info.FunctionInfo = @ptrFromInt(info);
-    return function.create_function(rt, record, environment, home_object);
+    return function.create_closure(rt, record, environment, home_object, .plain);
+}
+
+pub export fn jsn_async_function_create(rt: *Runtime, info: u64, environment: u64, home_object: Value) callconv(.c) Value {
+    const record: *const function_info.FunctionInfo = @ptrFromInt(info);
+    return function.create_closure(rt, record, environment, home_object, .async_function);
+}
+
+pub export fn jsn_generator_function_create(rt: *Runtime, info: u64, environment: u64, home_object: Value) callconv(.c) Value {
+    const record: *const function_info.FunctionInfo = @ptrFromInt(info);
+    return function.create_closure(rt, record, environment, home_object, .generator);
+}
+
+pub export fn jsn_async_generator_function_create(rt: *Runtime, info: u64, environment: u64, home_object: Value) callconv(.c) Value {
+    const record: *const function_info.FunctionInfo = @ptrFromInt(info);
+    return function.create_closure(rt, record, environment, home_object, .async_generator);
 }
 
 pub export fn jsn_function_set_name(rt: *Runtime, target: Value, key: Value, prefix: u64) callconv(.c) Value {

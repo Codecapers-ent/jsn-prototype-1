@@ -240,6 +240,10 @@ pub fn required_specifiers(
             try __add_unique(gpa, specifiers, specifier);
             continue;
         }
+        if (__is_computed_module_call(tree, call)) {
+            try __add_every_builtin_module(gpa, specifiers);
+            continue;
+        }
         if (!__is_identifier(tree, call.callee, "require")) {
             continue;
         }
@@ -351,6 +355,38 @@ pub fn __module_url_literal(tree: *const Tree, url: syntax_tree.New) ?[]const u8
         return null;
     }
     return syntax_tree.string_bytes(tree, literal.data.string_literal);
+}
+
+//
+// Adds to `specifiers` every built-in module jsn gives, each as `node:` and its name, once each:
+// what `require(name)` and `getBuiltinModule(name)` with a name worked out as the program runs can
+// load, as node's do, since jsn finds at run time only the modules compiled into the program.
+//
+pub fn __add_every_builtin_module(gpa: Allocator, specifiers: *std.ArrayList([]u8)) Allocator.Error!void {
+    for (node_modules.modules, node_modules.paths) |node_module, path| {
+        if (node_module.is_internal) continue;
+        try __add_unique(gpa, specifiers, path);
+    }
+}
+
+//
+// Returns whether `call` is a `getBuiltinModule(...)` or `require(...)` call whose first argument
+// is not a string literal, a name the program works out as it runs.
+//
+pub fn __is_computed_module_call(tree: *const Tree, call: syntax_tree.Call) bool {
+    const arguments = syntax_tree.node_list_items(tree, call.arguments);
+    if (arguments.len == 0) return false;
+    if (syntax_tree.node_at(tree, arguments[0]).data == .string_literal) return false;
+    if (__is_identifier(tree, call.callee, "require")) return true;
+    const callee = syntax_tree.node_at(tree, call.callee);
+    return switch (callee.data) {
+        .identifier => |text| std.mem.eql(u8, syntax_tree.string_bytes(tree, text), "getBuiltinModule"),
+        .member_expression => |member| if (__member_name(tree, member)) |name|
+            std.mem.eql(u8, name, "getBuiltinModule")
+        else
+            false,
+        else => false,
+    };
 }
 
 //
@@ -485,6 +521,10 @@ pub fn __analyse_call(
     const arguments = syntax_tree.node_list_items(tree, call.arguments);
     if (builtin_module_literal(tree, call)) |specifier| {
         try __add_unique(gpa, &analysis.require_specifiers, specifier);
+        return;
+    }
+    if (__is_computed_module_call(tree, call)) {
+        try __add_every_builtin_module(gpa, &analysis.require_specifiers);
         return;
     }
     if (__is_identifier(tree, call.callee, "require")) {

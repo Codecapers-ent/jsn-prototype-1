@@ -5,6 +5,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const console = @import("builtins/console.zig");
 const node_process = @import("builtins/node-process.zig");
 const event_loop = @import("event-loop.zig");
@@ -191,6 +192,36 @@ pub const worker_entry_variable = "JSN_WORKER_ENTRY";
 // process the module JSN_WORKER_ENTRY names, when it names one of the program's modules.
 //
 pub fn entry_module(rt: *Runtime) u64 {
+    // Read through a volatile pointer, so the optimizer cannot put the value the slot starts
+    // with in its place.
+    const slot: *const volatile ?*const fn (*Runtime) u64 = &worker_entry_lookup;
+    const lookup = slot.* orelse return 0;
+    return lookup(rt);
+}
+
+//
+// The function that reads JSN_WORKER_ENTRY, in a section whose references keep nothing in the
+// runtime package, so the slot is null, and every program runs its entry module, when the
+// executable holds no node:worker_threads, which keeps worker_entry_module and is the only way a
+// process of the program starts with that variable (docs/tree-shaking.md). A var, so the
+// compiler cannot read the value it starts with in its place.
+//
+pub var worker_entry_lookup: ?*const fn (*Runtime) u64 linksection(worker_entry_section) = &worker_entry_module;
+
+//
+// The section of `worker_entry_lookup`.
+//
+const worker_entry_section = if (builtin.os.tag == .freestanding) ".data.rel.ro.jsn_weak.worker_entry" else switch (builtin.object_format) {
+    .macho => "__DATA,__data",
+    .coff => ".data",
+    else => ".data",
+};
+
+//
+// entry_module for a program that holds node:worker_threads: the module JSN_WORKER_ENTRY names,
+// or the entry module, 0.
+//
+pub fn worker_entry_module(rt: *Runtime) u64 {
     var buffer: [32]u8 = undefined;
     const text = platform_module.environment_variable(&rt.platform, worker_entry_variable, &buffer) orelse
         return 0;

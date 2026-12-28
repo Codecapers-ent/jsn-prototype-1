@@ -105,19 +105,58 @@ pub fn define_length_and_name(rt: *Runtime, function_value: Value, length: u32, 
 }
 
 //
-// Makes a closure of a compiled function: jsn_function_create. A normal function gets a
-// `prototype` object whose `constructor` is the function; a generator or async generator gets a
-// `prototype` object that inherits from the generator prototype.
+// The kinds of function whose closures share a prototype: a plain function's is
+// Function.prototype, and an async function's, a generator's and an async generator's are their
+// own. Each has a runtime function of its own that makes its closures, so a program that makes
+// none of a kind holds nothing of that kind's built-ins (docs/tree-shaking.md).
+//
+pub const ClosureGroup = enum { plain, async_function, generator, async_generator };
+
+//
+// The group of the function kind `kind`.
+//
+pub fn closure_group_of(kind: FunctionKind) ClosureGroup {
+    if (function_info.is_generator_kind(kind)) return .generator;
+    if (function_info.is_async_generator_kind(kind)) return .async_generator;
+    if (function_info.is_async_kind(kind)) return .async_function;
+    return .plain;
+}
+
+//
+// Makes a closure of a compiled function of any kind, for the runtime's own callers that do not
+// know the kind, which keeps the built-ins of every kind.
 //
 pub fn create_function(rt: *Runtime, info: *const FunctionInfo, environment: u64, home_object: Value) Value {
+    return switch (closure_group_of(function_info.kind_of(info))) {
+        inline else => |group| create_closure(rt, info, environment, home_object, group),
+    };
+}
+
+//
+// Makes a closure of a compiled function whose kind is in `group`: jsn_function_create and the
+// other closure functions. A normal function gets a `prototype` object whose `constructor` is the
+// function; a generator or async generator gets a `prototype` object that inherits from the
+// generator prototype.
+//
+pub inline fn create_closure(
+    rt: *Runtime,
+    info: *const FunctionInfo,
+    environment: u64,
+    home_object: Value,
+    comptime group: ClosureGroup,
+) Value {
     const kind = function_info.kind_of(info);
+    assert(closure_group_of(kind) == group);
     var flags: u32 = 0;
     if (function_info.is_constructor_kind(kind)) {
         flags |= object_flag.constructor;
     }
-    const prototype = switch (kind) {
-        inline else => |known| runtime_state.intrinsic(rt, comptime prototype_intrinsic_of_kind(known)),
-    };
+    const prototype = runtime_state.intrinsic(rt, switch (group) {
+        .plain => .function_prototype,
+        .async_function => .async_function_prototype,
+        .generator => .generator_function_prototype,
+        .async_generator => .async_generator_function_prototype,
+    });
     const made = allocate_function(rt, prototype, info.code_address, flags);
     made.info = @intFromPtr(info);
     made.environment = environment;
@@ -130,11 +169,11 @@ pub fn create_function(rt: *Runtime, info: *const FunctionInfo, environment: u64
         object.define_builtin_property(rt, instance_prototype, runtime_state.name_value(rt, .constructor), function_value);
         object.define_property_with_attributes(rt, function_value, runtime_state.name_value(rt, .prototype), instance_prototype, attribute.writable);
     }
-    if (function_info.is_generator_kind(kind) or function_info.is_async_generator_kind(kind)) {
-        var parent = runtime_state.intrinsic(rt, .generator_prototype);
-        if (function_info.is_async_generator_kind(kind)) {
-            parent = runtime_state.intrinsic(rt, .async_generator_prototype);
-        }
+    if (group == .generator or group == .async_generator) {
+        const parent = if (group == .generator)
+            runtime_state.intrinsic(rt, .generator_prototype)
+        else
+            runtime_state.intrinsic(rt, .async_generator_prototype);
         const instance_prototype = object.create_object(rt, parent);
         object.define_property_with_attributes(rt, function_value, runtime_state.name_value(rt, .prototype), instance_prototype, attribute.writable);
     }

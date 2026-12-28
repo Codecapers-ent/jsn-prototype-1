@@ -173,7 +173,7 @@ pub fn lower_class(
             scope + 1,
             .{ .instance = node },
         );
-        try lower_functions.emit_closure(gpa, function, info, slots.prototype, .none, slots.value);
+        try lower_functions.emit_closure(gpa, function, info, slots.prototype, .none, slots.value, .class_field_initializer);
         try call_infallible(gpa, function, null, "jsn_class_set_field_initializer", &.{
             slots.constructor,
             slots.value,
@@ -188,6 +188,7 @@ pub fn lower_class(
             slots.constructor,
             .none,
             slots.value,
+            .class_field_initializer,
         );
         try emit_call_with_this(gpa, function, slots.value, slots.constructor);
     }
@@ -632,7 +633,7 @@ pub fn emit_static_elements(
                     .static_block = statements,
                 });
                 const this = ir.parameter_slots.this;
-                try lower_functions.emit_closure(gpa, function, info, this, .none, block);
+                try lower_functions.emit_closure(gpa, function, info, this, .none, block, .class_field_initializer);
                 try emit_call_with_this(gpa, function, block, ir.parameter_slots.this);
             },
             .method_definition => {},

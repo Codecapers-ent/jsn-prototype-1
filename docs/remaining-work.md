@@ -156,7 +156,7 @@ A mode is planned that fixes JavaScript's known problems. [design-flaws.md](desi
 
 ### Tree shaking
 
-Hello world is under 1 MB on every platform, and a test holds it there. Being worked on now: Node.js modules' functions, plain values, and names worked out while the program runs. After that come the platform layers of the other operating systems, `require(name)` and showing which line of the program brought each part in. [tree-shaking.md](tree-shaking.md#stages) has the stages.
+Hello world is under 1 MB on every platform, and a test holds it there. Being worked on now: Node.js modules' functions, plain values, and names worked out while the program runs. After that come the platform layers of the other operating systems and showing which line of the program brought each part in. `require(name)` with a name worked out as the program runs now loads any built-in module, as in node. [tree-shaking.md](tree-shaking.md#stages) has the stages.
 
 ### Executables
 

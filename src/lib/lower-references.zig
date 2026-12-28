@@ -468,7 +468,7 @@ pub fn lower_assignment(
                         value,
                         name,
                     );
-                    try lower_context.expect_numeric_store(gpa, function.module, fields.right, null);
+                    try lower_context.expect_numeric_store(gpa, function.module, fields.right, false, null);
                     try put_reference(gpa, function, reference, value);
                     function.module.numeric_store_reads = null;
                 },
@@ -507,10 +507,10 @@ pub fn lower_assignment(
             if (fields.operator == .@"+=") {
                 const target = function.module.analysis.node_map[fields.left];
                 if (lower_context.node_of(function, fields.left).data == .identifier and target != no_index) {
-                    try lower_context.expect_numeric_store(gpa, function.module, fields.right, target);
+                    try lower_context.expect_numeric_store(gpa, function.module, fields.right, true, target);
                 }
             } else {
-                try lower_context.expect_numeric_store(gpa, function.module, null, null);
+                try lower_context.expect_numeric_store(gpa, function.module, null, false, null);
             }
             try put_reference(gpa, function, reference, value);
             function.module.numeric_store_reads = null;
@@ -549,7 +549,7 @@ pub fn lower_update(
     } else {
         try call(gpa, function, updated, "jsn_decrement", &.{old});
     }
-    try lower_context.expect_numeric_store(gpa, function.module, null, null);
+    try lower_context.expect_numeric_store(gpa, function.module, null, false, null);
     try put_reference(gpa, function, reference, updated);
     function.module.numeric_store_reads = null;
     if (fields.is_prefix) {

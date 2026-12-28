@@ -647,9 +647,24 @@ pub fn static_function_name(
 }
 
 //
-// Appends the creation of a closure of the function whose FunctionInfo is `info` in the current
-// environment, with home object `home_object` (a slot, or null for none), into `destination`,
-// then names it from a computed key when `name` is one.
+// The runtime function that makes a closure of a function of kind `kind`: one for plain
+// functions and one each for async functions, generators and async generators, whose prototypes
+// come from built-ins of their own, so a program holds those only when it makes such a function
+// (docs/tree-shaking.md).
+//
+pub fn closure_function_of(kind: FunctionKind) []const u8 {
+    return switch (kind) {
+        .generator, .generator_method => "jsn_generator_function_create",
+        .async_generator, .async_generator_method => "jsn_async_generator_function_create",
+        .async_function, .async_arrow, .async_method, .async_module_body => "jsn_async_function_create",
+        .normal, .arrow, .method, .getter, .setter, .base_constructor, .derived_constructor, .class_field_initializer, .module_body => "jsn_function_create",
+    };
+}
+
+//
+// Appends the creation of a closure of the function whose FunctionInfo is `info`, of kind
+// `kind`, in the current environment, with home object `home_object` (a slot, or null for none),
+// into `destination`, then names it from a computed key when `name` is one.
 //
 pub fn emit_closure(
     gpa: Allocator,
@@ -658,6 +673,7 @@ pub fn emit_closure(
     home_object: ?ir.Slot,
     name: NameSource,
     destination: ir.Slot,
+    kind: FunctionKind,
 ) Allocator.Error!void {
     const mark = slot_mark(function);
     const info_slot = new_slot(function);
@@ -674,7 +690,7 @@ pub fn emit_closure(
         gpa,
         function,
         destination,
-        "jsn_function_create",
+        closure_function_of(kind),
         &.{ info_slot, environment, home },
     );
     switch (name) {
@@ -749,7 +765,7 @@ pub fn lower_function_value(
         else => unreachable,
     }
     const info = try compile_function(gpa, function.module, spec);
-    try emit_closure(gpa, function, info, null, effective_name, destination);
+    try emit_closure(gpa, function, info, null, effective_name, destination, spec.kind);
 }
 
 //
@@ -781,9 +797,10 @@ pub fn lower_method_value(
         },
         else => {},
     }
+    const kind = method_function_kind(fields, options.kind);
     const info = try compile_function(gpa, function.module, .{
         .scope = scope,
-        .kind = method_function_kind(fields, options.kind),
+        .kind = kind,
         .name = name,
         .params = fields.params,
         .body = .{ .block = fields.body },
@@ -791,7 +808,7 @@ pub fn lower_method_value(
         .source_end = fields.source_end,
         .is_non_strict = fields.is_non_strict,
     });
-    try emit_closure(gpa, function, info, options.home_object, options.name, destination);
+    try emit_closure(gpa, function, info, options.home_object, options.name, destination, kind);
 }
 
 //
