@@ -299,7 +299,9 @@ test "run compiles a program with an imported module" {
 //
 // Checks a program that names prepareStackTrace gets the tables of functions and call positions
 // that V8's call sites read (docs/call-sites.md), and that the executable holds the call sites'
-// code: the program is larger than the same program without the name.
+// code: the program is larger than the same program without the name. Both are written for
+// x86_64-linux, whose 4 KiB pages show the difference; aarch64-linux lays the runtime out on
+// 64 KiB pages, which can round both to the same size.
 //
 test "run writes the call-site tables of a program that names prepareStackTrace" {
     var temporary = std.testing.tmpDir(.{});
@@ -312,9 +314,9 @@ test "run writes the call-site tables of a program that names prepareStackTrace"
         .sub_path = "plain.mjs",
         .data = "Error.otherName = (error, sites) => sites.length\nfunction f() { return new Error(\"x\").stack }\nconsole.log(f())\n",
     });
-    const sites = try run_in(temporary.dir, &.{ "jsn", "sites.mjs", "sites" });
+    const sites = try run_in(temporary.dir, &.{ "jsn", "--target", "x86_64-linux", "sites.mjs", "sites" });
     try expectEqual(0, sites.exit_code);
-    const plain = try run_in(temporary.dir, &.{ "jsn", "plain.mjs", "plain" });
+    const plain = try run_in(temporary.dir, &.{ "jsn", "--target", "x86_64-linux", "plain.mjs", "plain" });
     try expectEqual(0, plain.exit_code);
     const sites_written = try read_file(temporary.dir, "sites");
     defer std.testing.allocator.free(sites_written);
