@@ -800,3 +800,6 @@ pub fn location_text(rt: *Runtime, data: []const Value) Thrown!Value {
     return text;
 }
 
+test {
+    _ = @import("call-sites.test.zig");
+}

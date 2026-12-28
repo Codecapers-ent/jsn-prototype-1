@@ -297,6 +297,33 @@ test "run compiles a program with an imported module" {
 }
 
 //
+// Checks a program that names prepareStackTrace gets the tables of functions and call positions
+// that V8's call sites read (docs/call-sites.md), and that the executable holds the call sites'
+// code: the program is larger than the same program without the name.
+//
+test "run writes the call-site tables of a program that names prepareStackTrace" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "sites.mjs",
+        .data = "Error.prepareStackTrace = (error, sites) => sites.length\nfunction f() { return new Error(\"x\").stack }\nconsole.log(f())\n",
+    });
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "plain.mjs",
+        .data = "Error.otherName = (error, sites) => sites.length\nfunction f() { return new Error(\"x\").stack }\nconsole.log(f())\n",
+    });
+    const sites = try run_in(temporary.dir, &.{ "jsn", "sites.mjs", "sites" });
+    try expectEqual(0, sites.exit_code);
+    const plain = try run_in(temporary.dir, &.{ "jsn", "plain.mjs", "plain" });
+    try expectEqual(0, plain.exit_code);
+    const sites_written = try read_file(temporary.dir, "sites");
+    defer std.testing.allocator.free(sites_written);
+    const plain_written = try read_file(temporary.dir, "plain");
+    defer std.testing.allocator.free(plain_written);
+    try expect(sites_written.len > plain_written.len);
+}
+
+//
 // Checks run compiles a source file many times larger than the compiler's read buffer, which it
 // streams a buffer at a time.
 //
