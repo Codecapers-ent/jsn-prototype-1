@@ -136,6 +136,7 @@ pub fn shake_runtime_with_names(
     const all_node: u32 = if (runtime_pack.find_symbol(pack, all_members_symbol)) |symbol| pack.symbols[symbol].node else runtime_pack.no_node;
     var walk: Walk = .{ .gpa = gpa, .pack = pack, .reached = &reached, .queue = &queue, .parents = parents, .members = &members };
     defer walk.live.deinit(gpa);
+    defer walk.named.deinit(gpa);
     if (names.all) try walk.make_all_live();
     for (names.names) |name| try walk.make_live(name, runtime_image.not_kept);
     var next: usize = 0;
@@ -561,6 +562,13 @@ const Walk = struct {
     live: std.StringHashMapUnmanaged(u32) = .empty,
 
     //
+    // Every name make_live has been given, so a name the program and the runtime's strings give
+    // many times is looked at once: its symbol and primordial members were made live the first
+    // time.
+    //
+    named: std.StringHashMapUnmanaged(void) = .empty,
+
+    //
     // Keeps `node`, reached from `parent`.
     //
     fn reach(walk: *Walk, node: u32, parent: u32) Allocator.Error!void {
@@ -587,6 +595,8 @@ const Walk = struct {
     // not_kept, and keeps those whose slot is kept.
     //
     fn make_live(walk: *Walk, name: []const u8, by: u32) Allocator.Error!void {
+        const seen = try walk.named.getOrPut(walk.gpa, name);
+        if (seen.found_existing) return;
         // A name that is a well-known symbol's, as `iterator` in `Symbol.iterator`, names the
         // symbol too.
         if (!std.mem.startsWith(u8, name, symbol_member_prefix)) {
