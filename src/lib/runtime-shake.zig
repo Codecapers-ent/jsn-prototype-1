@@ -118,6 +118,10 @@ pub fn shake_runtime_with_names(
     const node_count: u32 = @intCast(pack.node_size.len);
     var reached = try std.DynamicBitSetUnmanaged.initEmpty(gpa, node_count);
     defer reached.deinit(gpa);
+    // The string nodes whose text from their start has been taken as a name: the kept code
+    // refers to the same strings many thousands of times, and a name is the same each time.
+    var strings_named = try std.DynamicBitSetUnmanaged.initEmpty(gpa, node_count);
+    defer strings_named.deinit(gpa);
     if (parents) |list| {
         assert(list.len == node_count);
         @memset(list, runtime_image.not_kept);
@@ -153,7 +157,10 @@ pub fn shake_runtime_with_names(
             if (walk.live.get(name)) |by| try walk.reach_entries(node, by);
         }
         for (runtime_pack.node_relocations_of(pack, node)) |relocation| {
+            const from_start = relocation.target != runtime_pack.no_node and string_offset(relocation) == 0;
+            if (from_start and strings_named.isSet(relocation.target)) continue;
             const text = string_text(pack, relocation) orelse continue;
+            if (from_start) strings_named.set(relocation.target);
             try walk.make_live(text, node);
             // Runtime code that reads a global by its name, as node:path reads RegExp, keeps the
             // area that makes it.
@@ -621,6 +628,11 @@ const Walk = struct {
     // lower case, as `prototypePush` and `push`.
     //
     fn make_primordial_live(walk: *Walk, name: []const u8, by: u32) Allocator.Error!void {
+        // A primordial's name is an identifier; the runtime's other strings, such as its error
+        // messages, are not, and looking each of their capitals up took most of a compile.
+        for (name) |byte| {
+            if (!std.ascii.isAlphanumeric(byte) and byte != '_' and byte != '$') return;
+        }
         var global_end: usize = 1;
         while (global_end < name.len) : (global_end += 1) {
             if (!std.ascii.isUpper(name[global_end])) continue;
@@ -650,6 +662,16 @@ const Walk = struct {
 };
 
 //
+// The offset in its target node of the byte `relocation` points at: its addend, less the
+// x86_64 pc32 relocation's own -4.
+//
+fn string_offset(relocation: runtime_pack.Relocation) i64 {
+    var offset: i64 = relocation.addend;
+    if (relocation.kind == @intFromEnum(RelocationKind.x86_64_pc32)) offset += 4;
+    return offset;
+}
+
+//
 // The text `relocation` points at when its target is one of the runtime's strings, a node whose
 // name ends in `#` and its offset (src/pack-runtime.zig): its bytes from that place to the
 // terminating zero. Null for any other target.
@@ -660,8 +682,7 @@ fn string_text(pack: *const RuntimePack, relocation: runtime_pack.Relocation) ?[
     const name = runtime_pack.node_name_of(pack, relocation.target);
     if (std.mem.indexOfScalar(u8, name, '#') == null) return null;
     const bytes = runtime_pack.node_bytes(pack, relocation.target);
-    var offset: i64 = relocation.addend;
-    if (relocation.kind == @intFromEnum(RelocationKind.x86_64_pc32)) offset += 4;
+    const offset = string_offset(relocation);
     if (offset < 0 or offset >= bytes.len) return null;
     const rest = bytes[@intCast(offset)..];
     return rest[0 .. std.mem.indexOfScalar(u8, rest, 0) orelse rest.len];
