@@ -540,16 +540,23 @@ EOF
     local source_hash
     if [ "$kind" = "module" ]; then
       source_hash=$( (cat "$module"; find "$(dirname "$path")" -type f -print0 | sort -z |
-        xargs -0 cat; printf '%s %s' "$kind" "$expectation") | sha1sum | cut -d ' ' -f 1)
+        xargs -0 cat; printf '%s %s' "$kind" "$expectation") | sha1sum)
     else
-      source_hash=$( (cat "$module"; find "$(dirname "$path")" -maxdepth 1 -type f \
-        -name '*_FIXTURE*' -print0 | sort -z | xargs -0 -r cat; printf '%s %s' "$kind" \
-        "$expectation") | sha1sum | cut -d ' ' -f 1)
+      # The fixtures beside the test, found with the shell's own glob in sorted order, so a test
+      # with none, as nearly all are, starts no process to look.
+      local fixtures=("${path%/*}"/*_FIXTURE*)
+      if [ -e "${fixtures[0]}" ]; then
+        source_hash=$( (cat "$module" "${fixtures[@]}"; printf '%s %s' "$kind" "$expectation") |
+          sha1sum)
+      else
+        source_hash=$( (cat "$module"; printf '%s %s' "$kind" "$expectation") | sha1sum)
+      fi
     fi
-    local jsn_cached="$cache_directory/$(printf '%s%s' "$source_hash" "$compiler_hash" |
-      sha1sum | cut -d ' ' -f 1)"
-    local node_cached="$cache_directory/node-$(printf '%s%s' "$source_hash" "$node_version" |
-      sha1sum | cut -d ' ' -f 1)"
+    source_hash=${source_hash%% *}
+    # Each side's result is kept under the test's hash and the compiler's, or node's version, as
+    # they stand, which needs no further hashing.
+    local jsn_cached="$cache_directory/$source_hash-$compiler_hash"
+    local node_cached="$cache_directory/node-$source_hash-$node_version"
     local work="$work_directory/$name"
     local entry message
     if [ ! -f "$jsn_cached" ]; then

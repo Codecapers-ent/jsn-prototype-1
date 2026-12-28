@@ -271,6 +271,22 @@ pub fn apply_patches(patches: []const Patch, start: usize, buffer: []u8) void {
     var index = low;
     while (index < patches.len and patches[index].offset < end) : (index += 1) {
         const patch = patches[index];
+        const patch_start: usize = patch.offset;
+        // A patch that lies wholly in the copied range, as nearly all do, is one store.
+        if (patch_start >= start and patch_start + patch.size <= end) {
+            const at = patch_start - start;
+            switch (patch.size) {
+                4 => {
+                    std.mem.writeInt(u32, buffer[at..][0..4], @truncate(patch.value), .little);
+                    continue;
+                },
+                8 => {
+                    std.mem.writeInt(u64, buffer[at..][0..8], patch.value, .little);
+                    continue;
+                },
+                else => {},
+            }
+        }
         var byte: usize = 0;
         while (byte < patch.size) : (byte += 1) {
             const at = @as(usize, patch.offset) + byte;

@@ -122,6 +122,10 @@ pub fn shake_runtime_with_names(
     // refers to the same strings many thousands of times, and a name is the same each time.
     var strings_named = try std.DynamicBitSetUnmanaged.initEmpty(gpa, node_count);
     defer strings_named.deinit(gpa);
+    // The nodes found not to be strings, so the relocations that point at them are passed over
+    // without looking at the node's name again.
+    var not_strings = try std.DynamicBitSetUnmanaged.initEmpty(gpa, node_count);
+    defer not_strings.deinit(gpa);
     if (parents) |list| {
         assert(list.len == node_count);
         @memset(list, runtime_image.not_kept);
@@ -157,8 +161,14 @@ pub fn shake_runtime_with_names(
             if (walk.live.get(name)) |by| try walk.reach_entries(node, by);
         }
         for (runtime_pack.node_relocations_of(pack, node)) |relocation| {
-            const from_start = relocation.target != runtime_pack.no_node and string_offset(relocation) == 0;
+            if (relocation.target == runtime_pack.no_node) continue;
+            if (not_strings.isSet(relocation.target)) continue;
+            const from_start = string_offset(relocation) == 0;
             if (from_start and strings_named.isSet(relocation.target)) continue;
+            if (!is_string_node(pack, relocation.target)) {
+                not_strings.set(relocation.target);
+                continue;
+            }
             const text = string_text(pack, relocation) orelse continue;
             if (from_start) strings_named.set(relocation.target);
             try walk.make_live(text, node);
@@ -662,6 +672,15 @@ const Walk = struct {
 };
 
 //
+// Whether `node` is one of the runtime's strings: read-only data whose name ends in `#` and its
+// offset (src/pack-runtime.zig).
+//
+fn is_string_node(pack: *const RuntimePack, node: u32) bool {
+    if (runtime_pack.node_kind_of(pack, node) != .rodata) return false;
+    return std.mem.indexOfScalar(u8, runtime_pack.node_name_of(pack, node), '#') != null;
+}
+
+//
 // The offset in its target node of the byte `relocation` points at: its addend, less the
 // x86_64 pc32 relocation's own -4.
 //
@@ -678,9 +697,7 @@ fn string_offset(relocation: runtime_pack.Relocation) i64 {
 //
 fn string_text(pack: *const RuntimePack, relocation: runtime_pack.Relocation) ?[]const u8 {
     if (relocation.target == runtime_pack.no_node) return null;
-    if (runtime_pack.node_kind_of(pack, relocation.target) != .rodata) return null;
-    const name = runtime_pack.node_name_of(pack, relocation.target);
-    if (std.mem.indexOfScalar(u8, name, '#') == null) return null;
+    if (!is_string_node(pack, relocation.target)) return null;
     const bytes = runtime_pack.node_bytes(pack, relocation.target);
     const offset = string_offset(relocation);
     if (offset < 0 or offset >= bytes.len) return null;
