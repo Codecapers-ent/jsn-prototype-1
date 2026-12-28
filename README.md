@@ -4,6 +4,22 @@ A JavaScript/TypeScript to native compiler for all platforms aiming for compatib
 
 jsn is a compiler, written in Zig, that compiles the whole of JavaScript, as ECMAScript 2025 defines it for modules, to native executables for Linux or macOS on x86_64 or aarch64 (64-bit Arm), or for Windows on x86_64. Each executable holds the program as machine code and the jsn runtime, written in Zig, which gives the program its garbage-collected values, objects, built-ins, promises and event loop. The program runs as machine code from start to end, never interpreted and with no bytecode virtual machine. [docs/language.md](docs/language.md) defines the language and [docs/how-it-works.md](docs/how-it-works.md) explains how jsn compiles it.
 
+## Compatibility
+
+jsn aims to run every program as Node.js v26 runs it, and to give Bun's standard library too. This is where it stands:
+
+| Area | What works | What is not there yet |
+| --- | --- | --- |
+| JavaScript | The whole of ECMAScript 2025, as ES modules and CommonJS, with `Temporal` and `Intl`. | Locale data for languages other than English. |
+| TypeScript | TypeScript files compile directly, enums, namespaces and decorators included. | Type checking: jsn erases the types without checking them. |
+| Node.js | Most of the standard library, such as files, streams, processes, workers, sockets, HTTP, `fetch`, SQLite and the test runner. | TLS, and so `https:` requests and servers, public-key cryptography, `node:inspector` and the profilers of `node:v8`. |
+| Bun | Only what Node.js has too. | Bun's own standard library: the `Bun` global, the `bun:*` modules and the rest. |
+
+jsn leaves out on purpose what would need code compiled while a program runs, such as `eval`, `node:vm` and WebAssembly, native libraries, such as `node:ffi`, and what Node.js deprecates.
+
+- [docs/scope.md](docs/scope.md) lists each feature, and each one left out with the reason.
+- [docs/compatibility.md](docs/compatibility.md) explains how the compatibility checks measure jsn against Node.js and Bun.
+
 ## Requirements
 
 | Tool | Needed for |
@@ -106,7 +122,7 @@ jsn compiles programs ahead of time and leaves out a few features that would nee
 - `eval` is not supported: a direct `eval(...)` is a compile-time error and the global `eval` function throws an `EvalError`.
 - The `Function`, `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction` constructors throw an `EvalError` for source text, since they would compile it at run time. `new Function()` with no arguments still makes an empty function.
 - Bun's standard library is a goal and is not built yet: there is no `Bun` global and there are no `bun:*` modules. [docs/bun.md](docs/bun.md) lists the work.
-- There is no `Intl` and no locale data. The `toLocaleString` family ignores its `locales` argument and always writes node's `en-US` form.
+- `Intl` and the `toLocaleString` family have locale data for English only, and write node's `en-US` form when a program asks for another locale. [docs/intl.md](docs/intl.md) explains it.
 
 [docs/language.md](docs/language.md) gives the details.
 

@@ -1,6 +1,6 @@
 # Scope of jsn
 
-This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ marks a feature that is complete: its examples in `examples/` behave exactly like node v26 in the smoke tests, on every platform in the [README](../README.md#platforms). Every feature in scope is complete but [Bun's standard library](#buns-standard-library), a goal set on 27 December 2026.
+This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ marks a feature that is complete: its examples in `examples/` behave exactly like node v26 in the smoke tests, on every platform in the [README](../README.md#platforms). What is in scope and not done yet is [Bun's standard library](#buns-standard-library), a goal set on 27 December 2026, and the parts of Node.js under [Pending](#pending).
 
 ## In scope
 
@@ -22,6 +22,10 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ Iterators, generators and the iteration protocols.
 - ✅ Symbols, prototypes and property descriptors.
 - ✅ A stack overflow throws a catchable `RangeError` instead of crashing.
+
+### TypeScript
+
+- ✅ TypeScript files, `.ts`, `.mts`, `.cts` and `.tsx`, compiled directly: jsn erases the types without checking them and compiles what emits code, such as enums, namespaces, parameter properties, decorators and JSX, as [language.md](language.md#the-typescript-grammar), [typescript-decorators.md](typescript-decorators.md) and [typescript-jsx.md](typescript-jsx.md) explain.
 
 ### Async code
 
@@ -52,12 +56,19 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `ArrayBuffer`, `SharedArrayBuffer`, `DataView` and the typed arrays, with resizable and growable buffers and `slice` through the species constructor.
 - ✅ `Atomics`, except `Atomics.waitAsync` waking in node's order (see below).
 
+### Dates and internationalization
+
+- ✅ `Temporal`, as node v26 gives it, as [temporal.md](temporal.md) explains.
+- ✅ `Intl`, with every service and with locale data for English, as [intl.md](intl.md) explains.
+
 ### Node globals
 
 - ✅ `console` with every method, formatted as node's `util.inspect` formats them, and node's behaviour when a write to standard output fails, as [node-modules.md](node-modules.md#nodeconsole) explains. `console.trace` writes no call stack, and `colorMode: true` on a `Console` instance gives text without colours.
 - ✅ `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions, on an event loop with node's order.
 - ✅ `global`, `EventTarget`, `Event`, `CustomEvent`, `ErrorEvent`, `MessageEvent`, `CloseEvent`, `AbortController`, `AbortSignal`, `DOMException` and `QuotaExceededError`, as [node-modules.md](node-modules.md#globals) explains. `MessageEvent` has no legacy `initMessageEvent`.
-- ✅ `MessageChannel`, `MessagePort` and `BroadcastChannel` within the one thread a program has, as [node-modules.md](node-modules.md#globals) explains. A `MessagePort` cannot be transferred, and there are no worker threads.
+- ✅ `MessageChannel`, `MessagePort` and `BroadcastChannel` within one thread, as [node-modules.md](node-modules.md#globals) explains. A `MessagePort` cannot be transferred, so a channel cannot join two workers; `parentPort` and `worker.postMessage` carry messages between them.
+- ✅ `fetch`, `Headers`, `Request`, `Response`, `FormData` and `WebSocket`, node's own from undici, over `http:` and `ws:`, as [fetch.md](fetch.md) explains. `https:` and `wss:` wait on [TLS](#pending).
+- ✅ `navigator` and `Navigator`, as [node-modules.md](node-modules.md#globals) explains.
 - ✅ `Storage` and `sessionStorage`, kept in memory, as [node-modules.md](node-modules.md#globals) explains. `localStorage` is undefined, as node gives it without `--localstorage-file`.
 - ✅ `performance`, `Performance`, `PerformanceEntry`, `PerformanceMark`, `PerformanceMeasure`, `PerformanceObserver` and `PerformanceObserverEntryList`, also exported by `node:perf_hooks`: `now`, `timeOrigin`, `mark`, `measure`, the entry lists, `clearMarks`, `clearMeasures` and `clearResourceTimings`, `nodeTiming`, `eventLoopUtilization`, `toJSON`, observers, buffered or not, `timerify`, resource timing, `monitorEventLoopDelay` and the histograms, as [perf-hooks.md](perf-hooks.md) explains.
 - ✅ `TextEncoder` and `TextDecoder`, for UTF-8, UTF-16LE, UTF-16BE, the 27 legacy single-byte encodings of the Encoding Standard, such as windows-1252, which node also names latin1 and ascii, koi8-r and iso-8859-2, and x-user-defined, as [encoding.md](encoding.md) explains. `TextDecoder` throws `ERR_ENCODING_NOT_SUPPORTED` for the encodings node reads through its full ICU data, which jsn does not hold: gb18030, gbk, big5, euc-jp, iso-2022-jp, shift_jis and euc-kr.
@@ -65,7 +76,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `process`, with `argv`, `argv0`, `execPath`, `env`, `stdin`, signals, `kill`, `chdir`, `umask`, `cpuUsage`, `resourceUsage` and the user and group ids, but the standard streams are not `node:stream` streams, a flowing `stdin` blocks waiting for input, removing the last signal listener does not restore the system's default action, and `config`, `report` and `allowedNodeEnvironmentFlags` give less than node's, as [node-modules.md](node-modules.md#the-process-global) explains. `argv` holds the executable's path and then the program's arguments, with no script file between them, so the first argument is `argv[1]`.
 - ✅ `URL`, `URLSearchParams` and `URLPattern`, with `URL.parse`, `URL.canParse`, `URL.createObjectURL` and `URL.revokeObjectURL`, as [url.md](url.md) explains. `createObjectURL` registers a `Blob`, and `buffer.resolveObjectURL` reads it back.
 - ✅ The Web Streams API: `ReadableStream`, `WritableStream` and `TransformStream`, their readers, writers and controllers, byte streams with BYOB readers, the queuing strategies, `TextEncoderStream` and `TextDecoderStream`, and `Blob` and `File`, as [streams.md](streams.md) explains. `CompressionStream` and `DecompressionStream` are included, as [zlib.md](zlib.md) explains.
-- ✅ `crypto`, `Crypto`, `SubtleCrypto` and `CryptoKey`: the Web Crypto API with digest, HMAC sign and verify, AES encrypt and decrypt, key generation, import and export, derivation and wrapping for secret keys, as [crypto.md](crypto.md) explains. Asymmetric key operations are not there yet.
+- ✅ `crypto`, `Crypto`, `SubtleCrypto` and `CryptoKey`: the Web Crypto API with digest, HMAC sign and verify, AES encrypt and decrypt, key generation, import and export, derivation and wrapping for secret keys, as [crypto.md](crypto.md) explains. Asymmetric key operations are [pending](#pending).
 - ✅ `atob`, `btoa` and `structuredClone`. `structuredClone` copies what V8 copies, but it cannot tell a `Proxy` from its target, and it can transfer only ArrayBuffers.
 
 ### Node modules
@@ -73,7 +84,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 [node-modules.md](node-modules.md) explains how jsn builds these into a program that imports them, as `node:<name>` or by the bare name.
 
 - ✅ `node:assert` and `node:assert/strict`, with every method, `AssertionError` and the `Assert` class. One message differs: `assert.ok` with no message of the caller's names the call as `assert.ok(value)`, where node quotes the caller's expression from the source file, which jsn does not keep.
-- ✅ `node:crypto`, with random values, hashes, HMACs, key derivation, AES and ChaCha20-Poly1305 ciphers, secret keys and `constants`, as [crypto.md](crypto.md) explains. Diffie-Hellman and ECDH work; the other asymmetric operations throw `ERR_NOT_IMPLEMENTED` for now, and the deprecated `fips`, `prng`, `pseudoRandomBytes` and `rng` are left out (DEP0093, DEP0115, DEP0116).
+- ✅ `node:crypto`, with random values, hashes, HMACs, key derivation, AES and ChaCha20-Poly1305 ciphers, secret keys and `constants`, as [crypto.md](crypto.md) explains. Diffie-Hellman and ECDH work, the other asymmetric operations are [pending](#pending), and the deprecated `fips`, `prng`, `pseudoRandomBytes` and `rng` are left out (DEP0093, DEP0115, DEP0116).
 - ✅ `node:console`, with the `Console` class and the inspector methods, as [node-modules.md](node-modules.md#nodeconsole) explains.
 - ✅ `node:buffer`, node's own code, but these parts:
   - `transcode` converts between ASCII, Latin-1, UTF-8 and UTF-16LE as node's ICU build does, with `?` for a character the target cannot hold. `Blob`, `File` and `resolveObjectURL` are there, the same classes as the globals.
@@ -81,16 +92,19 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
   - `Buffer.allocUnsafe` gives zeros, because jsn always clears new memory.
 - ✅ `node:fs` and `node:fs/promises`, with the synchronous, callback and promise operations, `Stats`, `Dirent`, `Dir`, the file streams, `Utf8Stream`, `FileHandle`, `constants`, `glob` and watching by polling, as [file-system.md](file-system.md) explains. `fs.exists` is left out, as node deprecates it (DEP0013).
 - ✅ `node:async_hooks`, with `AsyncLocalStorage`, `AsyncResource`, `createHook`, `executionAsyncId`, `triggerAsyncId`, `executionAsyncResource` and `asyncWrapProviders`, as [async-hooks.md](async-hooks.md) explains. A hook callback that throws is dropped where node ends the program, and resources other modules make do not get hook notifications yet.
-- ✅ `node:events`, with `EventEmitter`, `EventEmitterAsyncResource` and its helpers, which also take an `EventTarget`, and its `MaxListenersExceededWarning`. An `EventTarget` does not yet warn when it passes its own listener limit.
+- ✅ `node:diagnostics_channel`, with `channel`, `subscribe`, `unsubscribe`, `hasSubscribers`, `tracingChannel`, `boundedChannel` and their classes, as [diagnostics-channel.md](diagnostics-channel.md) explains.
+- ✅ `node:events`, with `EventEmitter`, `EventEmitterAsyncResource` and its helpers, which also take an `EventTarget`, and its `MaxListenersExceededWarning`.
 - ✅ `node:module`, with `createRequire`, `isBuiltin`, `builtinModules`, `Module` and `findPackageJSON`, which finds the package.json that governs a specifier as node does, without node's "Did you mean to import" hint and without resolving a package's `"exports"` for an empty specifier, as [node-modules.md](node-modules.md) explains.
 - ✅ `node:net`, with `Server`, `Socket`, `createServer`, `connect`, the `isIP` family, `BlockList`, `SocketAddress`, `BoundSocket` and the `autoSelectFamily` defaults, over TCP and unix sockets, as [networking.md](networking.md) explains.
 - ✅ `node:http`, with `createServer`, `Server`, `IncomingMessage`, `ServerResponse`, `ClientRequest`, `request`, `get`, `Agent`, `globalAgent`, `METHODS`, `STATUS_CODES` and the header checks, over `node:net`, as [http.md](http.md) explains. Proxying from the environment, the diagnostics channels and the performance hooks are not there yet, header and request timeouts run as socket idle timeouts, and the parser does not pause a socket for backpressure.
-- ✅ `node:https`, with `Agent`, `globalAgent`, `Server`, `createServer`, `get` and `request`, as [http.md](http.md) explains. TLS is not in jsn yet, so listening and connecting throw `ERR_NOT_IMPLEMENTED`, the server extends `http.Server` where node's extends `tls.Server`, and certificate material is stored without being checked.
-- ✅ `node:http2`, with `connect`, `createServer`, `Http2Server`, the session and stream classes, `Http2ServerRequest`, `Http2ServerResponse`, `constants`, `getDefaultSettings`, `getPackedSettings`, `getUnpackedSettings`, `performServerHandshake` and `sensitiveHeaders`, over plain-text TCP (h2c), as [http2.md](http2.md) explains. TLS is not in jsn yet, so `createSecureServer` is not there and `connect` to an `https:` authority throws `ERR_HTTP2_UNSUPPORTED_PROTOCOL`.
+- ✅ `node:https`, with `Agent`, `globalAgent`, `Server`, `createServer`, `get` and `request`, as [http.md](http.md) explains. TLS is [pending](#pending), so listening and connecting throw `ERR_NOT_IMPLEMENTED`, the server extends `http.Server` where node's extends `tls.Server`, and certificate material is stored without being checked.
+- ✅ `node:http2`, with `connect`, `createServer`, `Http2Server`, the session and stream classes, `Http2ServerRequest`, `Http2ServerResponse`, `constants`, `getDefaultSettings`, `getPackedSettings`, `getUnpackedSettings`, `performServerHandshake` and `sensitiveHeaders`, over plain-text TCP (h2c), as [http2.md](http2.md) explains. TLS is [pending](#pending), so `createSecureServer` is not there and `connect` to an `https:` authority throws `ERR_HTTP2_UNSUPPORTED_PROTOCOL`.
 - ✅ `node:os`, with the identity functions, the processor, memory and network readings, `userInfo`, the constants tables and process priority, as [node-modules.md](node-modules.md#nodejs) explains.
 - ✅ `node:path`, with `node:path/posix` and `node:path/win32`.
+- ✅ `node:perf_hooks`, the performance globals above as a module, with the histograms, as [perf-hooks.md](perf-hooks.md) explains.
 - ✅ `node:process`, the `process` global as a module.
 - ✅ `node:querystring`.
+- ✅ `node:readline` and `node:readline/promises`, with `Interface`, `createInterface`, `Readline`, `emitKeypressEvents` and the cursor functions, as [readline.md](readline.md) explains.
 - ✅ `node:sea`, as a program that is not a single executable application sees it: `isSea` gives false and the asset functions throw `ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION`.
 - ✅ `node:stream`, `node:stream/promises` and `node:stream/consumers`, with `Stream`, `Readable`, `Writable`, `Duplex`, `Transform` and `PassThrough`, `pipeline`, `finished`, `compose`, `duplexPair`, `addAbortSignal`, the iterator helpers and the state checks, as [streams.md](streams.md) explains. The `fromWeb` and `toWeb` functions convert between node streams and web streams, and `node:stream/web` exports the web classes. The process standard streams are not `node:stream` streams yet.
 - ✅ `node:sqlite`, with `DatabaseSync`, `StatementSync`, `Session`, `constants` and `backup`, as [sqlite.md](sqlite.md) explains. Native extensions and virtual table modules are refused with `ERR_NOT_IMPLEMENTED`.
@@ -98,17 +112,17 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `node:test`, with `test`, `describe`, the hooks, `mock` and its timers, `snapshot`, the context assertions, `run` and the spec, tap, dot and junit reporters, as [test.md](test.md) explains. A compiled program holds no registration file or line, `run()` cannot run test files, and the reporter and snapshot switches are environment variables.
 - ✅ `node:timers` and `node:timers/promises`.
 - ✅ `node:trace_events`, with `createTracing` and `getEnabledCategories`. jsn has no trace agent, so enabled categories record no trace events.
-- ✅ `node:v8`, with `cachedDataVersionTag`, `getHeapStatistics`, `getHeapSpaceStatistics`, `getHeapCodeStatistics`, `getCppHeapStatistics`, `setFlagsFromString`, `queryObjects` and `isStringOneByteRepresentation`, measured on jsn's own heap, as [v8.md](v8.md) explains. `setFlagsFromString` sets nothing, since there are no engine flags. The serialiser, heap snapshots, profilers, coverage, `promiseHooks` and `startupSnapshot` are not there yet.
+- ✅ `node:v8`, with `cachedDataVersionTag`, `getHeapStatistics`, `getHeapSpaceStatistics`, `getHeapCodeStatistics`, `getCppHeapStatistics`, `setFlagsFromString`, `queryObjects`, `isStringOneByteRepresentation`, `serialize`, `deserialize` and their classes, `getHeapSnapshot`, `writeHeapSnapshot`, `GCProfiler`, `promiseHooks` and `startupSnapshot`, measured on jsn's own heap, as [v8.md](v8.md) explains. `setFlagsFromString` sets nothing, since there are no engine flags. The sampling profilers, coverage and the near-heap-limit functions are [pending](#pending).
 - ✅ `node:worker_threads`, with `Worker`, which runs a compiled module of the program in another process of the same executable, as [worker-threads.md](worker-threads.md) explains, and `isMainThread`, `isInternalThread`, `threadId`, `threadName`, `resourceLimits`, `SHARE_ENV`, `parentPort` and `workerData`, `setEnvironmentData` and `getEnvironmentData`, `markAsUncloneable`, `markAsUntransferable` and `isMarkedAsUntransferable`, `receiveMessageOnPort`, `moveMessagePortToContext`, `postMessageToThread`, `locks` and the `MessageChannel`, `MessagePort` and `BroadcastChannel` globals, as [node-modules.md](node-modules.md#nodeworker_threads) explains. `moveMessagePortToContext` finds no context, since `node:vm` is left out.
 - ✅ `node:cluster`, both the primary and the worker halves over `child_process.fork`'s IPC channel, without shared server handles, as [worker-threads.md](worker-threads.md#nodecluster) explains.
 - ✅ `node:tty`, with `isatty`, `ReadStream` and `WriteStream`, `setRawMode`, `columns` and `rows`, `getWindowSize`, the cursor methods, `getColorDepth` and `hasColors`, as [tty.md](tty.md) explains. The streams sit over `node:stream`'s `Duplex` where node's sit over `net.Socket`, and the process standard streams are not tty streams yet.
 - ✅ `node:dns` and `node:dns/promises`, with `lookup`, `lookupService`, `resolve` and the typed queries, `reverse`, `getServers`, `setServers`, the `Resolver` class and the result order functions, as [dns.md](dns.md) explains. Queries run one at a time on the immediate queue, a truncated answer is not retried over TCP, and on Windows the default resolver starts with no servers until `setServers` names some.
 - ✅ `node:dgram`, with `createSocket`, the `Socket` class and all its methods but the legacy `sendto`, as [dgram.md](dgram.md) explains. A socket always binds in its own process, since `node:cluster` shares no handles, and `bind({ fd })` cannot adopt an existing descriptor.
-- ✅ `node:child_process`, with `spawn`, `exec`, `execFile`, `fork` and their synchronous forms and the `ChildProcess` class, as [child-process.md](child-process.md) explains. A forked jsn program has no `process.send`, and spawning `process.execPath` with `-e` runs the compiled program again.
-- ✅ `node:zlib`, with the deflate, gzip, brotli and zstd functions in their synchronous, callback and stream forms, `constants`, `codes`, `crc32`, `crc32c` and the ZIP archive classes, as [zlib.md](zlib.md) explains. Brotli and zstd compression give stored blocks, so their output does not shrink.
+- ✅ `node:child_process`, with `spawn`, `exec`, `execFile`, `fork` and their synchronous forms and the `ChildProcess` class, as [child-process.md](child-process.md) explains. A forked jsn program runs the program again, talks to its parent with `process.send` and tells itself apart by its environment, and spawning `process.execPath` with `-e` runs the compiled program again too.
+- ✅ `node:zlib`, with the deflate, gzip, brotli and zstd functions in their synchronous, callback and stream forms, `constants`, `codes`, `crc32`, `crc32c` and the ZIP archive classes, as [zlib.md](zlib.md) explains. All but the ZIP classes run on the unmodified zlib, brotli and zstd libraries node bundles. zstd's `ZSTD_c_nbWorkers` parameter is refused, since the library is built without its worker threads.
 - ✅ `node:url`, with `domainToASCII`, `domainToUnicode`, `pathToFileURL`, `fileURLToPath`, `fileURLToPathBuffer`, `format` and `urlToHttpOptions`, as [url.md](url.md) explains.
 - ✅ `node:util` and `node:util/types`, but these parts:
-  - `util.inspect` uses its `depth` option, and calls `util.inspect.custom`, only for the value it is given. Its other options, such as `showHidden`, `colors`, `compact`, `breakLength` and `sorted`, are read and passed to custom inspect methods, but do not change the text. `%o` in `util.format` shows what `%O` does, without node's hidden properties such as `[length]`.
+  - `util.inspect` uses its `depth` and `customInspect` options and calls `util.inspect.custom`, nested values' too. Its other options, such as `showHidden`, `colors`, `compact`, `breakLength` and `sorted`, are read and passed to custom inspect methods, but do not change the text. `%o` in `util.format` shows what `%O` does, without node's hidden properties such as `[length]`.
   - `util.styleText` gives the text without colours when it writes to a stream, because jsn's standard streams are never a colour terminal, and `util.inspect.colors` is there but never used.
   - `getCallSites` validates its arguments as node validates them and gives an empty array, because jsn keeps no source positions for its frames, and `setTraceSigInt` records the flag and writes no trace when SIGINT arrives, because there is no call stack to print. `_errnoException` and `_exceptionWithHostPort` make node's system error objects.
   - `getSystemErrorName`, `getSystemErrorMap` and `getSystemErrorMessage` read libuv's error table from node v26.15.0, with each code as libuv gives it on Linux, macOS or Windows.
@@ -193,13 +207,9 @@ Each compatibility check counts only what jsn means to give, as [compatibility.m
 
 ## What comes next for Node.js
 
-The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 20 December 2026 jsn passed 1507 of its 1707 checks, up from 50 when the work began. That count fails the 66 functions that jsn gives with node's name but that throw `ERR_NOT_IMPLEMENTED`, which the check counted as passes until then. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
+The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 27 December 2026 jsn passed 1581 of its 1685 checks. All that is left is under [Pending](#pending): TLS, the asymmetric half of `node:crypto`, `node:inspector` and six functions of `node:v8`.
 
-1. The asymmetric half of `node:crypto`: key generation, signing, verification, Diffie-Hellman, ECDH and X.509 certificates, which throw `ERR_NOT_IMPLEMENTED` for now.
-2. Networking: `node:tls` (which completes `node:https` and gives `node:http2` its `createSecureServer`), and the HTTP proxy and diagnostics pieces [http.md](http.md) lists.
-3. The rest: the serialiser, heap snapshots and profilers of `node:v8`, `node:inspector`, `node:wasi`, `node:trace_events`.
-
-`node:vm` and `node:repl` run source text, which jsn bans, so they stay out, as the next section says.
+`node:vm` and `node:repl` run source text, which jsn bans, so they stay out, as [Skipped on purpose](#skipped-on-purpose) says.
 
 ## Pending
 
@@ -207,6 +217,10 @@ Parts of a module that jsn has otherwise, not done yet but planned, unlike the f
 
 | Feature | Why it is pending |
 | --- | --- |
+| TLS: `node:tls`, requests and servers of `node:https`, `http2.createSecureServer`, and `fetch` and `WebSocket` over `https:` and `wss:` | Put off by the maintainer on 23 December 2026, to be picked up later. It is to come from an unmodified OpenSSL. |
+| Asymmetric keys in `node:crypto` and the Web Crypto API: key generation, `createPrivateKey`, `createPublicKey`, `sign`, `verify`, public encryption, `X509Certificate`, `encapsulate` and `decapsulate`, with `createMac`, `parsePKCS12` and the rarer ciphers and hashes [crypto.md](crypto.md#what-is-not-implemented-yet) lists | Put off with TLS, since it is to use OpenSSL too. |
+| `node:inspector` | Put off by the maintainer on 23 December 2026, to be picked up later. |
+| `startCpuProfile`, `startHeapProfile`, `takeCoverage`, `stopCoverage`, `setHeapSnapshotNearHeapLimit` and `setHeapProfileNearHeapLimit` of `node:v8` | Put off by the maintainer on 23 December 2026: they need a sampling profiler and call frames in compiled code, or a heap limit, which jsn does not have, as [v8.md](v8.md) explains. |
 
 ## Skipped on purpose
 
@@ -222,7 +236,6 @@ Parts of a module that jsn has otherwise, not done yet but planned, unlike the f
 | `bun:ffi`, and `Database.setCustomSQLite` and `Database.prototype.loadExtension` of `bun:sqlite` | They load native libraries and call into them, which is FFI, banned as for `node:ffi`. |
 | `Bun.build` and `Bun.Transpiler` | They parse source text and print it again while a program runs, which needs a parser for source text in the runtime, banned by CLAUDE.md. |
 | `ShadowRealm` | `evaluate` compiles and runs source text, as `eval` does. Only Bun has it, not node. |
-| The rest of the Node.js standard library | Not done yet. jsn gives the ECMAScript built-ins above, the Node globals that programs use most and the Node modules listed above. There is no Node module such as `fs` yet. |
 | `require` of a file the compiler cannot see | jsn compiles every module ahead of time, so `require` with a specifier computed at run time finds only a module the program also names with a literal, and never reads a file from disk, as [module-formats.md](module-formats.md) explains. |
 | Locale data for languages other than English | It would put large data in every executable. `Intl` and the `toLocaleString` family give node's English (`en-US`) output for every locale, as [intl.md](intl.md) explains. `Intl.Locale`, which only describes tags, knows every locale. |
 | `Function.prototype.toString` giving a function's source text | CLAUDE.md bans JavaScript and TypeScript source text in a compiled program, and carrying it would put the text of every function into the executable. It gives a placeholder such as `function name() { [native code] }`, so the 10 Test262 tests under `Function/prototype/toString` that compare source text and the TypeScript test `additionOperatorWithAnyAndEveryType` stay failures. |
