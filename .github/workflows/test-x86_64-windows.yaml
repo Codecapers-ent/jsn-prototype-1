@@ -4,7 +4,8 @@
 # TypeScript jsn gives on this platform, as five checklists whose failed checks never fail the run,
 # runs every test of JavaScript conformance, works out the project's completion on this platform and
 # checks the ReleaseSafe compiler against its performance targets, each in a job of its own,
-# conformance in eight shares. Each platform has a workflow of its own, test-<platform>.yaml, and
+# conformance in sixteen shares, where Linux has eight, since one share of eight ran past its
+# target on Windows. Each platform has a workflow of its own, test-<platform>.yaml, and
 # all five test the same things, so each platform shows its own pass or fail and its own completion,
 # and can be run again alone. Each builds its own runtime packages, since a job cannot depend on a
 # job of another workflow. It only reads the repository and changes nothing. It runs on every push
@@ -395,17 +396,19 @@ jobs:
           retention-days: 1
 
   #
-  # Runs one of eight equal shares of the JavaScript conformance checklist on Windows on x86_64, the
-  # ubuntu-24.04 runner: every eighth test of the JavaScript language standard under Test262's
-  # test/language and test/built-ins, from the share's own, through jsn and through node as the
-  # reference. The eight shares run at the same time on eight machines, since one machine takes
-  # over half an hour for every test, and hand their results to the completion job, which writes
+  # Runs one of sixteen equal shares of the JavaScript conformance checklist on Windows on x86_64,
+  # the windows-2025 runner: every sixteenth test of the JavaScript language standard under
+  # Test262's test/language and test/built-ins, from the share's own, through jsn and through node
+  # as the reference. Linux has eight shares; on Windows, where compiling and running a program
+  # takes longer, every one of eight ran past its target time on 29 December 2026, so each share
+  # here holds half as many tests and keeps the same target. The sixteen run at the same time on
+  # sixteen machines and hand their results to the completion job, which writes
   # the checklist. Like the compatibility job, a failed test never fails the job, but a share that
   # cannot run, or that runs past its target time (scripts/test-targets.tsv), fails the job and
   # the run. It needs only the runtime packages job.
   #
   conformance-x86_64-windows:
-    name: JavaScript conformance (x86_64-windows, share ${{ matrix.share }} of 8)
+    name: JavaScript conformance (x86_64-windows, share ${{ matrix.share }} of 16)
     runs-on: windows-2025
     # Git Bash runs every step, because the default shell on Windows is PowerShell.
     defaults:
@@ -418,7 +421,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        share: [1, 2, 3, 4, 5, 6, 7, 8]
+        share: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     steps:
       #
       # Keeps line feeds as they are, so the scripts and the tests have the same bytes as on
@@ -468,7 +471,7 @@ jobs:
       - name: Check this share of JavaScript conformance
         env:
           TEST262_DIRECTORY: tmp/test262-source
-          CONFORMANCE_SHARD: ${{ matrix.share }}/8
+          CONFORMANCE_SHARD: ${{ matrix.share }}/16
         run: scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance
 
       #
@@ -487,7 +490,7 @@ jobs:
           retention-days: 1
 
   #
-  # Writes the JavaScript conformance checklist from the eight shares' results, then works out the
+  # Writes the JavaScript conformance checklist from the sixteen shares' results, then works out the
   # project's completion from it and the compatibility job's five checklists, the share of all
   # their counted checks that jsn passes, and writes both to the run summary. It runs once those
   # jobs end, even when one could not, and leaves out any checklist that was not written, naming

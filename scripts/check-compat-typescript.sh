@@ -100,8 +100,15 @@ if [ "$(git -C "$typescript_directory" rev-parse HEAD 2> /dev/null)" != \
   echo "Fetching TypeScript's conformance tests at $typescript_commit..."
   rm -rf "$typescript_directory"
   git init --quiet "$typescript_directory"
+  # Windows limits a path to 260 characters unless Git is told otherwise, and some of
+  # TypeScript's test files have longer paths.
+  git -C "$typescript_directory" config core.longpaths true
   git -C "$typescript_directory" fetch --quiet --depth 1 --filter=blob:none \
     https://github.com/microsoft/TypeScript "$typescript_commit"
+  # The sparse checkout is set before the checkout, so only the tests the check reads are
+  # written, never the whole repository.
+  git -C "$typescript_directory" sparse-checkout set --no-cone /tests/cases/conformance/ \
+    '/tests/baselines/reference/*.errors.txt'
   git -C "$typescript_directory" checkout --quiet FETCH_HEAD
 fi
 git -C "$typescript_directory" sparse-checkout set --no-cone /tests/cases/conformance/ \

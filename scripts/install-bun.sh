@@ -21,6 +21,7 @@ integrity_linux_x64=IWX9BELoGHAUtMonkeSaNaZwXzRk+oDw6Mk+HBFXd3KHYIBNBsIGRupMZPcg
 integrity_linux_aarch64=4BXmsSKnjOrlGWqZV4x/oWa7AVoR+B6lCXddMzOAXBIm3t50eslg9wb66gmtW1AamEQ1l1CDvmmruysEhqOWMg==
 integrity_darwin_x64=qkLPMGHZM9NI6CeHTWwVezzmlo6cC4Ta7yUAjYIWXS366qQcOlcp75t2uZyiuVRBMPS0h9qE0tCcvCHGaFqjJg==
 integrity_darwin_aarch64=4MIFXHmctH2EhAxLXm2/qxNtv17dFtLJylvaOCsrgq6KSqHTs6eW5YSrJjRbJxYUJaR901fsN8JfZOa+CsWpWQ==
+integrity_windows_x64=FNvply651vcE/GHgNWz6mZvhmkwBuu8Hw54oNzA+CQog+HW+542rXQmZqNHRkFxazD9L3xi+iTtvO3engAgJfw==
 
 if [ "$#" -gt 1 ] || [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   echo "Usage: scripts/install-bun.sh [<directory>]" >&2
@@ -88,13 +89,21 @@ if ! has_version "$directory/bun"; then
       Linux-aarch64) platform=linux-aarch64 integrity=$integrity_linux_aarch64 ;;
       Darwin-x86_64) platform=darwin-x64 integrity=$integrity_darwin_x64 ;;
       Darwin-arm64) platform=darwin-aarch64 integrity=$integrity_darwin_aarch64 ;;
+      MINGW*-x86_64 | MSYS*-x86_64 | CYGWIN*-x86_64)
+        platform=windows-x64 integrity=$integrity_windows_x64
+        ;;
       *)
         echo "FAIL: This script knows no Bun package for $(uname -s) on $(uname -m)." >&2
         exit 1
         ;;
     esac
     fetch_package "@oven/bun-$platform" "$integrity" "$directory/bun-package"
-    ln -sf "$directory/bun-package/bin/bun" "$directory/bun"
+    if [ -f "$directory/bun-package/bin/bun.exe" ]; then
+      # Windows runs only a file named .exe, and Git Bash finds it as $directory/bun.
+      cp "$directory/bun-package/bin/bun.exe" "$directory/bun.exe"
+    else
+      ln -sf "$directory/bun-package/bin/bun" "$directory/bun"
+    fi
   fi
   if ! has_version "$directory/bun"; then
     echo "FAIL: $directory/bun is not Bun $bun_version." >&2
