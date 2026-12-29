@@ -474,7 +474,11 @@ pub fn async_module_fulfilled(rt: *Runtime, index: u64) void {
     var ready: std.ArrayList(u64) = .empty;
     defer ready.deinit(gpa);
     gather_available_ancestors(rt, index, &ready);
-    std.mem.sort(u64, ready.items, rt, __async_module_fulfilled_less);
+    // A heap sort, which is not stable, gives the order a stable sort would, because no two
+    // modules share an [[AsyncEvaluationOrder]]. Its code is a small part of std.mem.sort's, a
+    // block sort of about 18 KB that every program held, since the evaluation of modules is part
+    // of starting any program (docs/tree-shaking.md).
+    std.sort.heap(u64, ready.items, rt, __async_module_fulfilled_less);
     for (ready.items) |ready_index| {
         const ancestor = record_of(rt, ready_index);
         if (ancestor.status == .evaluated) {
@@ -583,7 +587,8 @@ pub fn append_unsettled_top_level_awaits(rt: *Runtime, text: *inspect.Text) void
             };
         }
     }
-    std.mem.sort(u64, waiting.items, rt, __async_module_fulfilled_less);
+    // A heap sort, as in async_module_fulfilled: no two orders are the same.
+    std.sort.heap(u64, waiting.items, rt, __async_module_fulfilled_less);
     var line_end: []const u8 = "\n";
     if (rt.platform.os == .windows) {
         // node writes this warning through the C library's standard error, which on Windows is
