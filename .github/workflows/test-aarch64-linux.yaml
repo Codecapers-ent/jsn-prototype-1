@@ -453,6 +453,7 @@ jobs:
             tmp/compat-conformance/runs.tsv
             tmp/compat-conformance/skipped.txt
             tmp/compat-conformance/test262-commit.txt
+            tmp/compat-conformance/share.txt
           retention-days: 1
 
   #

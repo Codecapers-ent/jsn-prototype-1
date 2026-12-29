@@ -511,6 +511,7 @@ jobs:
             tmp/compat-conformance/runs.tsv
             tmp/compat-conformance/skipped.txt
             tmp/compat-conformance/test262-commit.txt
+            tmp/compat-conformance/share.txt
           retention-days: 1
 
   #
@@ -573,6 +574,10 @@ jobs:
           tmp/conformance-shares/conformance-share-3 tmp/conformance-shares/conformance-share-4
           tmp/conformance-shares/conformance-share-5 tmp/conformance-shares/conformance-share-6
           tmp/conformance-shares/conformance-share-7 tmp/conformance-shares/conformance-share-8
+          tmp/conformance-shares/conformance-share-9 tmp/conformance-shares/conformance-share-10
+          tmp/conformance-shares/conformance-share-11 tmp/conformance-shares/conformance-share-12
+          tmp/conformance-shares/conformance-share-13 tmp/conformance-shares/conformance-share-14
+          tmp/conformance-shares/conformance-share-15 tmp/conformance-shares/conformance-share-16
 
       #
       # Works out the project's completion from the six checklists, and writes it to the run

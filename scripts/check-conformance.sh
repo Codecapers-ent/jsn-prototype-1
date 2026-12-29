@@ -97,7 +97,7 @@ if [ "$merge" -eq 1 ]; then
   : > "$skipped_file.all"
   job_count=0
   for shard_directory in "${shard_directories[@]}"; do
-    for file in runs.tsv skipped.txt jobs.tsv test262-commit.txt; do
+    for file in runs.tsv skipped.txt jobs.tsv test262-commit.txt share.txt; do
       if [ ! -f "$shard_directory/$file" ]; then
         echo "FAIL: The merge needs $shard_directory/$file." >&2
         exit 1
@@ -107,6 +107,18 @@ if [ "$merge" -eq 1 ]; then
     cat "$shard_directory/skipped.txt" >> "$skipped_file.all"
     job_count=$((job_count + $(wc -l < "$shard_directory/jobs.tsv")))
   done
+  # Every share of one split must be there once, or the checklist would count only some tests.
+  merged_shares=$(for shard_directory in "${shard_directories[@]}"; do
+    cat "$shard_directory/share.txt"
+  done | LC_ALL=C sort -u)
+  expected_shares=$(shares=${merged_shares##*/}
+    for ((index = 1; index <= shares; index++)); do echo "$index/$shares"; done | LC_ALL=C sort -u)
+  if [ "$merged_shares" != "$expected_shares" ] ||
+    [ "$(printf '%s\n' "$merged_shares" | wc -l)" -ne "${#shard_directories[@]}" ]; then
+    echo "FAIL: The merge needs every share of the tests once, and got:" \
+      "$(tr '\n' ' ' <<< "$merged_shares")" >&2
+    exit 1
+  fi
   LC_ALL=C sort -u "$skipped_file.all" > "$skipped_file"
   rm -f "$skipped_file.all"
   cp "${shard_directories[0]}/test262-commit.txt" "$commit_file"
@@ -169,7 +181,9 @@ else
   node --input-type=module - "$test262_directory" "$jobs_file" "$skipped_file" \
     "$modules_directory" "$node_tools_directory" "${directories[@]}" <<'EOF'
   import { readdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
-  import { join, dirname } from "node:path";
+  // The POSIX forms, so every path the listing writes has forward slashes on Windows too, as the
+  // checklist's grouping by folder and the merge of the shares expect; Windows takes them.
+  import { join, dirname } from "node:path/posix";
   import { createHash } from "node:crypto";
   import { createRequire } from "node:module";
 
@@ -497,6 +511,8 @@ EOF
       "$jobs_file" > "$jobs_file.share"
     mv "$jobs_file.share" "$jobs_file"
     echo "Kept share $shard_index of $shard_count of the tests."
+    # The merge checks from these that it has every share once.
+    echo "$shard_index/$shard_count" > "$result_directory/share.txt"
   fi
 
   #
