@@ -1,15 +1,12 @@
 #
 # Tests the jsn compiler on macOS on aarch64 (Apple silicon): runs every unit test, runs the smoke
 # test of every example against node v26 and checks the ReleaseSafe compiler against its performance
-# targets, each in a job of its own. Its three test jobs run one after another, each whatever came
-# of the one before, because with three Apple silicon jobs queued at once one or two were often
-# cancelled after 15 minutes without a machine. Each platform has a workflow of its own,
-# test-<platform>.yaml, so each shows its own pass or fail and can be run again alone. Each builds
-# its own runtime packages, since a job cannot depend on a job of another workflow. It only reads
-# the repository and changes nothing. It runs on every push to main and to
-# claude/project-thread-yrsdjz, on pull requests that change the compiler, its examples or its
-# tests, and by hand from the Actions tab. docs/workflows/test-compiler.md describes the five
-# workflows.
+# targets, each in a job of its own. Each platform has a workflow of its own, test-<platform>.yaml,
+# so each shows its own pass or fail and can be run again alone. Each builds its own runtime
+# packages, since a job cannot depend on a job of another workflow. It only reads the repository and
+# changes nothing. It runs on every push to main and to claude/project-thread-yrsdjz, on pull
+# requests that change the compiler, its examples or its tests, and by hand from the Actions tab.
+# docs/workflows/test-compiler.md describes the five workflows.
 #
 name: Test aarch64-macos
 
@@ -147,17 +144,15 @@ jobs:
         run: scripts/test-unit.sh tmp/unit-tests
 
   #
-  # Builds the compiler and runs the smoke test of every example on macOS on aarch64, the macos-15
-  # runner: run it under node v26, compile it for this platform, run the executable and check that
-  # its output and exit codes are the same as node's. It needs the runtime packages job, and waits
-  # for the unit tests to end, however they end.
+  # Builds the compiler and runs the smoke test of every example on macOS on aarch64, the
+  # macos-15 runner: run it under node v26, compile it for this platform, run the executable
+  # and check that its output and exit codes are the same as node's. It needs only the runtime packages job.
   #
   smoke-tests-aarch64-macos:
     name: Smoke tests (aarch64-macos)
     runs-on: macos-15
     timeout-minutes: 30
-    needs: [runtime-packages, unit-tests-aarch64-macos]
-    if: ${{ !cancelled() }}
+    needs: runtime-packages
     env:
       JSN_RUNTIME_PACKAGES: ${{ github.workspace }}/tmp/runtime-packages
     steps:
@@ -223,16 +218,14 @@ jobs:
         run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples test-targets
 
   #
-  # Builds the ReleaseSafe compiler and runs every performance test, one at a time, against its time
-  # and memory targets on macOS on aarch64, the macos-15 runner. It needs the ReleaseSafe runtime
-  # packages job, and waits for the smoke tests to end, however they end.
+  # Builds the ReleaseSafe compiler and runs every performance test, one at a time, against its
+  # time and memory targets on macOS on aarch64, the macos-15 runner. It needs only the ReleaseSafe runtime packages job.
   #
   performance-tests-aarch64-macos:
     name: Performance tests (aarch64-macos)
     runs-on: macos-15
     timeout-minutes: 35
-    needs: [runtime-packages-release-safe, smoke-tests-aarch64-macos]
-    if: ${{ !cancelled() }}
+    needs: runtime-packages-release-safe
     env:
       JSN_RUNTIME_PACKAGES: ${{ github.workspace }}/tmp/runtime-packages
     steps:
