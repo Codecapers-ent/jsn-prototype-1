@@ -90,6 +90,16 @@ if [ ! -d "$tools_directory/node_modules/acorn" ]; then
 fi
 
 #
+# Checks out only the conformance tests and their error baselines. MSYS_NO_PATHCONV stops Git
+# Bash on Windows turning the patterns, which start with a slash, into Windows paths, which
+# would match nothing.
+#
+set_sparse_checkout() {
+  MSYS_NO_PATHCONV=1 git -C "$typescript_directory" sparse-checkout set --no-cone \
+    /tests/cases/conformance/ '/tests/baselines/reference/*.errors.txt'
+}
+
+#
 # Fetches TypeScript's conformance tests at the pinned commit, unless the result directory has
 # them from an earlier run. It fetches the commit's file tree without file contents, which keeps
 # the fetch small, then checks out only tests/cases/conformance and the error baselines,
@@ -107,12 +117,10 @@ if [ "$(git -C "$typescript_directory" rev-parse HEAD 2> /dev/null)" != \
     https://github.com/microsoft/TypeScript "$typescript_commit"
   # The sparse checkout is set before the checkout, so only the tests the check reads are
   # written, never the whole repository.
-  git -C "$typescript_directory" sparse-checkout set --no-cone /tests/cases/conformance/ \
-    '/tests/baselines/reference/*.errors.txt'
+  set_sparse_checkout
   git -C "$typescript_directory" checkout --quiet FETCH_HEAD
 fi
-git -C "$typescript_directory" sparse-checkout set --no-cone /tests/cases/conformance/ \
-  '/tests/baselines/reference/*.errors.txt'
+set_sparse_checkout
 
 programs_directory="$result_directory/programs"
 jobs_file="$result_directory/jobs.tsv"

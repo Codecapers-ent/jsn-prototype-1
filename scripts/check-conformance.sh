@@ -569,11 +569,14 @@ EOF
   }
 
   #
-  # Makes a working folder for one run of a test and prints the entry file's path: a copy of a
-  # module test's folder, so the files it imports are beside it, or the test's file and the fixture
-  # files beside it. The
-  # folder gets a package.json with "type": "module", so node runs a `.js` file as a module as jsn
-  # does, and a `.cjs` file as CommonJS.
+  # Makes a working folder for one run of a test, made into the working directory, and sets
+  # `entry` to the entry file's path: a copy of a module test's folder, so the files it imports
+  # are beside it, or the test's file and the fixture files beside it. The folder gets a
+  # package.json with "type": "module", so node runs a `.js` file as a module as jsn does, and a
+  # `.cjs` file as CommonJS. jsn and node run in the same folder, one after the other. Like the
+  # rest of a test's run, it starts as few processes as it can, since starting one takes far
+  # longer on Windows, where each of eight shares of the tests ran past its target time while a
+  # test started about forty.
   #
   #   $1  the folder
   #   $2  the test's path
@@ -581,24 +584,41 @@ EOF
   #   $4  the module file written for the test
   #
   make_work() {
-    local work=$1 path=$2 kind=$3 module=$4 entry
-    rm -rf "$work"
+    local work=$1 path=$2 kind=$3 module=$4
+    if [ -e "$work" ]; then
+      rm -rf "$work"
+    fi
     mkdir -p "$work"
+    cd "$work"
     case "$kind" in
       module)
-        cp -r "$(dirname "$path")/." "$work/"
-        entry="$work/$(basename "$path")"
+        cp -r "${path%/*}/." "$work/"
+        entry="$work/${path##*/}"
         ;;
       cjs) entry="$work/test.cjs" ;;
       *) entry="$work/test.js" ;;
     esac
     # A script test may import the fixture files beside it with import(), so they are copied too.
     if [ "$kind" != "module" ]; then
-      find "$(dirname "$path")" -maxdepth 1 -type f -name '*_FIXTURE*' -exec cp {} "$work/" \;
+      local fixtures=("${path%/*}"/*_FIXTURE*)
+      if [ -e "${fixtures[0]}" ]; then
+        cp "${fixtures[@]}" "$work/"
+      fi
     fi
     cp "$module" "$entry"
     printf '{ "type": "module" }\n' > "$work/package.json"
-    printf '%s\n' "$entry"
+  }
+
+  #
+  # Sets `line` to the first line of the file named by the first argument, without its NUL bytes,
+  # its tabs turned to spaces and cut to 300 characters, or to nothing for an empty file, with no
+  # process started.
+  #
+  first_line() {
+    line=""
+    IFS= read -r line < "$1" 2> /dev/null || true
+    line=${line//$'\t'/ }
+    line=${line:0:300}
   }
 
   #
@@ -638,36 +658,53 @@ EOF
     local jsn_cached="$cache_directory/$source_hash-$compiler_hash"
     local node_cached="$cache_directory/node-$source_hash-$node_version"
     local work="$work_directory/$name"
-    local entry message
+    local entry="" line message
     if [ ! -f "$jsn_cached" ]; then
-      entry=$(make_work "$work" "$path" "$kind" "$module")
+      make_work "$work" "$path" "$kind" "$module"
       local compile_code=0 run_code=0
       : > "$work/stdout"
       : > "$work/stderr"
-      (cd "$work" && timeout "$test_timeout" "$compiler" "$entry" "$work/program" \
-        > "$work/compile.out" 2>&1) || compile_code=$?
+      timeout "$test_timeout" "$compiler" "$entry" "$work/program" > "$work/compile.out" 2>&1 ||
+        compile_code=$?
       if [ "$compile_code" -eq 0 ]; then
-        (cd "$work" && timeout "$test_timeout" "$work/program" > "$work/stdout" \
-          2> "$work/stderr" < /dev/null) || run_code=$?
+        timeout "$test_timeout" "$work/program" > "$work/stdout" 2> "$work/stderr" < /dev/null ||
+          run_code=$?
       fi
-      message=$( (head -n 1 "$work/compile.out"; head -n 1 "$work/stderr") |
-        tr -d '\0' | tr '\t' ' ' | head -n 1 | cut -c 1-300)
+      # The compile's first line, or the run's when the compile printed nothing.
+      if [ -s "$work/compile.out" ]; then
+        first_line "$work/compile.out"
+      else
+        first_line "$work/stderr"
+      fi
+      message=$line
       classify_run "$expectation" "$compile_code" "$run_code" "$work/stdout" "$work/stderr" \
         "$message" jsn > "$jsn_cached.tmp"
       mv "$jsn_cached.tmp" "$jsn_cached"
     fi
     if [ ! -f "$node_cached" ]; then
-      entry=$(make_work "$work" "$path" "$kind" "$module")
+      if [ -z "$entry" ]; then
+        make_work "$work" "$path" "$kind" "$module"
+      fi
       local node_code=0
-      (cd "$work" && timeout "$test_timeout" node "$entry" > "$work/stdout" 2> "$work/stderr" \
-        < /dev/null) || node_code=$?
-      message=$(grep -a -m 1 -E '^[A-Za-z]*Error|^Test262' "$work/stderr" | tr -d '\0' |
-        tr '\t' ' ' | cut -c 1-300)
+      timeout "$test_timeout" node "$entry" > "$work/stdout" 2> "$work/stderr" < /dev/null ||
+        node_code=$?
+      # The first line of node's error output that names an error or Test262.
+      message=""
+      while IFS= read -r line; do
+        if [[ $line =~ ^[A-Za-z]*Error|^Test262 ]]; then
+          line=${line//$'\t'/ }
+          message=${line:0:300}
+          break
+        fi
+      done < "$work/stderr" 2> /dev/null
       classify_run "$expectation" 0 "$node_code" "$work/stdout" "$work/stderr" "$message" node \
         > "$node_cached.tmp"
       mv "$node_cached.tmp" "$node_cached"
     fi
-    rm -rf "$work"
+    if [ -n "$entry" ]; then
+      cd "$work_directory"
+      rm -rf "$work"
+    fi
     local jsn_outcome jsn_reason node_outcome node_reason
     IFS=$'\t' read -r jsn_outcome jsn_reason < "$jsn_cached"
     IFS=$'\t' read -r node_outcome node_reason < "$node_cached"
@@ -684,7 +721,7 @@ EOF
   # is removed too, so its test runs again.
   find "$cache_directory" -maxdepth 1 -type f \( -empty -o -name '*.tmp' -o \
     \( ! -name "*-$compiler_hash" ! -name "node-*-$node_version" \) \) -delete
-  export -f check_one_test classify_run make_work
+  export -f check_one_test classify_run make_work first_line
   export compiler compiler_hash node_version modules_directory cache_directory work_directory \
     test_timeout
 
