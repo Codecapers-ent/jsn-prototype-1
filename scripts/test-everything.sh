@@ -6,8 +6,9 @@
 # JavaScript conformance checklist. It is the "test everything" script of what-changed's guide:
 # what-changed decides what runs, and this script runs it. With --force it runs every target that
 # can run on this machine, and with --plan it prints the targets it would run and runs nothing.
-# It builds what the targets share first, one step after another, then runs the targets in
-# parallel and stops at the first that fails, stopping the others, with that target's exit code;
+# It builds what the targets share first, one step after another, then runs the targets two at
+# a time (TEST_EVERYTHING_LANES sets how many) and stops at the first that fails, stopping the
+# others, with that target's exit code;
 # the performance tests run last, alone, because they time the compiler. This script records no
 # baseline: each target's own command records its target's baseline as its last step, when the
 # whole suite passed (scripts/baseline-lib.sh), so a pass is recorded however the command was
@@ -287,20 +288,48 @@ lane_pids=()
 lane_names=()
 # Job control gives every lane its own process group, which stop_lanes stops whole.
 set -m
+#
+# The lanes waiting to start, each "<name> <target>...", the longest first so the short ones
+# fill in at the end. At most `lane_limit` run at once: each suite runs four programs at a time
+# on its own, and eight suites side by side on four processors slowed one another so much that
+# the unit tests took 580 s of their 600, the ES module checklist 359 of its 360 and the parser
+# check 542 of its 600, against 112 s alone. Running two at once keeps each near its own time,
+# and the hook's total about the same, since every suite keeps the processors busy.
+#
+lane_limit=${TEST_EVERYTHING_LANES:-2}
+pending_lanes=()
 tests_lane=()
 wants unit-tests && tests_lane+=(unit-tests)
 wants coverage && tests_lane+=(coverage)
 if [ "${#tests_lane[@]}" -gt 0 ]; then
-  start_lane tests "${tests_lane[@]}"
+  pending_lanes+=("tests ${tests_lane[*]}")
 fi
-for target in "${targets[@]}"; do
+for target in compat-typescript smoke-tests parser-check compat-esm compat-bun compat-node \
+  compat-stdlib "${targets[@]}"; do
   case "$target" in
-    unit-tests | coverage | performance-tests | conformance) ;;
-    *) start_lane "$target" "$target" ;;
+    unit-tests | coverage | performance-tests | conformance) continue ;;
   esac
+  wants "$target" || continue
+  already=""
+  for lane in "${pending_lanes[@]}"; do
+    [ "${lane%% *}" = "$target" ] && already=yes
+  done
+  [ -z "$already" ] && pending_lanes+=("$target $target")
 done
-running=${#lane_pids[@]}
-echo "Running side by side: ${lane_names[*]}"
+next_lane=0
+running=0
+# Starts the next waiting lanes until `lane_limit` run.
+start_waiting_lanes() {
+  while [ "$running" -lt "$lane_limit" ] && [ "$next_lane" -lt "${#pending_lanes[@]}" ]; do
+    # shellcheck disable=SC2086 # the lane's words are its name and its targets
+    start_lane ${pending_lanes[$next_lane]}
+    echo "Started ${pending_lanes[$next_lane]%% *}."
+    next_lane=$((next_lane + 1))
+    running=$((running + 1))
+  done
+}
+echo "Running $lane_limit at a time: ${pending_lanes[*]%% *}"
+start_waiting_lanes
 while [ "$running" -gt 0 ]; do
   sleep 1
   for index in "${!lane_pids[@]}"; do
@@ -323,6 +352,7 @@ while [ "$running" -gt 0 ]; do
       exit "$code"
     fi
   done
+  start_waiting_lanes
 done
 set +m
 
