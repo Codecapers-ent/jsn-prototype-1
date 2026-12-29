@@ -70,18 +70,25 @@ sliding.reset()
 console.log(sliding.snapshot().count)
 
 //
-// The delay monitor samples every 10 milliseconds, so the timer waits long enough for
-// node to have samples even on a busy machine, where 35 milliseconds was sometimes too
-// short.
+// The delay monitor samples every 10 milliseconds. The check waits until it has a sample,
+// looking every 20 milliseconds for up to 10 seconds, since on a busy machine node had none
+// after 200 milliseconds (the Intel Mac in CI, 29 December 2026), and 35 milliseconds was
+// sometimes too short before that. With no sample by then, the line shows it.
 //
 const delay = monitorEventLoopDelay()
 console.log(delay.count, delay.enable(), delay.enable())
-setTimeout(() => {
+const delayStarted = Date.now()
+function checkDelay() {
+  if (delay.count === 0 && Date.now() - delayStarted < 10000) {
+    setTimeout(checkDelay, 20)
+    return
+  }
   console.log(delay.count > 0, delay.min > 0, delay.max >= delay.min)
   console.log(delay.disable(), delay.disable())
   delay.reset()
   console.log(delay.count, delay.max)
-}, 200)
+}
+setTimeout(checkDelay, 20)
 try {
   monitorEventLoopDelay({ resolution: 0 })
 } catch (error) {
