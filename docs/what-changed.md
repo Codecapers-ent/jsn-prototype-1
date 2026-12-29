@@ -30,7 +30,7 @@ flowchart LR
 | --- | --- | --- |
 | `compile` | `src` | `scripts/build.sh`, which runs `zig build` |
 | `unit-tests` | `src`, the unit test script | every unit test |
-| `coverage` | `src`, `examples/hello.js`, the coverage script | the coverage check, which must run at least 90% of `src/`, as CI requires; Linux only |
+| `coverage` | `src`, `examples/hello.js`, the coverage script | the coverage check, which must run at least 90% of `src/`, as CI requires; Linux only. On Linux it is also the unit test run, so it runs for either target and records both |
 | `smoke-tests` | `src`, `examples`, `scripts` | every smoke test against node v26, `test-targets` included |
 | `performance-tests` | `src`, `examples`, the performance scripts | every performance test, `perf-parallel-scaling` included, held to the targets CI uses |
 | `parser-check` | `src/lib`, the parser check and `acorn-tree.mjs` | the parser against Test262's syntax tests and acorn's trees; a file that calls eval directly is a banned test, counted in its own column, only when jsn's one error is its exact "eval is not supported" refusal, and any other error fails, as [check-test262-parser.md](../scripts/check-test262-parser.md) explains |

@@ -6,7 +6,7 @@ Prints the project's completion percentage. It is the one command to run on your
 scripts/check-completion.sh
 ```
 
-It takes no arguments. The last line it prints is the percentage, such as `jsn is 99.7% complete.`, under a table with each checklist's own count and percentage.
+It takes no arguments. The last line it prints is the percentage on this machine's platform, such as `On x86_64-linux, jsn is 99.7% complete.`, since jsn can behave differently on each platform, under a table with each checklist's own count and percentage.
 
 ## What it needs
 
@@ -35,7 +35,7 @@ Most of a first run is JavaScript conformance, whose results are kept, so a late
 | Bun standard library | [check-compat-bun.sh](check-compat-bun.md) | `tmp/compat-bun` |
 | TypeScript | [check-compat-typescript.sh](check-compat-typescript.md) | `tmp/compat-typescript` |
 
-Then [write-compat-completion.sh](write-compat-completion.md) works out the completion from the six results. The [Linux x86_64 test workflow](../docs/workflows/test-compiler.md) does the same. [compatibility.md](../docs/compatibility.md) explains what the percentage counts and what it leaves out.
+Then [write-compat-completion.sh](write-compat-completion.md) works out the completion from the six results. Each platform's [test workflow](../docs/workflows/test-compiler.md) does the same. [compatibility.md](../docs/compatibility.md) explains what the percentage counts and what it leaves out.
 
 Each step's full output goes to a log in `tmp/completion`, such as `tmp/completion/compat-node.log`, which lists each failed check with its reason, and `tmp/completion/completion.md` keeps the table. The failures of JavaScript conformance are in `tmp/compat-conformance/failures.txt`.
 

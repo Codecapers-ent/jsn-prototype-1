@@ -1,13 +1,16 @@
 #
 # Tests the jsn compiler on macOS on aarch64 (Apple silicon): runs every unit test, runs the smoke
-# test of every example against node v26 and checks the ReleaseSafe compiler against its performance
-# targets in one job on one machine, so a push asks for one Mac of this kind, not three. Each
-# platform has a workflow of its own, test-<platform>.yaml, so each shows its own pass or fail and
-# can be run again alone. Each builds its own runtime packages, since a job cannot depend on a job
-# of another workflow. It only reads the repository and changes nothing. It runs on every push to
-# main and to claude/project-thread-yrsdjz, on pull requests that change the compiler, its examples
-# or its tests, and by hand from the Actions tab. docs/workflows/test-compiler.md describes the five
-# workflows.
+# test of every example against node v26, measures how much of ECMAScript, its standard library,
+# Node.js, Bun and TypeScript jsn gives on this platform, as five checklists whose failed checks
+# never fail the run, runs every test of JavaScript conformance, works out the project's completion
+# on this platform and checks the ReleaseSafe compiler against its performance targets, in one job
+# on one machine, so a push asks for one Mac of this kind, not several. Each platform has a workflow
+# of its own, test-<platform>.yaml, and all five test the same things, so each platform shows its
+# own pass or fail and its own completion, and can be run again alone. Each builds its own runtime
+# packages, since a job cannot depend on a job of another workflow. It only reads the repository and
+# changes nothing. It runs on every push to main and to claude/project-thread-yrsdjz, on pull
+# requests that change the compiler, its examples or its tests, and by hand from the Actions tab.
+# docs/workflows/test-compiler.md describes the five workflows.
 #
 name: Test aarch64-macos
 
@@ -104,28 +107,32 @@ jobs:
           retention-days: 1
 
   #
-  # Runs every unit test, the smoke test of every example and every performance test on macOS on aarch64,
-  # the macos-15 runner, in one job on one machine, so a push asks for one Mac rather than three,
-  # each kind of test in its own steps, whose names start with the kind. Each kind runs even when
-  # the one before it failed, and the job fails when any step fails. The unit and smoke tests use
-  # the debug runtime packages and the performance tests the ReleaseSafe ones, which the two
-  # runtime packages jobs build on Linux; the performance tests run last and alone, as when they
-  # had a job of their own. The time limit is the sum of the three jobs' limits before.
+  # Runs every test of macOS on aarch64, the macos-15 runner, in one job on one machine, so a push asks
+  # for one Mac rather than several. After the set-up it runs scripts/test-everything.sh --ci, the
+  # pre-commit hook's own runner and its one list of suites: it builds once, runs JavaScript
+  # conformance alone on every processor, then the unit tests, the smoke tests and the five
+  # compatibility checklists side by side, two at a time, then the performance tests last and
+  # alone. Each suite runs to its end, prints its own pass or fail and writes its overview to the
+  # run summary, and the step fails at the end, naming each suite that failed. GitHub stops the
+  # job at 120 minutes if it is stuck; each suite prints its results as it ends, so what finished
+  # before then still shows.
   #
   tests-aarch64-macos:
     name: Tests (aarch64-macos)
     runs-on: macos-15
-    timeout-minutes: 125
+    timeout-minutes: 120
     needs: [runtime-packages, runtime-packages-release-safe]
     env:
       JSN_RUNTIME_PACKAGES: ${{ github.workspace }}/tmp/runtime-packages
+      JSN_RUNTIME_PACKAGES_RELEASE_SAFE: ${{ github.workspace }}/tmp/runtime-packages-release-safe
+      TEST262_DIRECTORY: tmp/test262-source
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7.0.1
 
       #
-      # The two runtime packages, which the runtime packages job built for this commit, so
-      # this job's build uses them instead of building them again.
+      # The two runtime packages, debug and ReleaseSafe, which this workflow's runtime packages
+      # jobs built for this commit, so this job uses them instead of building them again.
       #
       - name: Download the runtime packages
         uses: actions/download-artifact@v8.0.2
@@ -133,91 +140,31 @@ jobs:
           name: runtime-packages
           path: tmp/runtime-packages
 
-      #
-      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
-      # run.
-      #
-      - name: Install Zig
-        uses: jdx/mise-action@v5.6.0
-        with:
-          version: 2026.12.7
-
-      #
-      # Runs every unit test and writes the overview, one category per test file, to the run
-      # summary.
-      #
-      - name: "Unit tests: run the unit tests"
-        run: scripts/test-unit.sh tmp/unit-tests
-      #
-      # Builds the compiler and measure, which the large-file smoke test measures the compiler's
-      # peak memory with, into zig-out/bin.
-      #
-      - name: "Smoke tests: build the compiler"
-        if: ${{ !cancelled() }}
-        run: zig build
-
-      #
-      # Installs node v26.15.0, the current LTS release, pinned so every runner compares with
-      # the same node. Every smoke test runs each example under it, live, to compare its
-      # output and exit codes with those of the executable jsn compiles from it.
-      #
-      - name: "Smoke tests: install node"
-        if: ${{ !cancelled() }}
-        uses: actions/setup-node@v7.2.0
-        with:
-          node-version: '26.15.0'
-
-      #
-      # Installs acorn into tmp/node-tools, which the syntax smoke test compares the parser's
-      # syntax trees with.
-      #
-      - name: "Smoke tests: install acorn"
-        if: ${{ !cancelled() }}
-        run: scripts/install-acorn.sh
-
-      #
-      # Installs TypeScript into tmp/node-tools, whose JavaScript for the TypeScript features
-      # that emit code, such as enums, node runs as the smoke tests' reference.
-      #
-      - name: "Smoke tests: install TypeScript"
-        if: ${{ !cancelled() }}
-        run: scripts/install-typescript.sh
-
-      #
-      # Runs every smoke test but test-targets, which writes executables for other platforms and
-      # runs only by hand, as many at once as the runner has processors, and writes the overview to
-      # the run summary.
-      #
-      - name: "Smoke tests: run the smoke tests"
-        if: ${{ !cancelled() }}
-        run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples test-targets
-      #
-      # The two ReleaseSafe runtime packages, which the runtime packages job built for this
-      # commit, so this job's build uses them instead of building them again.
-      #
-      - name: "Performance tests: download the ReleaseSafe runtime packages"
-        if: ${{ !cancelled() }}
+      - name: Download the ReleaseSafe runtime packages
         uses: actions/download-artifact@v8.0.2
         with:
           name: runtime-packages-release-safe
           path: tmp/runtime-packages-release-safe
 
       #
-      # The performance tests time the ReleaseSafe build, the one build that is not debug, so this
-      # builds it into tmp/release-safe, with the measure command the tests time each compile
-      # with beside it.
+      # Installs what mise.toml locks: Zig, node v26 and what-changed, which test-everything.sh
+      # asks for the list of suites.
       #
-      - name: "Performance tests: build the ReleaseSafe compiler"
-        if: ${{ !cancelled() }}
-        env:
-          JSN_RUNTIME_PACKAGES: ${{ github.workspace }}/tmp/runtime-packages-release-safe
-        run: zig build -Doptimize=ReleaseSafe --prefix tmp/release-safe
+      - name: Install Zig, node and what-changed
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      - name: Run every test
+        run: scripts/test-everything.sh --ci
 
       #
-      # Runs every performance test but perf-parallel-scaling and writes the overview to the run
-      # summary. The runners' 2 CPUs are two threads of one core, which cannot show scaling.
+      # The project's completion on this platform, worked out from its six checklists. Like the
+      # Linux and Windows workflows' completion job, it never fails the run.
       #
-      - name: "Performance tests: run the performance tests"
+      - name: Write the project completion
         if: ${{ !cancelled() }}
-        run: scripts/test-performance.sh tmp/release-safe/bin/jsn tmp/performance perf-parallel-scaling
-
+        continue-on-error: true
+        run: >-
+          scripts/write-compat-completion.sh tmp/compat-esm tmp/compat-stdlib tmp/compat-node
+          tmp/compat-bun tmp/compat-conformance tmp/compat-typescript

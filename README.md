@@ -98,7 +98,7 @@ A symbolic link to `zig-out/bin/jsn` works too, and stays up to date each time y
 
 ## Completion percentage
 
-One script prints how complete jsn is, as a percentage. It builds the compiler, runs the six compatibility checklists and adds them up:
+One script prints how complete jsn is on the machine it runs on, as a percentage. It builds the compiler, runs the six compatibility checklists and adds them up. jsn can behave differently on each platform, so the figure is for that platform alone, and the script names it; each platform's test workflow works out its own figure in its run summary:
 
 ```sh
 scripts/check-completion.sh

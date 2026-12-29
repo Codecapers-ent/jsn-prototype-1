@@ -1,16 +1,17 @@
 #
 # Tests the jsn compiler on Linux on x86_64: runs every unit test, runs the smoke test of every
-# example against node v26 and checks the ReleaseSafe compiler against its performance targets, each
-# in a job of its own. On Linux x86_64 it also checks that the unit tests and a compile run every
-# line of src/, measures how much of ECMAScript, its standard library, Node.js, Bun and TypeScript
-# jsn gives, as five checklists that never fail the run, runs the JavaScript conformance checklist
-# in eight shares, and works out the project's completion from them. Each platform has a workflow of
-# its own, test-<platform>.yaml, so each shows its own pass or fail and can be run again alone. Each
-# builds its own runtime packages, since a job cannot depend on a job of another workflow. It only
-# reads the repository and changes nothing. It runs on every push to main and to
-# claude/project-thread-yrsdjz, on pull requests that change the compiler, its examples or its
-# tests, and by hand from the Actions tab. docs/workflows/test-compiler.md describes the five
-# workflows.
+# example against node v26, measures how much of ECMAScript, its standard library, Node.js, Bun and
+# TypeScript jsn gives on this platform, as five checklists whose failed checks never fail the run,
+# runs every test of JavaScript conformance, works out the project's completion on this platform and
+# checks the ReleaseSafe compiler against its performance targets, each in a job of its own,
+# conformance in eight shares. It also checks that the unit tests and a compile run every line of
+# src/, which only Linux x86_64 can, since kcov runs only on Linux. Each platform has a workflow of
+# its own, test-<platform>.yaml, and all five test the same things, so each platform shows its own
+# pass or fail and its own completion, and can be run again alone. Each builds its own runtime
+# packages, since a job cannot depend on a job of another workflow. It only reads the repository and
+# changes nothing. It runs on every push to main and to claude/project-thread-yrsdjz, on pull
+# requests that change the compiler, its examples or its tests, and by hand from the Actions tab.
+# docs/workflows/test-compiler.md describes the five workflows.
 #
 name: Test x86_64-linux
 
@@ -105,47 +106,6 @@ jobs:
           name: runtime-packages-release-safe
           path: tmp/runtime-packages-release-safe/lib
           retention-days: 1
-
-  #
-  # Builds the compiler and its unit tests and runs every unit test on Linux on x86_64, the
-  # ubuntu-24.04 runner. It needs only the runtime packages job.
-  #
-  unit-tests-x86_64-linux:
-    name: Unit tests (x86_64-linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    needs: runtime-packages
-    env:
-      JSN_RUNTIME_PACKAGES: ${{ github.workspace }}/tmp/runtime-packages
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@v7.0.1
-
-      #
-      # The two runtime packages, which the runtime packages job built for this commit, so
-      # this job's build uses them instead of building them again.
-      #
-      - name: Download the runtime packages
-        uses: actions/download-artifact@v8.0.2
-        with:
-          name: runtime-packages
-          path: tmp/runtime-packages
-
-      #
-      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
-      # run.
-      #
-      - name: Install Zig
-        uses: jdx/mise-action@v5.6.0
-        with:
-          version: 2026.12.7
-
-      #
-      # Runs every unit test and writes the overview, one category per test file, to the run
-      # summary.
-      #
-      - name: Run the unit tests
-        run: scripts/test-unit.sh tmp/unit-tests
 
   #
   # Builds the compiler and runs the smoke test of every example on Linux on x86_64, the
@@ -273,11 +233,14 @@ jobs:
         run: scripts/test-performance.sh tmp/release-safe/bin/jsn tmp/performance perf-parallel-scaling
 
   #
-  # Runs the unit tests, one compile and one measure of a compile under kcov and fails unless every
-  # line of src/ ran. It needs only the runtime packages job.
+  # Runs every unit test under kcov, which makes it this platform's unit test job: a failed test, a
+  # leak or a crash fails it, as in the other platforms' unit test jobs, so the unit tests run once
+  # here, not once plainly and again under kcov. Then it runs one compile and one measure of a
+  # compile under kcov and fails unless at least 90% of the lines of src/ ran. It needs only the
+  # runtime packages job.
   #
   coverage:
-    name: Coverage
+    name: Unit tests under coverage (x86_64-linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     needs: runtime-packages
@@ -357,82 +320,24 @@ jobs:
           path: tmp/runtime-packages
 
       #
-      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
-      # run.
+      # Installs what mise.toml locks: Zig, so CI builds with the same Zig as a local run, node
+      # v26 and what-changed, which test-everything.sh asks for the list of suites.
       #
-      - name: Install Zig
+      - name: Install Zig, node and what-changed
         uses: jdx/mise-action@v5.6.0
         with:
           version: 2026.12.7
 
-      - name: Build the compiler
-        run: zig build
-
       #
-      # Installs node v26.15.0, the current LTS release, pinned so every runner compares with
-      # the same node. It runs every check as the reference.
+      # The five checklists, side by side, two at a time, through the pre-commit hook's own
+      # runner, scripts/test-everything.sh: each runs to its end and reports its own result, a
+      # failed check never fails its script, and a checklist that cannot run, or runs past its
+      # target time, fails the step once the others have ended.
       #
-      - name: Install node
-        uses: actions/setup-node@v7.2.0
-        with:
-          node-version: '26.15.0'
-
-      #
-      # Installs acorn into tmp/node-tools, which reads the compatibility table's tests.
-      #
-      - name: Install acorn
-        run: scripts/install-acorn.sh
-
-      #
-      # Runs every test of the ECMAScript compatibility table up to ES2025, and the ES module
-      # checks in compat/esm, and writes the checklist to the run summary.
-      #
-      - name: Check ESM JavaScript compatibility
-        run: scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm
-
-      #
-      # Checks every built-in object, method and property that MDN's browser compatibility data
-      # lists as standard, and writes the checklist to the run summary.
-      #
-      - name: Check JavaScript standard library compatibility
-        if: ${{ !cancelled() }}
-        run: scripts/check-compat-stdlib.sh zig-out/bin/jsn tmp/compat-stdlib
-
-      #
-      # Checks every module, class, method and property that node's API documentation names, and
-      # the behaviour checks in compat/node, and writes the checklist to the run summary. Each
-      # check runs even when an earlier one could not, since they are independent.
-      #
-      - name: Check Node.js compatibility
-        if: ${{ !cancelled() }}
-        run: scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node
-
-      #
-      # Installs TypeScript 6.0.3 into tmp/node-tools, whose parser reads Bun's type definitions
-      # and whose compiler makes the JavaScript that node runs as the reference for each
-      # TypeScript check.
-      #
-      - name: Install TypeScript
-        if: ${{ !cancelled() }}
-        run: scripts/install-typescript.sh
-
-      #
-      # Checks every name that the type definitions of the Bun release scripts/install-bun.sh pins
-      # declare, and the behaviour checks in compat/bun, against that Bun, which the script
-      # fetches into tmp/bun, and writes the checklist to the run summary.
-      #
-      - name: Check Bun standard library compatibility
-        if: ${{ !cancelled() }}
-        run: scripts/check-compat-bun.sh zig-out/bin/jsn tmp/compat-bun
-
-      #
-      # Checks the TypeScript checks in compat/typescript, one folder per chapter of the
-      # TypeScript Handbook, and TypeScript's own conformance tests, and writes the checklist to
-      # the run summary.
-      #
-      - name: Check TypeScript compatibility
-        if: ${{ !cancelled() }}
-        run: scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript
+      - name: Check ESM, standard library, Node.js, Bun and TypeScript compatibility side by side
+        run: >-
+          scripts/test-everything.sh --ci
+          --only compat-esm,compat-stdlib,compat-node,compat-bun,compat-typescript
 
       #
       # Hands the five checklists to the completion job, which counts them with the JavaScript

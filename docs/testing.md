@@ -28,7 +28,7 @@ A leak is fixed in the code that leaks, never by loosening the check. Native sta
 | `zig build test` | Every unit test, of the compiler and of the runtime. |
 | `zig test -fllvm src/runtime/runtime.zig` | The runtime's unit tests alone. |
 | `scripts/test-unit.sh tmp/unit-tests` | Every unit test, with an overview of the results by test file. |
-| `scripts/test-coverage.sh tmp/coverage` | Every unit test and one compile under kcov. Locally it fails unless every line of `src/` ran; in CI, unless at least 90% of them ran. |
+| `scripts/test-coverage.sh tmp/coverage` | Every unit test and one compile under kcov. It fails on a failed test, a crash or a leak, as test-unit.sh does, so it is the unit test run wherever kcov runs. Locally it also fails unless every line of `src/` ran; in CI, unless at least 90% of them ran. |
 
 The coverage check holds every non-test file in `src/` to 100% line coverage when it runs locally. In CI, where GitHub sets `CI` to `true`, it passes when at least 90% of the lines of `src/` ran, because some files, such as the macOS and Windows platform layers, cannot run on the Linux runner. `COVERAGE_MINIMUM_PERCENT` sets the share for any run. The overview opens with the total, the share of the lines of `src/` that ran, with the lines counted and the minimum required, marked ✅ or ❌, so the run summary shows it first; below it, each file with lines that never ran is marked. It runs on Linux x86_64 and needs `kcov` and `jq`. Each run first deletes the reports of earlier runs from the report directory, because kcov keeps a report for every build of a binary and its merge counts them all, which once let a local run count lines the code no longer had and pass where CI failed.
 
@@ -124,7 +124,7 @@ The pre-commit hook runs [scripts/test-everything.sh](../scripts/test-everything
 
 ## Continuous integration
 
-The [test workflows](workflows/test-compiler.md), one for each platform, run the unit tests, the smoke tests and the performance tests on every platform, and the coverage check and the compatibility checks on Linux x86_64, on every push to `main` and on pull requests, and show an overview of each on the run page.
+The [test workflows](workflows/test-compiler.md), one for each platform, run the same tests on every platform: the unit tests, the smoke tests, the performance tests, the five compatibility checklists, JavaScript conformance and the project completion for that platform, plus the coverage check on Linux x86_64, where kcov runs and where the unit tests run only under coverage. Where one job runs several suites, it runs them side by side through `scripts/test-everything.sh --ci`, the pre-commit hook's runner. They run on every push to `main` and on pull requests, and show an overview of each on the run page.
 
 ### CI
 

@@ -7,7 +7,9 @@
 # then a table with each checklist's own count and percentage. It counts the results files the
 # checklists were written from, with the same rule: a check node v26 fails itself is listed but not
 # counted. It prints the completion, and also appends it to $GITHUB_STEP_SUMMARY when that is set,
-# so it shows on the run page after the checklists.
+# so it shows on the run page after the checklists. The checklists say how jsn behaves on the
+# platform they ran on, which may differ from another's, so the heading and the line name this
+# machine's platform, such as x86_64-linux; the script runs where the checklists ran.
 #
 # A result directory with no checklist, such as when its check could not run, is named and left out
 # of the count. The script ends with code 1 only when none of them has a checklist.
@@ -67,13 +69,29 @@ if [ -z "$rows" ]; then
   exit 1
 fi
 
+#
+# The platform of this machine, in jsn's target names, for the heading and the line.
+#
+case "$(uname -m)" in
+  x86_64 | amd64) processor=x86_64 ;;
+  arm64 | aarch64) processor=aarch64 ;;
+  *) processor=$(uname -m) ;;
+esac
+case "$(uname -s)" in
+  Linux) system=linux ;;
+  Darwin) system=macos ;;
+  MINGW* | MSYS* | CYGWIN*) system=windows ;;
+  *) system=$(uname -s) ;;
+esac
+platform="$processor-$system"
+
 completion_file=$(mktemp)
 trap 'rm -f "$completion_file"' EXIT
 {
-  echo "### Project completion"
+  echo "### Project completion on $platform"
   echo
-  echo "jsn passes **$all_passed of $all_counted** checks across the compatibility checklists," \
-    "so the project is **$(percent "$all_passed" "$all_counted")%** complete."
+  echo "On $platform, jsn passes **$all_passed of $all_counted** checks across the compatibility" \
+    "checklists, so the project is **$(percent "$all_passed" "$all_counted")%** complete there."
   echo
   echo "| Checklist | Checks passed | Completion |"
   echo "| --- | --- | --- |"

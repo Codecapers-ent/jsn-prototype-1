@@ -36,59 +36,20 @@ zig build --build-file "$repository_root/build.zig"
 # src/runtime/.
 #
 # The two binaries run side by side, each on a processor of its own, since each test runner runs
-# its tests one at a time: start_tests starts one, and finish_tests waits for it and adds its log
-# and results, the compiler's first, so the files read the same as when they ran in turn.
-#
-# Usage: start_tests <binary>; finish_tests <binary> <source folder of its root file>
+# its tests one at a time: start_unit_tests starts one, and finish_unit_tests waits for it and adds
+# its log and results, the compiler's first, so the files read the same as when they ran in turn
+# (scripts/unit-test-lib.sh, which scripts/test-coverage.sh shares, so a run under kcov checks the
+# tests as this one does).
 #
 cd "$repository_root"
 : > "$log_file"
 : > "$results_file"
 exit_code=0
-start_tests() {
-  local binary=$1 binary_log="$log_directory/$1.log"
-  #
-  # The output goes to the console as each test runs, as well as to the log, so a test that
-  # never ends shows in a CI job's log as the last name printed.
-  #
-  (
-    set +e
-    "zig-out/bin/$binary" 2>&1 | tee "$binary_log"
-    echo "${PIPESTATUS[0]}" > "$binary_log.exit"
-  ) &
-  # macOS's bash 3.2 has no associative arrays, so the process id is kept in a file.
-  echo "$!" > "$binary_log.pid"
-}
-finish_tests() {
-  local binary=$1 folder=$2 binary_log="$log_directory/$1.log" binary_exit_code
-  wait "$(cat "$binary_log.pid")" || true
-  rm -f "$binary_log.pid"
-  binary_exit_code=$(cat "$binary_log.exit" 2> /dev/null || echo 1)
-  rm -f "$binary_log.exit"
-  cat "$binary_log" >> "$log_file"
-  #
-  # "lib.parser.test.test.<name>" is a test in src/lib/parser.test.zig.
-  #
-  sed -nE 's#^[0-9]+/[0-9]+ (.+)\.test\.test\.(.+)\.\.\.(OK|SKIP|FAIL.*)$#\3\t\1\t\2#p' "$binary_log" \
-    | awk -F '\t' -v folder="$folder" 'BEGIN { OFS = "\t" } {
-        status = "FAIL"
-        if ($1 == "OK" || $1 == "SKIP") { status = "PASS" }
-        category = $2
-        gsub(/\./, "/", category)
-        print status, folder "/" category ".test.zig", $3
-      }' >> "$results_file"
-  if [ "$binary_exit_code" -ne 0 ]; then
-    exit_code=$binary_exit_code
-    if ! grep -q "^FAIL" "$results_file"; then
-      printf 'FAIL\t\t%s exited with code %d (see the log)\n' "$binary" "$binary_exit_code" \
-        >> "$results_file"
-    fi
-  fi
-}
-start_tests jsn-tests
-start_tests jsn-runtime-tests
-finish_tests jsn-tests src
-finish_tests jsn-runtime-tests src/runtime
+source "$repository_root/scripts/unit-test-lib.sh"
+start_unit_tests jsn-tests
+start_unit_tests jsn-runtime-tests
+finish_unit_tests jsn-tests src
+finish_unit_tests jsn-runtime-tests src/runtime
 
 bash "$repository_root/scripts/write-test-overview.sh" "Unit tests" \
   "Every function in src/, the compiler and the runtime, each called directly by its own tests." "$results_file"

@@ -1,12 +1,16 @@
 #
 # Tests the jsn compiler on Windows on x86_64: runs every unit test, runs the smoke test of every
-# example against node v26 and checks the ReleaseSafe compiler against its performance targets, each
-# in a job of its own. Each platform has a workflow of its own, test-<platform>.yaml, so each shows
-# its own pass or fail and can be run again alone. Each builds its own runtime packages, since a job
-# cannot depend on a job of another workflow. It only reads the repository and changes nothing. It
-# runs on every push to main and to claude/project-thread-yrsdjz, on pull requests that change the
-# compiler, its examples or its tests, and by hand from the Actions tab. docs/workflows/test-
-# compiler.md describes the five workflows.
+# example against node v26, measures how much of ECMAScript, its standard library, Node.js, Bun and
+# TypeScript jsn gives on this platform, as five checklists whose failed checks never fail the run,
+# runs every test of JavaScript conformance, works out the project's completion on this platform and
+# checks the ReleaseSafe compiler against its performance targets, each in a job of its own,
+# conformance in eight shares. Each platform has a workflow of its own, test-<platform>.yaml, and
+# all five test the same things, so each platform shows its own pass or fail and its own completion,
+# and can be run again alone. Each builds its own runtime packages, since a job cannot depend on a
+# job of another workflow. It only reads the repository and changes nothing. It runs on every push
+# to main and to claude/project-thread-yrsdjz, on pull requests that change the compiler, its
+# examples or its tests, and by hand from the Actions tab. docs/workflows/test-compiler.md describes
+# the five workflows.
 #
 name: Test x86_64-windows
 
@@ -300,3 +304,255 @@ jobs:
       - name: Run the performance tests
         shell: bash
         run: scripts/test-performance.sh tmp/release-safe/bin/jsn tmp/performance perf-parallel-scaling
+
+  #
+  # Builds the compiler and checks how much of ECMAScript, run as ES modules, of its standard
+  # library, of Node.js and of TypeScript jsn gives, on Windows on x86_64, the windows-2025 runner,
+  # and writes each result as a collapsible checklist to the run summary. Many checks are expected
+  # to fail until jsn covers more, so a failed check never fails the script. A check that cannot
+  # run, or that runs past its target time (scripts/test-targets.tsv), fails the job and the run.
+  # It hands its five checklists to the completion job. It needs only the runtime packages job.
+  #
+  compatibility-x86_64-windows:
+    name: Compatibility (x86_64-windows)
+    runs-on: windows-2025
+    # Git Bash runs every step, because the default shell on Windows is PowerShell.
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 30
+    needs: runtime-packages
+    env:
+      JSN_RUNTIME_PACKAGES: ${{ github.workspace }}/tmp/runtime-packages
+    steps:
+      #
+      # Keeps line feeds as they are, so the scripts and the tests have the same bytes as on
+      # Linux and macOS.
+      #
+      - name: Keep line feeds in the checkout
+        run: git config --global core.autocrlf false
+
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # The two runtime packages, which the runtime packages job built for this commit, so
+      # this job's build uses them instead of building them again.
+      #
+      - name: Download the runtime packages
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: runtime-packages
+          path: tmp/runtime-packages
+
+      #
+      # Installs what mise.toml locks: Zig, so CI builds with the same Zig as a local run, node
+      # v26 and what-changed, which test-everything.sh asks for the list of suites.
+      #
+      - name: Install Zig, node and what-changed
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # The five checklists, side by side, two at a time, through the pre-commit hook's own
+      # runner, scripts/test-everything.sh: each runs to its end and reports its own result, a
+      # failed check never fails its script, and a checklist that cannot run, or runs past its
+      # target time, fails the step once the others have ended.
+      #
+      - name: Check ESM, standard library, Node.js, Bun and TypeScript compatibility side by side
+        run: >-
+          scripts/test-everything.sh --ci
+          --only compat-esm,compat-stdlib,compat-node,compat-bun,compat-typescript
+
+      #
+      # Hands the five checklists to the completion job, which counts them with the JavaScript
+      # conformance checklist. A checklist that was not written is left out, and the completion
+      # job names it.
+      #
+      - name: Keep the checklists
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: compatibility-checklists
+          path: |
+            tmp/compat-esm/results.tsv
+            tmp/compat-esm/results.tsv.md
+            tmp/compat-esm/removed.tsv
+            tmp/compat-stdlib/results.tsv
+            tmp/compat-stdlib/results.tsv.md
+            tmp/compat-stdlib/removed.tsv
+            tmp/compat-node/results.tsv
+            tmp/compat-node/results.tsv.md
+            tmp/compat-node/removed.tsv
+            tmp/compat-bun/results.tsv
+            tmp/compat-bun/results.tsv.md
+            tmp/compat-bun/removed.tsv
+            tmp/compat-typescript/results.tsv
+            tmp/compat-typescript/results.tsv.md
+            tmp/compat-typescript/removed.tsv
+          if-no-files-found: ignore
+          retention-days: 1
+
+  #
+  # Runs one of eight equal shares of the JavaScript conformance checklist on Windows on x86_64, the
+  # ubuntu-24.04 runner: every eighth test of the JavaScript language standard under Test262's
+  # test/language and test/built-ins, from the share's own, through jsn and through node as the
+  # reference. The eight shares run at the same time on eight machines, since one machine takes
+  # over half an hour for every test, and hand their results to the completion job, which writes
+  # the checklist. Like the compatibility job, a failed test never fails the job, but a share that
+  # cannot run, or that runs past its target time (scripts/test-targets.tsv), fails the job and
+  # the run. It needs only the runtime packages job.
+  #
+  conformance-x86_64-windows:
+    name: JavaScript conformance (x86_64-windows, share ${{ matrix.share }} of 8)
+    runs-on: windows-2025
+    # Git Bash runs every step, because the default shell on Windows is PowerShell.
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 30
+    needs: runtime-packages
+    env:
+      JSN_RUNTIME_PACKAGES: ${{ github.workspace }}/tmp/runtime-packages
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      #
+      # Keeps line feeds as they are, so the scripts and the tests have the same bytes as on
+      # Linux and macOS.
+      #
+      - name: Keep line feeds in the checkout
+        run: git config --global core.autocrlf false
+
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # The two runtime packages, which the runtime packages job built for this commit, so
+      # this job's build uses them instead of building them again.
+      #
+      - name: Download the runtime packages
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: runtime-packages
+          path: tmp/runtime-packages
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      - name: Build the compiler
+        run: zig build
+
+      #
+      # Installs node v26.15.0, the current LTS release, pinned so every runner compares with
+      # the same node. It runs every test as the reference.
+      #
+      - name: Install node
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26.15.0'
+
+      #
+      # Runs this share of the tests at the Test262 commit the script pins. The share writes no
+      # checklist to the run summary; the completion job writes the one for every test.
+      #
+      - name: Check this share of JavaScript conformance
+        env:
+          TEST262_DIRECTORY: tmp/test262-source
+          CONFORMANCE_SHARD: ${{ matrix.share }}/8
+        run: scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance
+
+      #
+      # Hands this share's results to the completion job: the tests it ran, their results and
+      # the tests the listing left out.
+      #
+      - name: Keep this share's results
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: conformance-share-${{ matrix.share }}
+          path: |
+            tmp/compat-conformance/jobs.tsv
+            tmp/compat-conformance/runs.tsv
+            tmp/compat-conformance/skipped.txt
+            tmp/compat-conformance/test262-commit.txt
+          retention-days: 1
+
+  #
+  # Writes the JavaScript conformance checklist from the eight shares' results, then works out the
+  # project's completion from it and the compatibility job's five checklists, the share of all
+  # their counted checks that jsn passes, and writes both to the run summary. It runs once those
+  # jobs end, even when one could not, and leaves out any checklist that was not written, naming
+  # it. A missing share leaves the conformance checklist out, since its count would be short.
+  #
+  completion-x86_64-windows:
+    name: Project completion (x86_64-windows)
+    runs-on: windows-2025
+    # Git Bash runs every step, because the default shell on Windows is PowerShell.
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 10
+    continue-on-error: true
+    needs: [compatibility-x86_64-windows, conformance-x86_64-windows]
+    if: ${{ !cancelled() }}
+    steps:
+      #
+      # Keeps line feeds as they are, so the scripts and the tests have the same bytes as on
+      # Linux and macOS.
+      #
+      - name: Keep line feeds in the checkout
+        run: git config --global core.autocrlf false
+
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Fetches the compatibility job's checklists into tmp, where it wrote them.
+      #
+      - name: Fetch the checklists
+        continue-on-error: true
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: compatibility-checklists
+          path: tmp
+
+      #
+      # Fetches each share's results into its own folder under tmp/conformance-shares.
+      #
+      - name: Fetch the conformance shares
+        continue-on-error: true
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: conformance-share-*
+          path: tmp/conformance-shares
+
+      #
+      # Writes the JavaScript conformance checklist from every share's results, the same
+      # checklist one run of every test writes, and adds it to the run summary.
+      #
+      - name: Check JavaScript conformance
+        run: >-
+          scripts/check-conformance.sh --merge tmp/compat-conformance
+          tmp/conformance-shares/conformance-share-1 tmp/conformance-shares/conformance-share-2
+          tmp/conformance-shares/conformance-share-3 tmp/conformance-shares/conformance-share-4
+          tmp/conformance-shares/conformance-share-5 tmp/conformance-shares/conformance-share-6
+          tmp/conformance-shares/conformance-share-7 tmp/conformance-shares/conformance-share-8
+
+      #
+      # Works out the project's completion from the six checklists, and writes it to the run
+      # summary after them. It runs even when the conformance checklist could not be written.
+      #
+      - name: Write the project completion
+        if: ${{ !cancelled() }}
+        run: >-
+          scripts/write-compat-completion.sh tmp/compat-esm tmp/compat-stdlib tmp/compat-node
+          tmp/compat-bun tmp/compat-conformance tmp/compat-typescript

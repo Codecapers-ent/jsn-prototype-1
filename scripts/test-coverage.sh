@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
-# Builds the compiler, measure, the runtime and their unit tests, runs the unit tests of the
-# compiler and of the runtime, one compile of
+# Builds the compiler, measure, the runtime and their unit tests, runs every unit test of the
+# compiler and of the runtime, which makes it the unit test run where kcov runs, on Linux: a failed
+# test fails it, as it fails scripts/test-unit.sh. Then it runs one compile of
 # examples/hello.js and one measure of that compile under kcov, merges the four reports and fails
 # unless every line of src/ outside the test files ran (in CI, unless at least 90% of them ran). The compile and the measure under kcov
 # cover the main of jsn and of measure, which the unit tests cannot call because each ends the
@@ -41,15 +42,35 @@ zig build --build-file "$repository_root/build.zig"
 # under .zig-cache in the working directory.
 #
 cd "$repository_root"
-kcov --clean --include-path="$repository_root/src" --exclude-pattern=.test.zig \
-  "$report_directory/unit-tests" zig-out/bin/jsn-tests
 #
-# The runtime's own tests cover src/runtime/, which executables run from the embedded runtime
-# image where kcov cannot see it.
+# The unit tests run under kcov as scripts/test-unit.sh runs them, through the same
+# scripts/unit-test-lib.sh, side by side, every test's line read into the results and each
+# binary's exit code kept, so this run is the unit tests: a failed test, a leak the test allocator
+# finds, a crash or any other failure fails it, as it fails the plain run, whatever the coverage.
+# kcov ends with the exit code of the program it runs. The runtime's own tests cover src/runtime/,
+# which executables run from the runtime image where kcov cannot see it.
 #
-kcov --clean --include-path="$repository_root/src" --exclude-pattern=.test.zig \
-  "$report_directory/runtime-tests" zig-out/bin/jsn-runtime-tests 2>&1 \
-  | tee "$report_directory/runtime-tests.log"
+log_directory=$report_directory
+results_file="$report_directory/unit-tests.results"
+: > "$report_directory/unit-tests.log"
+: > "$results_file"
+exit_code=0
+source "$repository_root/scripts/unit-test-lib.sh"
+start_unit_tests jsn-tests kcov --clean --include-path="$repository_root/src" \
+  --exclude-pattern=.test.zig "$report_directory/unit-tests"
+start_unit_tests jsn-runtime-tests kcov --clean --include-path="$repository_root/src" \
+  --exclude-pattern=.test.zig "$report_directory/runtime-tests"
+finish_unit_tests jsn-tests src
+finish_unit_tests jsn-runtime-tests src/runtime
+bash "$repository_root/scripts/write-test-overview.sh" "Unit tests" \
+  "Every function in src/, the compiler and the runtime, each called directly by its own tests, run under kcov." \
+  "$results_file"
+if [ "$exit_code" -ne 0 ]; then
+  cat "$report_directory/unit-tests.log" >&2
+  echo "FAIL: The unit tests failed under kcov. The test runner's output is above." >&2
+  exit 1
+fi
+echo "PASS: Every unit test passed."
 kcov --clean --include-path="$repository_root/src" --exclude-pattern=.test.zig \
   "$report_directory/compiler" zig-out/bin/jsn examples/hello.js "$report_directory/hello"
 kcov --clean --include-path="$repository_root/src" --exclude-pattern=.test.zig \
@@ -95,12 +116,13 @@ echo "Report: $report_directory/merged/index.html"
 # The IPv6 test of node:net skips itself on a machine with no IPv6, such as some containers,
 # so the run can finish there; the note says so, since the lines only it runs count as not run.
 #
-if grep -q 'BoundSocket ipv6 and connect validation edges\.\.\.SKIP' "$report_directory/runtime-tests.log"; then
+if grep -q 'BoundSocket ipv6 and connect validation edges\.\.\.SKIP' "$report_directory/unit-tests.log"; then
   echo "Note: this machine has no IPv6, so the node:net test \"BoundSocket ipv6 and connect validation edges\" was skipped."
 fi
 
 if ! grep -q '^FAIL' "$results_file"; then
   echo "PASS: Every line of src/ ran. Coverage $percent%."
+  record_baseline unit-tests
   record_baseline coverage
   exit 0
 fi
@@ -111,6 +133,7 @@ if awk -v percent="$percent" -v minimum="$minimum_percent" 'BEGIN { exit !(minim
   if awk -v minimum="$minimum_percent" 'BEGIN { exit !(minimum < 90) }'; then
     baseline_partial="its minimum of $minimum_percent% is below the hook's 90%"
   fi
+  record_baseline unit-tests
   record_baseline coverage "" "$baseline_partial"
   exit 0
 fi

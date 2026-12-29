@@ -15,6 +15,14 @@
 # started, and a failed or stopped target runs again next time.
 # The pre-commit hook in .githooks runs it; docs/what-changed.md explains the set-up.
 #
+# With --ci it is what each Mac test workflow runs: every target that can run on this machine,
+# as with --force, but each target runs to its end and prints its own pass or fail, a failed
+# target stops none of the others, and the script fails at the end, naming each target that
+# failed. It leaves out what the test workflows do not run yet, at the maintainer's word of 29
+# December 2026: the parser check, the smoke test test-targets and the performance test
+# perf-parallel-scaling. --only <target>,<target> runs only the targets named, as a test
+# workflow's compatibility job does.
+#
 # It needs zig, node v26 (with npm), git, jq and what-changed on the PATH, as mise.toml pins
 # them, and kcov for the coverage check on Linux.
 #
@@ -27,19 +35,39 @@ run_within_target hook "$0" "$@"
 
 force=false
 plan_only=false
-for argument in "$@"; do
-  case "$argument" in
+ci=false
+only=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
     --force) force=true ;;
     --plan) plan_only=true ;;
+    --ci) ci=true force=true ;;
+    --only)
+      if [ "$#" -lt 2 ]; then
+        echo "--only needs a comma-separated list of targets." >&2
+        exit 2
+      fi
+      only=$2
+      shift
+      ;;
     *)
-      echo "Unknown option \"$argument\". Known options: --force, --plan." >&2
-      echo "Usage: scripts/test-everything.sh [--force] [--plan]" >&2
+      echo "Unknown option \"$1\". Known options: --force, --plan, --ci, --only." >&2
+      echo "Usage: scripts/test-everything.sh [--force] [--plan] [--ci] [--only <target>,...]" >&2
       echo "Runs the build and test targets whose files changed since they last passed, or every" >&2
-      echo "target with --force; --plan prints the targets it would run and runs nothing." >&2
+      echo "target with --force; --plan prints the targets it would run and runs nothing; --ci runs" >&2
+      echo "what the test workflows run, each target to its end; --only runs only the targets named." >&2
       exit 2
       ;;
   esac
+  shift
 done
+# The smoke test and the performance test that --ci leaves out, as the test workflows do.
+smoke_left_out=()
+performance_left_out=()
+if [ "$ci" = true ]; then
+  smoke_left_out=(test-targets)
+  performance_left_out=(perf-parallel-scaling)
+fi
 repository_root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repository_root"
 
@@ -88,6 +116,21 @@ install_node_tools() {
 }
 
 #
+# Builds the ReleaseSafe compiler into tmp/release-safe for the performance tests. Its runtime
+# packages must be ReleaseSafe too: a test workflow names a folder of them, which its runtime
+# packages job built, in JSN_RUNTIME_PACKAGES_RELEASE_SAFE; otherwise the build makes them
+# itself, never taking the debug packages that JSN_RUNTIME_PACKAGES may name.
+#
+build_release_safe() {
+  if [ -n "${JSN_RUNTIME_PACKAGES_RELEASE_SAFE:-}" ]; then
+    JSN_RUNTIME_PACKAGES=$JSN_RUNTIME_PACKAGES_RELEASE_SAFE \
+      zig build -Doptimize=ReleaseSafe --prefix tmp/release-safe
+  else
+    env -u JSN_RUNTIME_PACKAGES zig build -Doptimize=ReleaseSafe --prefix tmp/release-safe
+  fi
+}
+
+#
 # Runs one target's command. Each suite's script records its target's baseline as its last step,
 # as what-changed's guide has it, so nothing here records one; what-changed takes a lock around
 # each capture, so targets running side by side can record at the same time.
@@ -105,15 +148,17 @@ run_target() {
       COVERAGE_MINIMUM_PERCENT=90 scripts/test-coverage.sh tmp/coverage
       ;;
     smoke-tests)
-      zig build && install_node_tools && scripts/test-examples.sh zig-out/bin/jsn tmp/examples
+      zig build && install_node_tools &&
+        scripts/test-examples.sh zig-out/bin/jsn tmp/examples ${smoke_left_out[@]+"${smoke_left_out[@]}"}
       ;;
     performance-tests)
       # The performance tests time the ReleaseSafe build, the one build that is not debug
       # (docs/performance.md), against the targets CI holds the compiler to, which allow for a
       # shared machine, rather than the targets of a quiet one that a local run otherwise keeps.
-      zig build -Doptimize=ReleaseSafe --prefix tmp/release-safe &&
+      build_release_safe &&
         PERF_TIME_FACTOR=20 PERF_MEMORY_FACTOR=1.5 \
-          scripts/test-performance.sh tmp/release-safe/bin/jsn tmp/performance
+          scripts/test-performance.sh tmp/release-safe/bin/jsn tmp/performance \
+            ${performance_left_out[@]+"${performance_left_out[@]}"}
       ;;
     parser-check)
       zig build && prepare_parser_check &&
@@ -181,7 +226,7 @@ prepare() {
   if wants performance-tests; then
     echo "=== Building the ReleaseSafe compiler"
     failed_target=performance-tests
-    zig build -Doptimize=ReleaseSafe --prefix tmp/release-safe || return 1
+    build_release_safe || return 1
   fi
   if wants smoke-tests || wants compat-bun; then
     echo "=== Installing acorn and TypeScript"
@@ -244,9 +289,16 @@ else
 fi
 targets=()
 while IFS= read -r line; do
-  if [ -n "$line" ]; then
-    targets+=("$line")
+  if [ -z "$line" ]; then
+    continue
   fi
+  if [ "$ci" = true ] && [ "$line" = parser-check ]; then
+    continue
+  fi
+  if [ -n "$only" ] && [[ ",$only," != *",$line,"* ]]; then
+    continue
+  fi
+  targets+=("$line")
 done <<< "$listed"
 
 if [ "${#targets[@]}" -eq 0 ]; then
@@ -261,6 +313,34 @@ if [ "$plan_only" = true ]; then
 fi
 started=$(date +%s)
 failed_target=""
+failed_targets=()
+
+#
+# Prints the log of a target or lane that ended, folded into a group of its own in GitHub
+# Actions so each reads apart from the others.
+#
+print_log() {
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    echo "::group::$1"
+    cat "$2"
+    echo "::endgroup::"
+  else
+    cat "$2"
+  fi
+}
+
+#
+# Reports a target that failed: without --ci it ends the script with the target's exit code;
+# with --ci it notes the target and returns, so the others run to their ends.
+#
+target_failed() {
+  local target=$1 code=$2
+  echo "FAIL: The target $target failed (exit code $code)." >&2
+  if [ "$ci" != true ]; then
+    exit "$code"
+  fi
+  failed_targets+=("$target")
+}
 if ! prepare; then
   echo "FAIL: The target $failed_target failed: its build or tools could not be prepared." >&2
   exit 1
@@ -280,8 +360,9 @@ if wants conformance; then
   code=$?
   set -e
   if [ "$code" -ne 0 ]; then
-    echo "FAIL: The target conformance failed (exit code $code)." >&2
-    exit "$code"
+    target_failed conformance "$code"
+  else
+    echo "PASS: The target conformance passed."
   fi
 fi
 lane_pids=()
@@ -299,8 +380,15 @@ set -m
 lane_limit=${TEST_EVERYTHING_LANES:-2}
 pending_lanes=()
 tests_lane=()
-wants unit-tests && tests_lane+=(unit-tests)
-wants coverage && tests_lane+=(coverage)
+# Where kcov runs, the coverage run is the unit test run: it runs every unit test and fails on a
+# failed test, as the plain run does (scripts/test-coverage.sh), so the unit tests run once, under
+# kcov, for either target, and it records both baselines. Elsewhere they run plainly.
+if command -v kcov > /dev/null 2>&1 && { wants unit-tests || wants coverage; }; then
+  tests_lane+=(coverage)
+else
+  wants unit-tests && tests_lane+=(unit-tests)
+  wants coverage && tests_lane+=(coverage)
+fi
 if [ "${#tests_lane[@]}" -gt 0 ]; then
   pending_lanes+=("tests ${tests_lane[*]}")
 fi
@@ -344,12 +432,13 @@ while [ "$running" -gt 0 ]; do
     lane_pids[$index]=""
     running=$((running - 1))
     name=${lane_names[$index]}
-    cat "$log_directory/$name.log"
+    print_log "$name" "$log_directory/$name.log"
     if [ "$code" -ne 0 ]; then
       failed_target=$(cat "$log_directory/$name.failed" 2> /dev/null || echo "$name")
-      stop_lanes
-      echo "FAIL: The target $failed_target failed (exit code $code)." >&2
-      exit "$code"
+      [ "$ci" = true ] || stop_lanes
+      target_failed "$failed_target" "$code"
+    else
+      echo "PASS: The lane $name passed."
     fi
   done
   start_waiting_lanes
@@ -364,9 +453,15 @@ if wants performance-tests; then
   code=$?
   set -e
   if [ "$code" -ne 0 ]; then
-    echo "FAIL: The target performance-tests failed (exit code $code)." >&2
-    exit "$code"
+    target_failed performance-tests "$code"
+  else
+    echo "PASS: The target performance-tests passed."
   fi
+fi
+if [ "${#failed_targets[@]}" -gt 0 ]; then
+  echo "Took $(( ($(date +%s) - started) / 60 )) minutes."
+  echo "FAIL: ${#failed_targets[@]} targets failed: ${failed_targets[*]}." >&2
+  exit 1
 fi
 echo "Took $(( ($(date +%s) - started) / 60 )) minutes."
 echo "PASS: Every target that had changes passed: ${targets[*]}."

@@ -4,6 +4,16 @@ This is the one place that shows everything still to do before jsn is finished: 
 
 jsn is finished when every compatibility checklist passes, those of Bun and of the top npm packages included, every planned feature is built, and every list below is empty.
 
+## The order of work
+
+The maintainer set this order on 29 December 2026:
+
+1. Tree shaking: the small pieces now, the big stages after 3 January 2027.
+2. The getting-started guide's examples (`examples/getting-started`, `scripts/test-getting-started.sh`), with their two fixes: TypeScript's CommonJS read and node:net listening again.
+3. Garbage collection tests.
+4. 100% compatibility: Bun's standard library, the Node.js checks, the JavaScript conformance failures and the TypeScript check that fail.
+5. The rest of the top npm packages.
+
 ## At a glance
 
 jsn passes 50,823 of its 52,392 compatibility checks on CI's Linux runner, or 97.0%; a run on another machine can count a few more Bun checks, as the Bun row below says. That figure makes the end look closer than it is, because it counts only what the checklists measure. JavaScript, TypeScript and most of Node.js are done by those checks. What is left is mostly large new work: Bun's standard library and the 13 planned features, neither started, and bringing the Node.js code already written into line with node's own source.

@@ -1,6 +1,6 @@
 # check-compat-stdlib.sh
 
-Checks how much of the JavaScript standard library jsn gives, and writes the result as a collapsible checklist. Where [check-compat-esm.sh](check-compat-esm.md) tests how features behave, this check lists every built-in by name, so a missing method, or one defined with the wrong name, length or attributes, shows as its own line. A failed check never fails the script. The [Linux x86_64 test workflow](../docs/workflows/test-compiler.md) runs it in its Compatibility job, after the ESM check, and shows the checklist on the run page.
+Checks how much of the JavaScript standard library jsn gives, and writes the result as a collapsible checklist. Where [check-compat-esm.sh](check-compat-esm.md) tests how features behave, this check lists every built-in by name, so a missing method, or one defined with the wrong name, length or attributes, shows as its own line. A failed check never fails the script. Each platform's [test workflow](../docs/workflows/test-compiler.md) runs it, in the Compatibility job on Linux and Windows and in the one tests job on a Mac, after the ESM check, and shows the checklist on the run page.
 
 ```sh
 zig build

@@ -1,6 +1,6 @@
 # test-coverage.sh
 
-Measures the line coverage of `src/` and fails unless every line ran, or in CI, unless at least 90% of the lines ran. It builds the project, runs the unit tests under kcov, runs one compile of `examples/hello.js` under kcov, runs `measure` on one more compile of it under kcov and merges the three reports. The compile and the measure cover the `main` of `jsn` and of `measure`, which the unit tests cannot call because each ends the process. The test files are left out of the count.
+Measures the line coverage of `src/` and fails unless every line ran, or in CI, unless at least 90% of the lines ran. It is also the unit test run wherever kcov runs: CI's Linux x86_64 workflow and the pre-commit hook on Linux run the unit tests only through it. It builds the project, runs both unit test binaries side by side under kcov with the same test runner and result parsing as [test-unit.sh](test-unit.md) (`scripts/unit-test-lib.sh`), and fails, naming each failed test, when a test fails, a binary crashes or the debug allocator finds a leak, before it looks at the coverage, runs one compile of `examples/hello.js` under kcov, runs `measure` on one more compile of it under kcov and merges the three reports. The compile and the measure cover the `main` of `jsn` and of `measure`, which the unit tests cannot call because each ends the process. The test files are left out of the count.
 
 ```sh
 scripts/test-coverage.sh tmp/coverage
