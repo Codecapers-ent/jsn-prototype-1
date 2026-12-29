@@ -2,10 +2,14 @@
 // informational 103 header block, a server push, and a stream the client resets.
 import http2 from 'node:http2';
 
+// The client resets its /reset stream once the server has the stream, not after a fixed
+// time, so a busy machine cannot change the output.
+let resetReachedServer;
 const server = http2.createServer();
 server.on('stream', (stream, headers) => {
   if (headers[':path'] === '/reset') {
     stream.on('close', () => console.log('server reset stream closed', stream.rstCode));
+    resetReachedServer();
     return;
   }
   stream.additionalHeaders({ ':status': 103, link: '</style.css>; rel=preload' });
@@ -40,7 +44,7 @@ server.listen(0, '127.0.0.1', () => {
       server.close();
     });
     reset.on('error', (err) => console.log('reset error', err.code));
-    setTimeout(() => reset.close(http2.constants.NGHTTP2_CANCEL), 50);
+    resetReachedServer = () => reset.close(http2.constants.NGHTTP2_CANCEL);
   });
   req.end();
 });

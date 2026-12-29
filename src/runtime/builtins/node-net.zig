@@ -1490,9 +1490,11 @@ pub fn complete_connect(rt: *Runtime, holder: Value) Thrown!void {
     }
     try reset_socket_timer(rt, holder);
     _ = try emit(rt, socket, "connect", &.{});
+    // The socket need not still be connected here: a 'connect' listener may destroy it,
+    // and a write that fails destroys it too. node's afterConnect checks nothing after
+    // the event either, and the write and the final both do nothing on a closed socket.
     try flush_socket_write(rt, holder);
     try finish_socket_final(rt, holder);
-    assert(field_bool(rt, holder, "connected"));
 }
 
 //

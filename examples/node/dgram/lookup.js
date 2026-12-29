@@ -26,9 +26,9 @@ const lookupFails = dgram.createSocket({ type: 'udp4', lookup: (host, family, cb
   if (host === 'somewhere') cb(Object.assign(new Error('nope ' + host + ' ' + family), { code: 'EFAKE' }));
   else process.nextTick(cb, null, host, family);
 } });
-lookupFails.connect(1234, 'somewhere', (err) => log('connect lookup error', err.message, err.code));
-lookupFails.send('x', 1234, 'somewhere', (err) => log('send lookup error', err.message));
-await new Promise((resolve) => setTimeout(resolve, 50));
+const connectFailed = new Promise((resolve) => lookupFails.connect(1234, 'somewhere', (err) => { log('connect lookup error', err.message, err.code); resolve(); }));
+const sendFailed = new Promise((resolve) => lookupFails.send('x', 1234, 'somewhere', (err) => { log('send lookup error', err.message); resolve(); }));
+await Promise.all([connectFailed, sendFailed]);
 lookupFails.close();
 
 const customLookup = dgram.createSocket({ type: 'udp4', lookup: (host, family, cb) => { log('custom lookup', host, family); cb(null, '127.0.0.1', 4); } });
@@ -47,11 +47,9 @@ viaDns.close();
 const sendBlock = new BlockList();
 sendBlock.addAddress('127.0.0.1');
 const blockedSender = dgram.createSocket({ type: 'udp4', sendBlockList: sendBlock });
-blockedSender.send('blocked', port, '127.0.0.1', (err) => log('blocked send', err.code, err.message));
-await new Promise((resolve) => setTimeout(resolve, 50));
+await new Promise((resolve) => blockedSender.send('blocked', port, '127.0.0.1', (err) => { log('blocked send', err.code, err.message); resolve(); }));
 try { blockedSender.connectSync(port, '127.0.0.1'); } catch (e) { log('blocked connectSync', e.code); }
-blockedSender.connect(port, '127.0.0.1', (err) => log('blocked connect', err && err.code));
-await new Promise((resolve) => setTimeout(resolve, 50));
+await new Promise((resolve) => blockedSender.connect(port, '127.0.0.1', (err) => { log('blocked connect', err && err.code); resolve(); }));
 blockedSender.close();
 
 const receiveBlock = new BlockList();
@@ -62,6 +60,8 @@ deaf.bind(0, '127.0.0.1');
 await once(deaf, 'listening');
 const shout = dgram.createSocket('udp4');
 shout.send('ignored', deaf.address().port, '127.0.0.1');
+// Nothing should arrive, so this wait cannot fail on a slow machine: it only gives a
+// datagram that got through the BlockList by mistake time to show up.
 await new Promise((resolve) => setTimeout(resolve, 100));
 shout.close();
 deaf.close();

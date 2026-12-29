@@ -917,6 +917,66 @@ test "a refused connect errors and closes with hadError" {
     try testing.expectEqual(true_value, try prop(rt, socket, "destroyed"));
 }
 
+//
+// The connection listener of the destroyed-on-connect test: leaves the
+// accepted socket open, so it closes when the client goes.
+//
+fn ignore_connection(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    _ = rt;
+    _ = call;
+    return undefined_value;
+}
+
+//
+// The connect listener of the destroyed-on-connect test: destroys the
+// socket that connected, which is its `this`.
+//
+fn destroy_on_connect(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    _ = try node_shared.call_method(rt, call.this, "destroy", &.{});
+    return undefined_value;
+}
+
+test "a socket that its connect listener destroys closes without an error" {
+    //
+    // A client with a write waiting is destroyed by its own 'connect'
+    // listener, as a program may do. The connect finishes without the
+    // socket being connected any more, the waiting write is dropped and
+    // the client closes with hadError false.
+    //
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const listener = node_shared.make_plain_function(rt, ignore_connection, "", 1, harness.state);
+    const server = harness.call("createServer", &.{listener}).value;
+    node_shared.state_set(rt, harness.state, "server", server);
+    const bound_constructor = harness.export_named("BoundSocket");
+    const bound_options = try options_of(rt, &.{
+        .{ .name = "host", .value = text(rt, "127.0.0.1") },
+        .{ .name = "port", .value = number(0) },
+    });
+    const bound = try function.construct(
+        rt,
+        bound_constructor,
+        &.{bound_options},
+        bound_constructor,
+    );
+    const bound_address = harness.call_method(bound, "address", &.{}).value;
+    const port = try prop(rt, bound_address, "port");
+    _ = harness.call_method(server, "listen", &.{bound});
+    const socket = harness.call("connect", &.{ port, text(rt, "127.0.0.1") }).value;
+    _ = harness.call_method(socket, "write", &.{text(rt, "dropped")});
+    const on_connect = node_shared.make_plain_function(rt, destroy_on_connect, "", 0, harness.state);
+    _ = harness.call_method(socket, "on", &.{ text(rt, "connect"), on_connect });
+    const on_close = node_shared.make_plain_function(rt, record_close, "", 1, harness.state);
+    _ = harness.call_method(socket, "on", &.{ text(rt, "close"), on_close });
+    try harness.run_loop();
+    try testing.expectEqual(@as(u64, 1), array.length_of(harness.log));
+    try testing.expectEqual(false_value, try node_shared.array_at(rt, harness.log, 0));
+    try testing.expectEqual(true_value, try prop(rt, socket, "destroyed"));
+    try testing.expectEqual(false_value, try prop(rt, server, "listening"));
+}
+
 test "a poll wait counts as event loop idle time" {
     var harness: Harness = undefined;
     try harness.init();

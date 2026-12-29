@@ -24,4 +24,12 @@ if (process.platform === "win32") {
 } else {
   process.kill(process.pid, "SIGTERM")
 }
-setTimeout(() => console.log("done", heard), 50)
+
+// The signal can reach the listener late on a busy machine, so the example checks for it every
+// 10 ms, for up to 10 s, rather than waiting a fixed time.
+const started = Date.now()
+const waitForSignal = () => {
+  if (heard > 0 || process.platform === "win32" || Date.now() - started > 10000) console.log("done", heard)
+  else setTimeout(waitForSignal, 10)
+}
+setTimeout(waitForSignal, 10)
