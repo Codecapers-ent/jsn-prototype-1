@@ -90,13 +90,13 @@ if [ ! -d "$tools_directory/node_modules/acorn" ]; then
 fi
 
 #
-# Checks out only the conformance tests and their error baselines. MSYS_NO_PATHCONV stops Git
-# Bash on Windows turning the patterns, which start with a slash, into Windows paths, which
-# would match nothing.
+# Checks out only the conformance tests and their error baselines. The patterns go on standard
+# input, not as arguments, because Git Bash on Windows turns an argument that starts with a slash
+# into a Windows path, which would match nothing.
 #
 set_sparse_checkout() {
-  MSYS_NO_PATHCONV=1 git -C "$typescript_directory" sparse-checkout set --no-cone \
-    /tests/cases/conformance/ '/tests/baselines/reference/*.errors.txt'
+  printf '%s\n' /tests/cases/conformance/ '/tests/baselines/reference/*.errors.txt' |
+    git -C "$typescript_directory" sparse-checkout set --no-cone --stdin
 }
 
 #
