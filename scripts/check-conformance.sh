@@ -25,6 +25,7 @@
 # Each test is compiled to its own program, so the tests run in parallel, one for each CPU. A
 # result is cached under a hash of the test's file, the files beside a module test and the
 # compiler, which holds the runtime images, or node's version, so a second run only runs what changed.
+# Results of any other compiler or node, and empty or unfinished ones, are removed as it starts.
 # It prints the counts of each directory under language and built-ins and writes results.tsv in
 # the columns of the other checklists, results.tsv.md (the checklist), failures.txt and
 # skipped.txt. Like the other compatibility checks, it ends with code 0 once the checklist is
@@ -677,6 +678,12 @@ EOF
   # rebuilt runtime too.
   compiler_hash=$(sha1sum "$compiler" | cut -d ' ' -f 1)
   node_version=$(node --version)
+  # Only this compiler's results and this node's are read, so the results of every other are
+  # removed: each compiler left about 46,000 files, and over a day of commits they filled the
+  # disk during a run. A file left empty or unfinished by a run that stopped, or by a full disk,
+  # is removed too, so its test runs again.
+  find "$cache_directory" -maxdepth 1 -type f \( -empty -o -name '*.tmp' -o \
+    \( ! -name "*-$compiler_hash" ! -name "node-*-$node_version" \) \) -delete
   export -f check_one_test classify_run make_work
   export compiler compiler_hash node_version modules_directory cache_directory work_directory \
     test_timeout
