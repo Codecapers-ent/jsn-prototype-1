@@ -760,6 +760,25 @@ EOF
   parallel_count=${PARALLEL_COUNT:-$(getconf _NPROCESSORS_ONLN)}
   echo "Compiling and running $job_count tests with jsn and with node $node_version," \
     "$parallel_count at a time..."
+  #
+  # Prints where the time of the tests that have run went, summed over them, so a slow machine
+  # shows which part is slow: compiling with jsn, running the programs, node, and the script
+  # itself. A bash older than 5 has no clock to read and prints nothing.
+  #
+  print_time_split() {
+    awk '$1 > 0 {
+        runs++
+        if ($2 > 0) { compile += $3 - $2; program += $4 - $3 }
+        if ($5 > 0) node += $6 - $5
+        script += ($7 - $1) - ($2 > 0 ? $4 - $2 : 0) - ($5 > 0 ? $6 - $5 : 0)
+      }
+      END {
+        if (runs > 0)
+          printf "Of the %d tests that ran, summed: %.0f s compiling with jsn, %.0f s running the" \
+            " programs, %.0f s in node and %.0f s in the script itself.\n",
+            runs, compile, program, node, script
+      }' "$timings_file"
+  }
   start_seconds=$(date +%s)
   # Prints how many tests have run each minute, so a run that a time limit cuts off shows how
   # far it got and how fast it went.
@@ -767,6 +786,10 @@ EOF
     while sleep 60; do
       echo "$(wc -l < "$runs_file" | tr -d ' ') of $job_count tests run after" \
         "$(( $(date +%s) - start_seconds )) s."
+      # Every ten minutes, where their time went so far, so a run cut off still shows it.
+      if (( ($(date +%s) - start_seconds) % 600 < 60 )); then
+        print_time_split
+      fi
     done
   ) &
   progress_pid=$!
@@ -869,20 +892,7 @@ skipped=$(wc -l < "$skipped_file" | tr -d ' ')
 printf '%-48s %8d %8d %8d %8d\n' "Total" "$passed" "$failed" "$node_failed" "$skipped"
 if [ "$merge" -eq 0 ]; then
   echo "Ran $job_count tests in $elapsed_seconds s."
-  # Where the time of the tests that ran went, summed over them, so a slow machine shows which
-  # part is slow. A bash older than 5 has no clock to read and prints nothing here.
-  awk '$1 > 0 {
-      runs++
-      if ($2 > 0) { compile += $3 - $2; program += $4 - $3 }
-      if ($5 > 0) node += $6 - $5
-      script += ($7 - $1) - ($2 > 0 ? $4 - $2 : 0) - ($5 > 0 ? $6 - $5 : 0)
-    }
-    END {
-      if (runs > 0)
-        printf "Of the %d tests that ran, summed: %.0f s compiling with jsn, %.0f s running the" \
-          " programs, %.0f s in node and %.0f s in the script itself.\n",
-          runs, compile, program, node, script
-    }' "$timings_file"
+  print_time_split
 fi
 
 awk -F '\t' '$3 == "FAIL" && $4 != "FAIL" {
