@@ -605,7 +605,6 @@ EOF
       rm -rf "$work"
     fi
     mkdir -p "$work"
-    cd "$work"
     case "$kind" in
       module)
         cp -r "${path%/*}/." "$work/"
@@ -623,6 +622,9 @@ EOF
     fi
     cp "$module" "$entry"
     printf '{ "type": "module" }\n' > "$work/package.json"
+    # Last, since the test's path may be relative to the folder the check started in, as
+    # TEST262_DIRECTORY=tmp/test262-source makes it in CI.
+    cd "$work"
   }
 
   #
