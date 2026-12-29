@@ -189,29 +189,36 @@ EOF
 # path and, for a failure, the reason, separated by tabs. A tree job also compares the tree with
 # acorn's and keeps both trees in the output directory when they differ.
 #
+# Each file costs as few programs as it can, because the check runs over 50,000 of them and a
+# program started for each, a timeout wrapper, a removal or two and a line count, once took as
+# long as the compiler itself. jsn writes its tree and its errors into the worker's own files,
+# which the next file overwrites, so only a tree that differs is moved to its own name; the shell
+# reads the error's lines itself; check_files limits each compile to 20 s of processor time; and
+# acorn's trees are removed together at the end.
+#
 #   $1  the job's line from jobs.tsv
 #
 check_one_file() {
   local name group expectation path
   IFS=$'\t' read -r name group expectation path <<< "$1"
-  local tree_file="$output_directory/$name.jsn"
-  local error_file="$output_directory/$name.error"
   local exit_code=0
   # Only a tree job compares jsn's tree, so the others send it nowhere.
   local tree_output=/dev/null
   if [ "$expectation" = tree ]; then
-    tree_output=$tree_file
+    tree_output=$worker_tree_file
   fi
-  $timeout_command "$compiler" --parse "$path" > "$tree_output" 2> "$error_file" || exit_code=$?
+  "$compiler" --parse "$path" > "$tree_output" 2> "$worker_error_file" || exit_code=$?
   local message=""
+  local error_lines=()
   if [ "$exit_code" -ne 0 ]; then
-    message=$(head -n 1 "$error_file" | cut -c 1-300)
+    mapfile -t error_lines < "$worker_error_file"
+    message=${error_lines[0]:-}
+    message=${message:0:300}
   fi
   if [ "$exit_code" -eq 1 ] && [ "$expectation" != reject ] &&
-    [ "$(wc -l < "$error_file")" -eq 1 ] &&
+    [ "${#error_lines[@]}" -eq 1 ] &&
     [[ "$message" =~ ^"$path":[0-9]+:[0-9]+:\ eval\ is\ not\ supported:\ jsn\ compiles\ programs\ ahead\ of\ time$ ]]; then
     printf 'BANNED\t%s\t%s\tcalls eval directly, which is banned in jsn\n' "$group" "$path"
-    rm -f "$tree_file" "$error_file"
     return
   fi
   case "$expectation" in
@@ -234,37 +241,36 @@ check_one_file() {
     tree)
       if [ "$exit_code" -ne 0 ]; then
         printf 'FAIL\t%s\t%s\texit code %s %s\n' "$group" "$path" "$exit_code" "$message"
-        rm -f "$output_directory/$name.acorn"
-      elif cmp -s "$tree_file" "$output_directory/$name.acorn"; then
+      elif cmp -s "$worker_tree_file" "$output_directory/$name.acorn"; then
         printf 'PASS\t%s\t%s\n' "$group" "$path"
-        rm -f "$output_directory/$name.acorn"
       else
+        mv "$worker_tree_file" "$output_directory/$name.jsn"
         printf 'FAIL\t%s\t%s\ttree differs from acorn: diff %s %s\n' "$group" "$path" \
-          "$output_directory/$name.acorn" "$tree_file"
-        rm -f "$error_file"
-        return
+          "$output_directory/$name.acorn" "$output_directory/$name.jsn"
       fi
       ;;
   esac
-  rm -f "$tree_file" "$error_file"
 }
 
 #
 # Checks each job of a batch, so xargs starts one shell for many files rather than one for each.
+# The shell's processor-time limit of 20 s applies to each compile it starts on its own, so a
+# compile that loops is stopped, as `timeout 20` once stopped it, without a program to start for
+# each file; the shell's own time over a batch is a small part of that.
 #
 check_files() {
   local job
+  ulimit -t 20
+  worker_tree_file="$output_directory/worker-$BASHPID.jsn"
+  worker_error_file="$output_directory/worker-$BASHPID.error"
   for job in "$@"; do
     check_one_file "$job"
   done
+  rm -f "$worker_tree_file" "$worker_error_file"
 }
 
-timeout_command=""
-if command -v timeout > /dev/null; then
-  timeout_command="timeout 20"
-fi
 export -f check_one_file check_files
-export compiler acorn_directory output_directory timeout_command
+export compiler acorn_directory output_directory
 
 #
 # Each job gets its line number as its name, for its output files. acorn's tree of every tree
@@ -286,6 +292,12 @@ tr '\n' '\0' < "$numbered_jobs_file" |
 # The banned tests, which call eval directly, go in their own list, with their reason.
 #
 awk -F '\t' 'BEGIN { OFS = "\t" } $1 == "BANNED" { print $2, $3, $4 }' "$results_file" > "$banned_file"
+# acorn's tree of every tree job is removed, but for the trees that differ from jsn's, which the
+# failure names.
+awk -F '\t' -v directory="$output_directory" '
+    NR == FNR { if ($1 == "FAIL" && $4 ~ /^tree differs/) { kept[$3] = 1 } ; next }
+    $3 == "tree" && !($4 in kept) { print directory "/" $1 ".acorn" }
+  ' "$results_file" "$numbered_jobs_file" | tr '\n' '\0' | xargs -0 rm -f
 
 #
 # The counts of each group, then the failures of each area: for Test262, the first three

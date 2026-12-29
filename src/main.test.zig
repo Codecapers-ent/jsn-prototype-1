@@ -948,8 +948,8 @@ test "__run_parse_arguments reads the paths and the count" {
 
 //
 // Checks __run_parse_arguments returns why a command line is wrong: the wrong number of
-// arguments, a fourth argument with no `--parallel`, an option given twice, or a count or target
-// it cannot read.
+// arguments, a fourth argument with no `--parallel`, an option given twice, a count or target
+// it cannot read, or an empty path, which once stopped jsn on a failed assertion.
 //
 test "__run_parse_arguments reports a wrong command line" {
     try expectError(error.WrongArgumentCount, parse_arguments(&.{"jsn"}));
@@ -980,6 +980,9 @@ test "__run_parse_arguments reports a wrong command line" {
         error.WrongArgumentCount,
         parse_arguments(&.{ "jsn", "--timings", "--timings", "a.js", "a" }),
     );
+    try expectError(error.EmptyPath, parse_arguments(&.{ "jsn", "--parse", "" }));
+    try expectError(error.EmptyPath, parse_arguments(&.{ "jsn", "", "a" }));
+    try expectError(error.EmptyPath, parse_arguments(&.{ "jsn", "--timings", "a.js", "" }));
 }
 
 //

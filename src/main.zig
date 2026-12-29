@@ -199,6 +199,9 @@ pub fn run(
             error.InvalidTarget => {
                 try stderr.writeAll("jsn: '--target' takes one of the targets below.\n");
             },
+            error.EmptyPath => {
+                try stderr.writeAll("jsn: a path on the command line is empty.\n");
+            },
         }
         try stderr.writeAll(usage_text);
         return 2;
@@ -570,6 +573,12 @@ pub const ArgumentError = error{
     WrongArgumentCount,
 
     //
+    // A source or executable path is empty, which names no file, so it is refused here rather
+    // than reaching code that reads or writes a path.
+    //
+    EmptyPath,
+
+    //
     // The count after `--parallel` is not a whole number from 1 to compiler.parallel_max.
     //
     InvalidParallelCount,
@@ -592,6 +601,9 @@ pub fn __run_parse_arguments(
     assert(arguments.len >= 1);
 
     if (arguments.len == 3 and std.mem.eql(u8, arguments[1], "--parse")) {
+        if (arguments[2].len == 0) {
+            return error.EmptyPath;
+        }
         run_arguments.* = .{
             .source_path = arguments[2],
             .executable_path = "",
@@ -644,6 +656,9 @@ pub fn __run_parse_arguments(
     }
     if (arguments.len - index != 2) {
         return error.WrongArgumentCount;
+    }
+    if (arguments[index].len == 0 or arguments[index + 1].len == 0) {
+        return error.EmptyPath;
     }
     run_arguments.* = .{
         .source_path = arguments[index],

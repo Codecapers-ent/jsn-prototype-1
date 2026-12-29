@@ -5,7 +5,7 @@
 // holds the items in an SQLite table and gives each Storage V8 property interceptors.
 //
 // A Storage is an exotic object of class web_storage (object-layout.zig), so the internal
-// methods in object.zig call the functions here for it, as V8 calls the interceptors node
+// methods in object.zig call the functions here for it, through `operations`, as V8 calls the interceptors node
 // registers: reading a property that the prototype chain does not have reads the item of that
 // name, assigning, defining with a value and deleting always store or remove an item, `in`
 // and getOwnPropertyDescriptor find the items, and its own keys are the item keys. Symbol
@@ -25,6 +25,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
@@ -193,9 +194,70 @@ pub fn create_storage(rt: *Runtime, state: Value, prototype: Value) Thrown!Value
     node_shared.state_set(rt, store, "symbols", try node_shared.make_map(rt));
     node_shared.state_set(rt, store, "size", value_module.from_number(0));
     node_shared.state_set(rt, store, "state", state);
+    // Keeps the internal methods wherever the linker keeps create_storage.
+    std.mem.doNotOptimizeAway(&kept_operations);
     const made = object.allocate_object(rt, StorageObject, .web_storage, prototype);
     made.store = store;
     return object_layout.value_of_object(&made.object);
+}
+
+//
+// A Storage's internal methods, which the object operations in object.zig call through
+// `operations` when they meet a Storage.
+//
+pub const Operations = struct {
+    get_own_property: @TypeOf(&get_own_property),
+    define_own_property: @TypeOf(&define_own_property),
+    has_property: @TypeOf(&has_property),
+    get: @TypeOf(&get),
+    set: @TypeOf(&set),
+    delete: @TypeOf(&delete),
+    own_property_keys: @TypeOf(&own_property_keys),
+};
+
+//
+// The internal methods, which create_storage keeps: an executable makes a Storage only when it
+// holds create_storage, which a program that reads Storage, sessionStorage or localStorage
+// reaches through this module, and only then holds these methods and what they read, such as
+// the store's Map and the string conversion of a key. Before, every property lookup reached
+// them, which put about 32 KB in hello world (docs/tree-shaking.md).
+//
+const kept_operations: Operations = .{
+    .get_own_property = &get_own_property,
+    .define_own_property = &define_own_property,
+    .has_property = &has_property,
+    .get = &get,
+    .set = &set,
+    .delete = &delete,
+    .own_property_keys = &own_property_keys,
+};
+
+//
+// The internal methods, for the object operations to call, in a section whose references keep
+// nothing in the runtime package, so the slot is null when the executable holds no
+// create_storage, and then no Storage exists. A var, so the compiler cannot read the value it
+// starts with in its place.
+//
+pub var operations: ?*const Operations linksection(operations_section) = &kept_operations;
+
+//
+// The section of `operations`, one whose name the runtime packer reads as holding references
+// that keep nothing (docs/tree-shaking.md).
+//
+const operations_section = if (builtin.os.tag == .freestanding) ".data.rel.ro.jsn_weak.web_storage" else switch (builtin.object_format) {
+    .macho => "__DATA,__data",
+    .coff => ".data",
+    else => ".data",
+};
+
+//
+// The internal methods, which exist whenever a Storage does.
+//
+pub fn ops() *const Operations {
+    // Read through a volatile pointer, so the optimizer cannot put the value the slot starts
+    // with in its place.
+    const slot: *const volatile ?*const Operations = &operations;
+    return slot.*.?;
 }
 
 //

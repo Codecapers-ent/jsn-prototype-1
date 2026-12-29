@@ -1295,6 +1295,10 @@ pub fn serialized_error_of(rt: *Runtime, state: Value, clone: Value, error_value
 // cause serialized as an error, and functions and symbols left out.
 //
 pub fn all_properties(rt: *Runtime, state: Value, current: Value, target: Value, remember: Value) Thrown!Value {
+    // Lists and reads every own key of the error and its prototypes, Object.prototype's
+    // __defineGetter__ and the rest included, so every built-in member is kept wherever this is
+    // (docs/tree-shaking.md); the left-out check found a worker's error reading one left out.
+    define.keep_all_members();
     const all = object.create_object(rt, null_value);
     if (current == null_value) {
         return all;
