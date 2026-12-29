@@ -20,6 +20,7 @@ jsn passes 50,823 of its 52,392 compatibility checks on CI's Linux runner, or 97
 
 | Part | Left | Size | The list |
 | --- | --- | --- | --- |
+| [Checks off in CI on Windows and the Macs](#checks-off-in-ci-on-windows-and-the-macs) | Conformance, the five checklists and the completion on both Macs; the five checklists and the completion on Windows | Not known | below |
 | [Bun's standard library](#buns-standard-library) | All of its checks: 1,460 on CI's Linux runner and 1,464 on the development machine and a Mac, since the checklist leaves out the names Bun itself does not give a running program on that machine, 61 on CI's runner and 57 on the others | Very large | [bun.md](bun.md) |
 | [Planned features](#planned-features) | All 13 | Very large | [future-features.md](future-features.md) |
 | [Top npm packages](#top-npm-packages) | All 11, and their checklist | Large | below |
@@ -73,6 +74,10 @@ flowchart LR
 - **`bun:test`**, about 240 of Bun's checks, is also the matchers and mocks that `jsn test` needs.
 
 ## The parts
+
+### Checks off in CI on Windows and the Macs
+
+These are off for now and have to come back, at the maintainer's word of 29 December 2026: JavaScript conformance, the five compatibility checklists and the completion figure on both Macs, and the five checklists and the completion figure on Windows. Each was turned off because it did not fit its time limit there, not because a check failed. Measured: conformance ran about 5 tests a second on the Intel Mac against about 31 on Linux, 46,331 tests in all, about 2.5 hours; the TypeScript checklist ran past its 720-second target on the Intel Mac and, on some runs, on Windows, where its 2,377 programs took 525 s against 324 s on Linux; on Windows the ES module checklist took 344 to 506 s of its 720. The cause of the slowness is not known. Each workflow keeps the steps or the job commented out with a TODO that says how to turn them back on ([test-compiler.md](workflows/test-compiler.md)).
 
 ### Bun's standard library
 

@@ -1,12 +1,11 @@
 #
 # Tests the jsn compiler on macOS on x86_64: runs every unit test, runs the smoke test of every
-# example against node v26, measures how much of ECMAScript, its standard library, Node.js, Bun and
-# TypeScript jsn gives on this platform, as five checklists whose failed checks never fail the run,
-# runs every test of JavaScript conformance, works out the project's completion on this platform and
-# checks the ReleaseSafe compiler against its performance targets, in one job on one machine, so a
-# push asks for one Mac of this kind, not several. Each platform has a workflow of its own,
-# test-<platform>.yaml, and all five test the same things, so each platform shows its own pass or
-# fail and its own completion, and can be run again alone. Each builds its own runtime packages,
+# example against node v26 and checks the ReleaseSafe compiler against its performance targets, in
+# one job on one machine, so a push asks for one Mac of this kind, not several. JavaScript
+# conformance, the five compatibility checklists and the completion figure are off on the Macs for
+# now, at the maintainer's word of 29 December 2026, and run on Linux (conformance on Windows too),
+# as the TODO in the job says. Each platform has a workflow of its own, test-<platform>.yaml, so
+# each shows its own pass or fail and can be run again alone. Each builds its own runtime packages,
 # since a job cannot depend on a job of another workflow. It only reads the repository and changes
 # nothing. It runs on every push to main and to claude/project-thread-yrsdjz, on pull requests that
 # change the compiler, its examples or its tests, and by hand from the Actions tab.
@@ -107,15 +106,14 @@ jobs:
           retention-days: 1
 
   #
-  # Runs every test of macOS on x86_64, the macos-15-intel runner, in one job on one machine, so a push asks
-  # for one Mac rather than several. After the set-up it runs scripts/test-everything.sh --ci, the
-  # pre-commit hook's own runner and its one list of suites: it builds once, runs JavaScript
-  # conformance alone on every processor, then the unit tests, the smoke tests and the five
-  # compatibility checklists side by side, two at a time, then the performance tests last and
-  # alone. Each suite runs to its end, prints its own pass or fail and writes its overview to the
-  # run summary, and the step fails at the end, naming each suite that failed. GitHub stops the
-  # job at 120 minutes if it is stuck; each suite prints its results as it ends, so what finished
-  # before then still shows.
+  # Runs the tests of macOS on x86_64, the macos-15-intel runner, in one job on one machine, so a push
+  # asks for one Mac rather than several. After the set-up it runs scripts/test-everything.sh
+  # --ci, the pre-commit hook's own runner and its one list of suites, for the build, the unit
+  # tests and the smoke tests side by side, two at a time, then the performance tests alone. Each
+  # suite runs to its end, prints its own pass or fail and writes its overview to the run
+  # summary, and the step fails at the end, naming each suite that failed. JavaScript conformance,
+  # the five compatibility checklists and the completion figure are off on the Macs for now, as
+  # the TODO at the step says. GitHub stops the job at 120 minutes if it is stuck.
   #
   tests-x86_64-macos:
     name: Tests (x86_64-macos)
@@ -125,7 +123,6 @@ jobs:
     env:
       JSN_RUNTIME_PACKAGES: ${{ github.workspace }}/tmp/runtime-packages
       JSN_RUNTIME_PACKAGES_RELEASE_SAFE: ${{ github.workspace }}/tmp/runtime-packages-release-safe
-      TEST262_DIRECTORY: tmp/test262-source
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7.0.1
@@ -156,78 +153,91 @@ jobs:
           version: 2026.12.7
 
       #
-      # GNU coreutils, which macOS lacks, ahead of the system's own tools on the PATH: the
-      # checklists and conformance stop each program with timeout, and the Bun script checks its
-      # download with sha512sum, as scripts/check-completion.md says. Homebrew no longer builds
-      # packages for macOS on x86_64, so it builds coreutils and OpenSSL, which coreutils needs,
-      # from source, which took 15 minutes on 29 December 2026; the build is kept in GitHub's cache
-      # and the build runs only when the cache has none.
+      # TODO: run conformance, the five compatibility checklists and the project completion on
+      # this Mac again. They are off for now, at the maintainer's word of 29 December 2026,
+      # because they did not fit the job's time limit: conformance ran about 5 tests a second on
+      # the Intel Mac against about 31 on Linux, and the TypeScript checklist ran past its
+      # 720-second target. The cause of the slowness is not known. To turn them back on, drop
+      # --only here (test-everything.sh --ci then runs every target) and take the comment marks
+      # off the steps below. docs/remaining-work.md lists this.
       #
-      - name: Restore the GNU coreutils build
-        id: coreutils-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            /usr/local/Cellar/coreutils
-            /usr/local/Cellar/openssl@4
-            /usr/local/opt/coreutils
-            /usr/local/opt/openssl@4
-          key: homebrew-coreutils-macos-x86_64-v1
+      - name: Run the build, the unit tests, the smoke tests and the performance tests
+        run: scripts/test-everything.sh --ci --only compile,unit-tests,smoke-tests,performance-tests
 
-      - name: Install GNU coreutils
-        if: steps.coreutils-cache.outputs.cache-hit != 'true'
-        run: HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install coreutils
-
-      - name: Keep the GNU coreutils build
-        if: steps.coreutils-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            /usr/local/Cellar/coreutils
-            /usr/local/Cellar/openssl@4
-            /usr/local/opt/coreutils
-            /usr/local/opt/openssl@4
-          key: homebrew-coreutils-macos-x86_64-v1
-
-      - name: Put GNU coreutils on the PATH
-        run: |
-          echo "/usr/local/opt/coreutils/libexec/gnubin" >> "$GITHUB_PATH"
-          /usr/local/opt/coreutils/libexec/gnubin/timeout --version | head -n 1
-
+      # The steps that the TODO above turns back on, with TEST262_DIRECTORY: tmp/test262-source
+      # back in the job's env.
       #
-      # node's results for the conformance tests, which depend only on the tests, node's version
-      # and the script that sorts them, so a run takes them from the last run's and runs only jsn
-      # on a test that node has already run. jsn's results are never kept, since the compiler
-      # changes with every commit.
+      # #
+      # # GNU coreutils, which macOS lacks, ahead of the system's own tools on the PATH: the
+      # # checklists and conformance stop each program with timeout, and the Bun script checks its
+      # # download with sha512sum, as scripts/check-completion.md says. Homebrew no longer builds
+      # # packages for macOS on x86_64, so it builds coreutils and OpenSSL, which coreutils needs,
+      # # from source, which took 15 minutes on 29 December 2026; the build is kept in GitHub's cache
+      # # and the build runs only when the cache has none.
+      # #
+      # - name: Restore the GNU coreutils build
+      #   id: coreutils-cache
+      #   uses: actions/cache/restore@v4
+      #   with:
+      #     path: |
+      #       /usr/local/Cellar/coreutils
+      #       /usr/local/Cellar/openssl@4
+      #       /usr/local/opt/coreutils
+      #       /usr/local/opt/openssl@4
+      #     key: homebrew-coreutils-macos-x86_64-v1
       #
-      - name: Restore node's conformance results
-        uses: actions/cache/restore@v4
-        with:
-          path: tmp/compat-conformance/cache/node-*
-          key: conformance-node-${{ runner.os }}-${{ runner.arch }}-all-${{ hashFiles('scripts/check-conformance.sh', 'mise.toml') }}-${{ github.run_id }}
-          restore-keys: conformance-node-${{ runner.os }}-${{ runner.arch }}-all-${{ hashFiles('scripts/check-conformance.sh', 'mise.toml') }}-
-
-      - name: Run every test
-        run: scripts/test-everything.sh --ci
-
+      # - name: Install GNU coreutils
+      #   if: steps.coreutils-cache.outputs.cache-hit != 'true'
+      #   run: HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install coreutils
       #
-      # Keeps node's results for the next run, also when this run failed or was cut off, since
-      # each is a whole result.
+      # - name: Keep the GNU coreutils build
+      #   if: steps.coreutils-cache.outputs.cache-hit != 'true'
+      #   uses: actions/cache/save@v4
+      #   with:
+      #     path: |
+      #       /usr/local/Cellar/coreutils
+      #       /usr/local/Cellar/openssl@4
+      #       /usr/local/opt/coreutils
+      #       /usr/local/opt/openssl@4
+      #     key: homebrew-coreutils-macos-x86_64-v1
       #
-      - name: Keep node's conformance results
-        if: ${{ always() }}
-        uses: actions/cache/save@v4
-        with:
-          path: tmp/compat-conformance/cache/node-*
-          key: conformance-node-${{ runner.os }}-${{ runner.arch }}-all-${{ hashFiles('scripts/check-conformance.sh', 'mise.toml') }}-${{ github.run_id }}
-
+      # - name: Put GNU coreutils on the PATH
+      #   run: |
+      #     echo "/usr/local/opt/coreutils/libexec/gnubin" >> "$GITHUB_PATH"
+      #     /usr/local/opt/coreutils/libexec/gnubin/timeout --version | head -n 1
       #
-      # The project's completion on this platform, worked out from its six checklists. Like the
-      # Linux and Windows workflows' completion job, it never fails the run.
+      # #
+      # # node's results for the conformance tests, which depend only on the tests, node's version
+      # # and the script that sorts them, so a run takes them from the last run's and runs only jsn
+      # # on a test that node has already run. jsn's results are never kept, since the compiler
+      # # changes with every commit.
+      # #
+      # - name: Restore node's conformance results
+      #   uses: actions/cache/restore@v4
+      #   with:
+      #     path: tmp/compat-conformance/cache/node-*
+      #     key: conformance-node-${{ runner.os }}-${{ runner.arch }}-all-${{ hashFiles('scripts/check-conformance.sh', 'mise.toml') }}-${{ github.run_id }}
+      #     restore-keys: conformance-node-${{ runner.os }}-${{ runner.arch }}-all-${{ hashFiles('scripts/check-conformance.sh', 'mise.toml') }}-
       #
-      - name: Write the project completion
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: >-
-          scripts/write-compat-completion.sh tmp/compat-esm tmp/compat-stdlib tmp/compat-node
-          tmp/compat-bun tmp/compat-conformance tmp/compat-typescript
+      # #
+      # # Keeps node's results for the next run, also when this run failed or was cut off, since
+      # # each is a whole result.
+      # #
+      # - name: Keep node's conformance results
+      #   if: ${{ always() }}
+      #   uses: actions/cache/save@v4
+      #   with:
+      #     path: tmp/compat-conformance/cache/node-*
+      #     key: conformance-node-${{ runner.os }}-${{ runner.arch }}-all-${{ hashFiles('scripts/check-conformance.sh', 'mise.toml') }}-${{ github.run_id }}
+      #
+      # #
+      # # The project's completion on this platform, worked out from its six checklists. Like the
+      # # Linux and Windows workflows' completion job, it never fails the run.
+      # #
+      # - name: Write the project completion
+      #   if: ${{ !cancelled() }}
+      #   continue-on-error: true
+      #   run: >-
+      #     scripts/write-compat-completion.sh tmp/compat-esm tmp/compat-stdlib tmp/compat-node
+      #     tmp/compat-bun tmp/compat-conformance tmp/compat-typescript
+      #

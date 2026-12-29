@@ -1,6 +1,6 @@
 # check-compat-node.sh
 
-Checks how much of Node.js v26, as an ES module program sees it, jsn gives, and writes the result as a collapsible checklist. It is not a smoke test: Node.js is far beyond jsn's [scope](../docs/scope.md), so most checks are expected to fail, and a failed check never fails the script. Each platform's [test workflow](../docs/workflows/test-compiler.md) runs it, in the Compatibility job on Linux and Windows and in the one tests job on a Mac, after [check-compat-stdlib.sh](check-compat-stdlib.md), and shows the checklist on the run page.
+Checks how much of Node.js v26, as an ES module program sees it, jsn gives, and writes the result as a collapsible checklist. It is not a smoke test: Node.js is far beyond jsn's [scope](../docs/scope.md), so most checks are expected to fail, and a failed check never fails the script. Each Linux [test workflow](../docs/workflows/test-compiler.md) runs it, in the Compatibility job on Linux, and only there while it is off on Windows and the Macs for now ([test-compiler.md](../docs/workflows/test-compiler.md)), after [check-compat-stdlib.sh](check-compat-stdlib.md), and shows the checklist on the run page.
 
 ```sh
 zig build

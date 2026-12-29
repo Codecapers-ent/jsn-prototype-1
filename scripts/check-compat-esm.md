@@ -1,6 +1,6 @@
 # check-compat-esm.sh
 
-Checks how much of ECMAScript, ES5 to ES2025 run as ES modules, jsn gives, and writes the result as a collapsible checklist. It is not a smoke test: most programs in the world use features beyond jsn's [scope](../docs/scope.md), so many checks are expected to fail, and a failed check never fails the script. Each platform's [test workflow](../docs/workflows/test-compiler.md) runs it, in the Compatibility job on Linux and Windows and in the one tests job on a Mac, and shows the checklist on the run page.
+Checks how much of ECMAScript, ES5 to ES2025 run as ES modules, jsn gives, and writes the result as a collapsible checklist. It is not a smoke test: most programs in the world use features beyond jsn's [scope](../docs/scope.md), so many checks are expected to fail, and a failed check never fails the script. Each Linux [test workflow](../docs/workflows/test-compiler.md) runs it, in the Compatibility job on Linux, and only there while it is off on Windows and the Macs for now ([test-compiler.md](../docs/workflows/test-compiler.md)), and shows the checklist on the run page.
 
 ```sh
 zig build

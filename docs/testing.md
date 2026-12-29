@@ -124,7 +124,7 @@ The pre-commit hook runs [scripts/test-everything.sh](../scripts/test-everything
 
 ## Continuous integration
 
-The [test workflows](workflows/test-compiler.md), one for each platform, run the same tests on every platform: the unit tests, the smoke tests, the performance tests, the five compatibility checklists, JavaScript conformance and the project completion for that platform, plus the coverage check on Linux x86_64, where kcov runs and where the unit tests run only under coverage. Where one job runs several suites, it runs them side by side through `scripts/test-everything.sh --ci`, the pre-commit hook's runner. They run on every push to `main` and on pull requests, and show an overview of each on the run page.
+The [test workflows](workflows/test-compiler.md), one for each platform, run the unit tests, the smoke tests and the performance tests on every platform, JavaScript conformance on Linux and Windows, the five compatibility checklists and the project completion on Linux, and the coverage check on Linux x86_64, where kcov runs and where the unit tests run only under coverage. Conformance and the checklists are off on the Macs, and the checklists on Windows, for now, as [test-compiler.md](workflows/test-compiler.md) says, and are to come back. Where one job runs several suites, it runs them side by side through `scripts/test-everything.sh --ci`, the pre-commit hook's runner. They run on every push to `main` and on pull requests, and show an overview of each on the run page.
 
 ### CI
 
