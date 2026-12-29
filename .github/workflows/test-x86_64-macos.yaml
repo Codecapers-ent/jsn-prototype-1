@@ -158,12 +158,41 @@ jobs:
       #
       # GNU coreutils, which macOS lacks, ahead of the system's own tools on the PATH: the
       # checklists and conformance stop each program with timeout, and the Bun script checks its
-      # download with sha512sum, as scripts/check-completion.md says.
+      # download with sha512sum, as scripts/check-completion.md says. Homebrew no longer builds
+      # packages for macOS on x86_64, so it builds coreutils and OpenSSL, which coreutils needs,
+      # from source, which took 15 minutes on 29 December 2026; the build is kept in GitHub's cache
+      # and the build runs only when the cache has none.
       #
+      - name: Restore the GNU coreutils build
+        id: coreutils-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /usr/local/Cellar/coreutils
+            /usr/local/Cellar/openssl@4
+            /usr/local/opt/coreutils
+            /usr/local/opt/openssl@4
+          key: homebrew-coreutils-macos-x86_64-v1
+
       - name: Install GNU coreutils
+        if: steps.coreutils-cache.outputs.cache-hit != 'true'
+        run: HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install coreutils
+
+      - name: Keep the GNU coreutils build
+        if: steps.coreutils-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            /usr/local/Cellar/coreutils
+            /usr/local/Cellar/openssl@4
+            /usr/local/opt/coreutils
+            /usr/local/opt/openssl@4
+          key: homebrew-coreutils-macos-x86_64-v1
+
+      - name: Put GNU coreutils on the PATH
         run: |
-          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install coreutils
-          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "/usr/local/opt/coreutils/libexec/gnubin" >> "$GITHUB_PATH"
+          /usr/local/opt/coreutils/libexec/gnubin/timeout --version | head -n 1
 
       #
       # node's results for the conformance tests, which depend only on the tests, node's version

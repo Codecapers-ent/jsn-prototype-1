@@ -675,17 +675,24 @@ EOF
     local node_cached="$cache_directory/node-$source_hash-$node_version"
     local work="$work_directory/$name"
     local entry="" line message
+    # The times of each part of the run, for the summary of where the time went; bash's own
+    # clock, so reading it starts no process.
+    local started=${EPOCHREALTIME:-0} compile_start=0 compile_end=0 run_end=0 node_start=0 \
+      node_end=0
     if [ ! -f "$jsn_cached" ]; then
       make_work "$work" "$path" "$kind" "$module"
       local compile_code=0 run_code=0
       : > "$work/stdout"
       : > "$work/stderr"
+      compile_start=${EPOCHREALTIME:-0}
       timeout "$test_timeout" "$compiler" "$entry" "$work/program" > "$work/compile.out" 2>&1 ||
         compile_code=$?
+      compile_end=${EPOCHREALTIME:-0}
       if [ "$compile_code" -eq 0 ]; then
         timeout "$test_timeout" "$work/program" > "$work/stdout" 2> "$work/stderr" < /dev/null ||
           run_code=$?
       fi
+      run_end=${EPOCHREALTIME:-0}
       # The compile's first line, or the run's when the compile printed nothing.
       if [ -s "$work/compile.out" ]; then
         first_line "$work/compile.out"
@@ -702,8 +709,10 @@ EOF
         make_work "$work" "$path" "$kind" "$module"
       fi
       local node_code=0
+      node_start=${EPOCHREALTIME:-0}
       timeout "$test_timeout" node "$entry" > "$work/stdout" 2> "$work/stderr" < /dev/null ||
         node_code=$?
+      node_end=${EPOCHREALTIME:-0}
       # The first line of node's error output that names an error or Test262.
       message=""
       while IFS= read -r line; do
@@ -720,6 +729,9 @@ EOF
     if [ -n "$entry" ]; then
       cd "$work_directory"
       rm -rf "$work"
+      # One short line, appended in one write, so lines from tests running at once never mix.
+      printf '%s %s %s %s %s %s %s\n' "$started" "$compile_start" "$compile_end" "$run_end" \
+        "$node_start" "$node_end" "${EPOCHREALTIME:-0}" >> "$timings_file"
     fi
     local jsn_outcome jsn_reason node_outcome node_reason
     IFS=$'\t' read -r jsn_outcome jsn_reason < "$jsn_cached"
@@ -738,7 +750,10 @@ EOF
   find "$cache_directory" -maxdepth 1 -type f \( -empty -o -name '*.tmp' -o \
     \( ! -name "*-$compiler_hash" ! -name "node-*-$node_version" \) \) -delete
   export -f check_one_test classify_run make_work first_line
+  timings_file="$result_directory/timings.txt"
+  : > "$timings_file"
   export compiler compiler_hash node_version modules_directory cache_directory work_directory \
+    timings_file \
     test_timeout
 
   job_count=$(wc -l < "$jobs_file")
@@ -854,6 +869,20 @@ skipped=$(wc -l < "$skipped_file" | tr -d ' ')
 printf '%-48s %8d %8d %8d %8d\n' "Total" "$passed" "$failed" "$node_failed" "$skipped"
 if [ "$merge" -eq 0 ]; then
   echo "Ran $job_count tests in $elapsed_seconds s."
+  # Where the time of the tests that ran went, summed over them, so a slow machine shows which
+  # part is slow. A bash older than 5 has no clock to read and prints nothing here.
+  awk '$1 > 0 {
+      runs++
+      if ($2 > 0) { compile += $3 - $2; program += $4 - $3 }
+      if ($5 > 0) node += $6 - $5
+      script += ($7 - $1) - ($2 > 0 ? $4 - $2 : 0) - ($5 > 0 ? $6 - $5 : 0)
+    }
+    END {
+      if (runs > 0)
+        printf "Of the %d tests that ran, summed: %.0f s compiling with jsn, %.0f s running the" \
+          " programs, %.0f s in node and %.0f s in the script itself.\n",
+          runs, compile, program, node, script
+    }' "$timings_file"
 fi
 
 awk -F '\t' '$3 == "FAIL" && $4 != "FAIL" {
