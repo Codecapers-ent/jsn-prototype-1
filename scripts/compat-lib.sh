@@ -104,12 +104,44 @@ compat_run_job() {
 }
 
 #
-# Runs one job and prints its result lines, as compat_run_job describes.
+# Sets compat_folder to the folder of a path, as dirname prints it, without starting a process.
+#
+compat_folder_of() {
+  if [[ "$1" == */* ]]; then
+    compat_folder=${1%/*}
+    compat_folder=${compat_folder:-/}
+  else
+    compat_folder=.
+  fi
+}
+
+#
+# Returns whether the file named by the second argument has a line that is exactly the first
+# argument, as grep -qx does for plain text, without starting a process.
+#
+compat_has_line() {
+  local line
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ "$line" = "$1" ]; then
+      return 0
+    fi
+  done < "$2"
+  return 1
+}
+
+#
+# Runs one job and prints its result lines, as compat_run_job describes. It starts as few
+# processes as it can: the folders and names come from the shell's own expansions, each run
+# changes into its folder without a subshell, and a marker program's PASS is found by the shell,
+# since starting a process takes far longer on Windows and macOS, where the TypeScript checklist's
+# 2,377 programs ran past its target time on 29 December 2026 while each started about 22.
 #
 compat_run_one_job() {
   local index=$1 mode=$2 category=$3 name=$4 entry=$5 expected=$6
-  local folder
-  folder=$(dirname "$entry")
+  local folder entry_name
+  compat_folder_of "$entry"
+  folder=$compat_folder
+  entry_name=${entry##*/}
   local work="$compat_work_directory/$index"
   mkdir -p "$work"
 
@@ -118,16 +150,18 @@ compat_run_one_job() {
   if [ "$mode" = "transpiled" ]; then
     node_entry=$expected
   fi
+  local node_entry_name=${node_entry##*/}
   if [ "$mode" != "typeof" ]; then
-    (cd "$(dirname "$node_entry")" &&
-      timeout "$compat_time_limit" "$compat_reference" "$(basename "$node_entry")" \
-      > "$work/node.out" 2> "$work/node.err" < /dev/null) || node_code=$?
+    compat_folder_of "$node_entry"
+    { cd "$compat_folder" &&
+      timeout "$compat_time_limit" "$compat_reference" "$node_entry_name" \
+      > "$work/node.out" 2> "$work/node.err" < /dev/null; } || node_code=$?
   fi
-  (cd "$folder" && timeout "$compat_time_limit" "$compat_compiler" "$(basename "$entry")" \
-    "$work/program" > "$work/compile.out" 2>&1) || compile_code=$?
+  { cd "$folder" && timeout "$compat_time_limit" "$compat_compiler" "$entry_name" \
+    "$work/program" > "$work/compile.out" 2>&1; } || compile_code=$?
   if [ "$compile_code" -eq 0 ]; then
-    (cd "$folder" && timeout "$compat_time_limit" "$work/program" \
-      > "$work/jsn.out" 2> "$work/jsn.err" < /dev/null) || run_code=$?
+    { cd "$folder" && timeout "$compat_time_limit" "$work/program" \
+      > "$work/jsn.out" 2> "$work/jsn.err" < /dev/null; } || run_code=$?
   else
     : > "$work/jsn.out"
     : > "$work/jsn.err"
@@ -143,10 +177,10 @@ compat_run_one_job() {
   case "$mode" in
     marker)
       local status=FAIL node_status=FAIL
-      if grep -qx 'PASS' "$work/node.out"; then
+      if compat_has_line PASS "$work/node.out"; then
         node_status=PASS
       fi
-      if [ -z "$reason" ] && grep -qx 'PASS' "$work/jsn.out" && { [ "$run_code" -eq 0 ] ||
+      if [ -z "$reason" ] && compat_has_line PASS "$work/jsn.out" && { [ "$run_code" -eq 0 ] ||
         [ "$run_code" -eq "$node_code" ]; }; then
         status=PASS
       elif [ -z "$reason" ]; then
@@ -170,7 +204,7 @@ compat_run_one_job() {
         if [ "$node_code" -eq 124 ]; then
           node_status=FAIL
         elif [ "$node_code" -ne 0 ] &&
-          ! grep -q "^ *at .*$(basename "$node_entry"):[0-9]" "$work/node.err"; then
+          ! grep -q "^ *at .*$node_entry_name:[0-9]" "$work/node.err"; then
           node_status=FAIL
         fi
       fi
@@ -229,13 +263,17 @@ compat_run_jobs() {
   mkdir -p "$compat_work_directory"
   export compat_compiler compat_work_directory compat_time_limit compat_reference
   export compat_reference_name
-  export -f compat_run_job compat_run_one_job compat_first_line
+  export -f compat_run_job compat_run_one_job compat_first_line compat_folder_of compat_has_line
 
   local parallel_count
   parallel_count=$(getconf _NPROCESSORS_ONLN)
   echo "Running $(wc -l < "$jobs_file") programs, $parallel_count at a time..."
+  local started=$SECONDS
   awk '{ printf "%d\t%s%c", NR, $0, 0 }' "$jobs_file" |
     xargs -0 -n 1 -P "$parallel_count" bash -c 'compat_run_job "$1"' _
+  # How long the programs took, apart from listing and writing them, so a slow machine shows
+  # which part of the checklist is slow.
+  echo "Ran them in $((SECONDS - started)) s."
   find "$compat_work_directory" -maxdepth 1 -name '*.tsv' -exec cat {} + |
     sort -t "$(printf '\t')" -k1,1n -k2,2n > "$results_file"
   rm -rf "$compat_work_directory"

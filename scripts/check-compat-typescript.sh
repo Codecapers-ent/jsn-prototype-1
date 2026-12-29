@@ -134,6 +134,7 @@ printf '{\n  "type": "module"\n}\n' > "$programs_directory/package.json"
 # TypeScript compiler makes from each next to a copy of it in the programs directory, and writes
 # one `transpiled` job for each to the jobs file.
 #
+listing_started=$SECONDS
 echo "Listing the TypeScript checks and conformance tests..."
 node --input-type=module - "$tools_directory/node_modules/typescript/lib/typescript.js" \
   "$tools_directory/node_modules/acorn/dist/acorn.mjs" \
@@ -513,6 +514,7 @@ EOF
 IFS=$'\t' read -r left_out plain_javascript legacy_tests observed_tests random_tests \
   syntax_error_tests < \
   "$programs_directory/left-out.txt"
+echo "Listed them in $((SECONDS - listing_started)) s."
 
 compat_run_jobs "$compiler" "$jobs_file" "$results_file" "$result_directory/work"
 handbook_url="https://www.typescriptlang.org/docs/handbook/"
