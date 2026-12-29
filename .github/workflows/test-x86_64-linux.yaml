@@ -1,0 +1,605 @@
+#
+# Tests the jsn compiler on Linux on x86_64: runs every unit test, runs the smoke test of every
+# example against node v26 and checks the ReleaseSafe compiler against its performance targets, each
+# in a job of its own. On Linux x86_64 it also checks that the unit tests and a compile run every
+# line of src/, measures how much of ECMAScript, its standard library, Node.js, Bun and TypeScript
+# jsn gives, as five checklists that never fail the run, runs the JavaScript conformance checklist
+# in eight shares, and works out the project's completion from them. Each platform has a workflow of
+# its own, test-<platform>.yaml, so each shows its own pass or fail and can be run again alone. Each
+# builds its own runtime packages, since a job cannot depend on a job of another workflow. It only
+# reads the repository and changes nothing. It runs on every push to main and to
+# claude/project-thread-yrsdjz, on pull requests that change the compiler, its examples or its
+# tests, and by hand from the Actions tab. docs/workflows/test-compiler.md describes the five
+# workflows.
+#
+name: Test x86_64-linux
+
+on:
+  push:
+    branches:
+      - main
+      - claude/project-thread-yrsdjz
+  pull_request:
+    paths:
+      - "src/**"
+      - "examples/**"
+      - "compat/**"
+      - "scripts/**"
+      - "build.zig"
+      - "build.zig.zon"
+      - "mise.toml"
+      - ".github/workflows/test-x86_64-linux.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  #
+  # kcov is not in Ubuntu's packages, so the coverage job builds this tag from source.
+  #
+  KCOV_VERSION: v44
+
+jobs:
+  #
+  # Builds the two debug runtime packages, one for x86_64 and one for aarch64, once for every
+  # other job that builds the compiler but the performance tests, on Linux on x86_64, the
+  # ubuntu-24.04 runner; the next job builds the ReleaseSafe packages the performance tests use.
+  # The runtime is built for freestanding targets, so the packages are the same files whatever
+  # machine builds them, and building them, the longest part of every build, took each of those
+  # jobs several minutes. Each of them downloads the packages and names their folder in
+  # JSN_RUNTIME_PACKAGES, which build.zig then uses in place of building them.
+  #
+  runtime-packages:
+    name: Runtime packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      - name: Build the runtime packages
+        run: zig build runtime-packages --prefix tmp/runtime-packages
+
+      - name: Keep the runtime packages
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: runtime-packages
+          path: tmp/runtime-packages/lib
+          retention-days: 1
+
+  #
+  # Builds the two ReleaseSafe runtime packages for the performance tests' compiler, beside the
+  # debug ones, on Linux on x86_64, the ubuntu-24.04 runner.
+  #
+  runtime-packages-release-safe:
+    name: Runtime packages (ReleaseSafe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      - name: Build the ReleaseSafe runtime packages
+        run: zig build runtime-packages -Doptimize=ReleaseSafe --prefix tmp/runtime-packages-release-safe
+
+      - name: Keep the ReleaseSafe runtime packages
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: runtime-packages-release-safe
+          path: tmp/runtime-packages-release-safe/lib
+          retention-days: 1
+
+  #
+  # Builds the compiler and its unit tests and runs every unit test on Linux on x86_64, the
+  # ubuntu-24.04 runner. It needs only the runtime packages job.
+  #
+  unit-tests-x86_64-linux:
+    name: Unit tests (x86_64-linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    needs: runtime-packages
+    env:
+      JSN_RUNTIME_PACKAGES: ${{ github.workspace }}/tmp/runtime-packages
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # The two runtime packages, which the runtime packages job built for this commit, so
+      # this job's build uses them instead of building them again.
+      #
+      - name: Download the runtime packages
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: runtime-packages
+          path: tmp/runtime-packages
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # Runs every unit test and writes the overview, one category per test file, to the run
+      # summary.
+      #
+      - name: Run the unit tests
+        run: scripts/test-unit.sh tmp/unit-tests
+
+  #
+  # Builds the compiler and runs the smoke test of every example on Linux on x86_64, the
+  # ubuntu-24.04 runner: run it under node v26, compile it for this platform, run the executable and
+  # check that its output and exit codes are the same as node's. It needs only the runtime packages
+  # job.
+  #
+  smoke-tests-x86_64-linux:
+    name: Smoke tests (x86_64-linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    needs: runtime-packages
+    env:
+      JSN_RUNTIME_PACKAGES: ${{ github.workspace }}/tmp/runtime-packages
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # The two runtime packages, which the runtime packages job built for this commit, so
+      # this job's build uses them instead of building them again.
+      #
+      - name: Download the runtime packages
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: runtime-packages
+          path: tmp/runtime-packages
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # Builds the compiler and measure, which the large-file smoke test measures the compiler's
+      # peak memory with, into zig-out/bin.
+      #
+      - name: Build the compiler
+        run: zig build
+
+      #
+      # Installs node v26.15.0, the current LTS release, pinned so every runner compares with
+      # the same node. Every smoke test runs each example under it, live, to compare its
+      # output and exit codes with those of the executable jsn compiles from it.
+      #
+      - name: Install node
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26.15.0'
+
+      #
+      # Installs acorn into tmp/node-tools, which the syntax smoke test compares the parser's
+      # syntax trees with.
+      #
+      - name: Install acorn
+        run: scripts/install-acorn.sh
+
+      #
+      # Installs TypeScript into tmp/node-tools, whose JavaScript for the TypeScript features
+      # that emit code, such as enums, node runs as the smoke tests' reference.
+      #
+      - name: Install TypeScript
+        run: scripts/install-typescript.sh
+
+      #
+      # Runs every smoke test but test-targets, which writes executables for other platforms and
+      # runs only by hand, as many at once as the runner has processors, and writes the overview to
+      # the run summary.
+      #
+      - name: Run the smoke tests
+        run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples test-targets
+
+  #
+  # Builds the ReleaseSafe compiler and runs every performance test, one at a time, against its time
+  # and memory targets on Linux on x86_64, the ubuntu-24.04 runner. It needs only the ReleaseSafe
+  # runtime packages job.
+  #
+  performance-tests-x86_64-linux:
+    name: Performance tests (x86_64-linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: runtime-packages-release-safe
+    env:
+      JSN_RUNTIME_PACKAGES: ${{ github.workspace }}/tmp/runtime-packages
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # The two ReleaseSafe runtime packages, which the runtime packages job built for this
+      # commit, so this job's build uses them instead of building them again.
+      #
+      - name: Download the runtime packages
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: runtime-packages-release-safe
+          path: tmp/runtime-packages
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # The performance tests time the ReleaseSafe build, the one build that is not debug, so this
+      # builds it into tmp/release-safe, with the measure command the tests time each compile
+      # with beside it.
+      #
+      - name: Build the ReleaseSafe compiler
+        run: zig build -Doptimize=ReleaseSafe --prefix tmp/release-safe
+
+      #
+      # Runs every performance test but perf-parallel-scaling and writes the overview to the run
+      # summary. The runners' 2 CPUs are two threads of one core, which cannot show scaling.
+      #
+      - name: Run the performance tests
+        run: scripts/test-performance.sh tmp/release-safe/bin/jsn tmp/performance perf-parallel-scaling
+
+  #
+  # Runs the unit tests, one compile and one measure of a compile under kcov and fails unless every
+  # line of src/ ran. It needs only the runtime packages job.
+  #
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    needs: runtime-packages
+    env:
+      JSN_RUNTIME_PACKAGES: ${{ github.workspace }}/tmp/runtime-packages
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # The two runtime packages, which the runtime packages job built for this commit, so
+      # this job's build uses them instead of building them again.
+      #
+      - name: Download the runtime packages
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: runtime-packages
+          path: tmp/runtime-packages
+
+      #
+      # Installs Zig at the version mise.toml locks.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # Builds kcov from its tag with the libraries its build needs, as its INSTALL.md
+      # describes.
+      #
+      - name: Install kcov
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes binutils-dev cmake libcurl4-openssl-dev libdw-dev \
+            libelf-dev libiberty-dev libssl-dev zlib1g-dev
+          git clone --depth 1 --branch "$KCOV_VERSION" https://github.com/SimonKagstrom/kcov.git \
+            "$RUNNER_TEMP/kcov"
+          cmake -S "$RUNNER_TEMP/kcov" -B "$RUNNER_TEMP/kcov/build"
+          cmake --build "$RUNNER_TEMP/kcov/build" --parallel
+          sudo cmake --install "$RUNNER_TEMP/kcov/build"
+          kcov --version
+
+      #
+      # Measures the coverage and writes the overview, one line per file, to the run summary.
+      #
+      - name: Check the coverage
+        run: scripts/test-coverage.sh tmp/coverage
+
+  #
+  # Builds the compiler and checks how much of ECMAScript, run as ES modules, of its standard
+  # library, of Node.js and of TypeScript jsn gives, on Linux on x86_64, the ubuntu-24.04 runner,
+  # and writes each result as a collapsible checklist to the run summary. Many checks are expected
+  # to fail until jsn covers more, so a failed check never fails the script. A check that cannot
+  # run, or that runs past its target time (scripts/test-targets.tsv), fails the job and the run.
+  # It hands its five checklists to the completion job. It needs only the runtime packages job.
+  #
+  compatibility-x86_64-linux:
+    name: Compatibility (x86_64-linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: runtime-packages
+    env:
+      JSN_RUNTIME_PACKAGES: ${{ github.workspace }}/tmp/runtime-packages
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # The two runtime packages, which the runtime packages job built for this commit, so
+      # this job's build uses them instead of building them again.
+      #
+      - name: Download the runtime packages
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: runtime-packages
+          path: tmp/runtime-packages
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      - name: Build the compiler
+        run: zig build
+
+      #
+      # Installs node v26.15.0, the current LTS release, pinned so every runner compares with
+      # the same node. It runs every check as the reference.
+      #
+      - name: Install node
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26.15.0'
+
+      #
+      # Installs acorn into tmp/node-tools, which reads the compatibility table's tests.
+      #
+      - name: Install acorn
+        run: scripts/install-acorn.sh
+
+      #
+      # Runs every test of the ECMAScript compatibility table up to ES2025, and the ES module
+      # checks in compat/esm, and writes the checklist to the run summary.
+      #
+      - name: Check ESM JavaScript compatibility
+        run: scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm
+
+      #
+      # Checks every built-in object, method and property that MDN's browser compatibility data
+      # lists as standard, and writes the checklist to the run summary.
+      #
+      - name: Check JavaScript standard library compatibility
+        if: ${{ !cancelled() }}
+        run: scripts/check-compat-stdlib.sh zig-out/bin/jsn tmp/compat-stdlib
+
+      #
+      # Checks every module, class, method and property that node's API documentation names, and
+      # the behaviour checks in compat/node, and writes the checklist to the run summary. Each
+      # check runs even when an earlier one could not, since they are independent.
+      #
+      - name: Check Node.js compatibility
+        if: ${{ !cancelled() }}
+        run: scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node
+
+      #
+      # Installs TypeScript 6.0.3 into tmp/node-tools, whose parser reads Bun's type definitions
+      # and whose compiler makes the JavaScript that node runs as the reference for each
+      # TypeScript check.
+      #
+      - name: Install TypeScript
+        if: ${{ !cancelled() }}
+        run: scripts/install-typescript.sh
+
+      #
+      # Checks every name that the type definitions of the Bun release scripts/install-bun.sh pins
+      # declare, and the behaviour checks in compat/bun, against that Bun, which the script
+      # fetches into tmp/bun, and writes the checklist to the run summary.
+      #
+      - name: Check Bun standard library compatibility
+        if: ${{ !cancelled() }}
+        run: scripts/check-compat-bun.sh zig-out/bin/jsn tmp/compat-bun
+
+      #
+      # Checks the TypeScript checks in compat/typescript, one folder per chapter of the
+      # TypeScript Handbook, and TypeScript's own conformance tests, and writes the checklist to
+      # the run summary.
+      #
+      - name: Check TypeScript compatibility
+        if: ${{ !cancelled() }}
+        run: scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript
+
+      #
+      # Hands the five checklists to the completion job, which counts them with the JavaScript
+      # conformance checklist. A checklist that was not written is left out, and the completion
+      # job names it.
+      #
+      - name: Keep the checklists
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: compatibility-checklists
+          path: |
+            tmp/compat-esm/results.tsv
+            tmp/compat-esm/results.tsv.md
+            tmp/compat-esm/removed.tsv
+            tmp/compat-stdlib/results.tsv
+            tmp/compat-stdlib/results.tsv.md
+            tmp/compat-stdlib/removed.tsv
+            tmp/compat-node/results.tsv
+            tmp/compat-node/results.tsv.md
+            tmp/compat-node/removed.tsv
+            tmp/compat-bun/results.tsv
+            tmp/compat-bun/results.tsv.md
+            tmp/compat-bun/removed.tsv
+            tmp/compat-typescript/results.tsv
+            tmp/compat-typescript/results.tsv.md
+            tmp/compat-typescript/removed.tsv
+          if-no-files-found: ignore
+          retention-days: 1
+
+  #
+  # Runs one of eight equal shares of the JavaScript conformance checklist on Linux on x86_64, the
+  # ubuntu-24.04 runner: every eighth test of the JavaScript language standard under Test262's
+  # test/language and test/built-ins, from the share's own, through jsn and through node as the
+  # reference. The eight shares run at the same time on eight machines, since one machine takes
+  # over half an hour for every test, and hand their results to the completion job, which writes
+  # the checklist. Like the compatibility job, a failed test never fails the job, but a share that
+  # cannot run, or that runs past its target time (scripts/test-targets.tsv), fails the job and
+  # the run. It needs only the runtime packages job.
+  #
+  conformance-x86_64-linux:
+    name: JavaScript conformance (x86_64-linux, share ${{ matrix.share }} of 8)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: runtime-packages
+    env:
+      JSN_RUNTIME_PACKAGES: ${{ github.workspace }}/tmp/runtime-packages
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # The two runtime packages, which the runtime packages job built for this commit, so
+      # this job's build uses them instead of building them again.
+      #
+      - name: Download the runtime packages
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: runtime-packages
+          path: tmp/runtime-packages
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      - name: Build the compiler
+        run: zig build
+
+      #
+      # Installs node v26.15.0, the current LTS release, pinned so every runner compares with
+      # the same node. It runs every test as the reference.
+      #
+      - name: Install node
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26.15.0'
+
+      #
+      # Runs this share of the tests at the Test262 commit the script pins. The share writes no
+      # checklist to the run summary; the completion job writes the one for every test.
+      #
+      - name: Check this share of JavaScript conformance
+        env:
+          TEST262_DIRECTORY: tmp/test262-source
+          CONFORMANCE_SHARD: ${{ matrix.share }}/8
+        run: scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance
+
+      #
+      # Hands this share's results to the completion job: the tests it ran, their results and
+      # the tests the listing left out.
+      #
+      - name: Keep this share's results
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: conformance-share-${{ matrix.share }}
+          path: |
+            tmp/compat-conformance/jobs.tsv
+            tmp/compat-conformance/runs.tsv
+            tmp/compat-conformance/skipped.txt
+            tmp/compat-conformance/test262-commit.txt
+          retention-days: 1
+
+  #
+  # Writes the JavaScript conformance checklist from the eight shares' results, then works out the
+  # project's completion from it and the compatibility job's five checklists, the share of all
+  # their counted checks that jsn passes, and writes both to the run summary. It runs once those
+  # jobs end, even when one could not, and leaves out any checklist that was not written, naming
+  # it. A missing share leaves the conformance checklist out, since its count would be short.
+  #
+  completion-x86_64-linux:
+    name: Project completion (x86_64-linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true
+    needs: [compatibility-x86_64-linux, conformance-x86_64-linux]
+    if: ${{ !cancelled() }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Fetches the compatibility job's checklists into tmp, where it wrote them.
+      #
+      - name: Fetch the checklists
+        continue-on-error: true
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: compatibility-checklists
+          path: tmp
+
+      #
+      # Fetches each share's results into its own folder under tmp/conformance-shares.
+      #
+      - name: Fetch the conformance shares
+        continue-on-error: true
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: conformance-share-*
+          path: tmp/conformance-shares
+
+      #
+      # Writes the JavaScript conformance checklist from every share's results, the same
+      # checklist one run of every test writes, and adds it to the run summary.
+      #
+      - name: Check JavaScript conformance
+        run: >-
+          scripts/check-conformance.sh --merge tmp/compat-conformance
+          tmp/conformance-shares/conformance-share-1 tmp/conformance-shares/conformance-share-2
+          tmp/conformance-shares/conformance-share-3 tmp/conformance-shares/conformance-share-4
+          tmp/conformance-shares/conformance-share-5 tmp/conformance-shares/conformance-share-6
+          tmp/conformance-shares/conformance-share-7 tmp/conformance-shares/conformance-share-8
+
+      #
+      # Works out the project's completion from the six checklists, and writes it to the run
+      # summary after them. It runs even when the conformance checklist could not be written.
+      #
+      - name: Write the project completion
+        if: ${{ !cancelled() }}
+        run: >-
+          scripts/write-compat-completion.sh tmp/compat-esm tmp/compat-stdlib tmp/compat-node
+          tmp/compat-bun tmp/compat-conformance tmp/compat-typescript

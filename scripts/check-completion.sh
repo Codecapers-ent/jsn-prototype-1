@@ -4,8 +4,8 @@
 # compatibility checklists, check-conformance.sh (the JavaScript conformance checklist) first and
 # alone, as it uses every processor, then check-compat-esm.sh, check-compat-stdlib.sh,
 # check-compat-node.sh, check-compat-bun.sh and check-compat-typescript.sh side by side, as the
-# pre-commit hook runs them, then has write-compat-completion.sh add them up. The Test Compiler
-# workflow runs the same scripts, so the percentage is worked out the way CI's is.
+# pre-commit hook runs them, then has write-compat-completion.sh add them up. The Linux x86_64
+# test workflow runs the same scripts, so the percentage is worked out the way CI's is.
 #
 # It takes no arguments. It first checks that every tool those scripts need is there, and names
 # each one that is missing with how to get it. Each step's own output goes to a log file, since the

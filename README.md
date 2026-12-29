@@ -64,7 +64,7 @@ jsn leaves out on purpose what would need code compiled while a program runs, su
 
 ## Platforms
 
-jsn runs on each of these platforms and writes executables for each of them. The [Test Compiler workflow](docs/workflows/test-compiler.md) builds the compiler and runs the unit, smoke and performance tests on every one, on the GitHub Actions runner in the table.
+jsn runs on each of these platforms and writes executables for each of them. The [test workflows](docs/workflows/test-compiler.md), one for each platform, build the compiler and run the unit, smoke and performance tests on every one, on the GitHub Actions runner in the table.
 
 | Target | Operating system and processor | Executable | GitHub Actions runner |
 | --- | --- | --- | --- |
@@ -246,13 +246,13 @@ Node is the only reference: the smoke tests read no stored output, except the tw
 | `scripts/check-compat-bun.sh zig-out/bin/jsn tmp/compat-bun` | Checks how much of [Bun's standard library](docs/bun.md) jsn gives, against Bun 1.4.5's own type definitions and `compat/bun`, as a checklist. A failed check never fails it. |
 | `scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript` | Checks how much of TypeScript jsn gives, against the TypeScript Handbook's chapters in `compat/typescript` and TypeScript's conformance tests, as a checklist. A failed check never fails it. |
 
-[docs/testing.md](docs/testing.md) explains every kind of test and how to add one. Each script has a `.md` file beside it with its arguments. The [Test Compiler workflow](docs/workflows/test-compiler.md) runs the unit, smoke and performance tests on every platform, and the coverage check, on every push to `main` and on pull requests.
+[docs/testing.md](docs/testing.md) explains every kind of test and how to add one. Each script has a `.md` file beside it with its arguments. The [test workflows](docs/workflows/test-compiler.md), one for each platform, run the unit, smoke and performance tests on every platform, and the coverage check, on every push to `main` and on pull requests.
 
 ## Layout
 
 ```
 .
-├── .github/workflows/          Holds the Test Compiler workflow.
+├── .github/workflows/          Holds the five test workflows, one per platform.
 ├── build.zig                   Builds the runtime images, the compiler and the unit tests.
 ├── docs/                       Holds the docs.
 │   ├── language.md             Defines the language jsn compiles and its grammar in EBNF.

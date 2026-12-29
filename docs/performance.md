@@ -1,6 +1,6 @@
 # Performance
 
-The performance tests hold the compiler to targets for compile time and peak memory. Each test generates a program, or uses an example, compiles it with the optimized compiler and fails when a measurement is above its target. They run in a Performance tests job for each platform in the [Test Compiler workflow](workflows/test-compiler.md) on every push to `main`, so a change that makes the compiler slower or larger than a target on any platform turns the run red. Every platform has the same targets, except the stage targets, which are set for each platform.
+The performance tests hold the compiler to targets for compile time and peak memory. Each test generates a program, or uses an example, compiles it with the optimized compiler and fails when a measurement is above its target. They run in a Performance tests job for each platform in each platform's [test workflow](workflows/test-compiler.md) on every push to `main`, so a change that makes the compiler slower or larger than a target on any platform turns the run red. Every platform has the same targets, except the stage targets, which are set for each platform.
 
 ```sh
 zig build -Doptimize=ReleaseSafe --prefix tmp/release-safe

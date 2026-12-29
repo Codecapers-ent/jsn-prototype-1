@@ -205,7 +205,7 @@ The detailed lists stay the source. This doc holds only counts, sizes and what w
 
 | Count | Where it comes from |
 | --- | --- |
-| Compatibility checks | The Project completion job of the latest [Test Compiler run](https://github.com/codecapers-ent/jsn-prototype-1/actions/workflows/test-compiler.yaml), or `scripts/check-completion.sh` |
+| Compatibility checks | The Project completion job of the latest [Test x86_64-linux run](https://github.com/codecapers-ent/jsn-prototype-1/actions/workflows/test-x86_64-linux.yaml), or `scripts/check-completion.sh` |
 | Port audit, open and done | `grep -c '^- \[ \]' docs/faithful-port-audit.md` and `grep -c '^- \[x\]' docs/faithful-port-audit.md` |
 | npm packages | The table [above](#top-npm-packages), until the checklist is built |
 | Planned features | The table at the top of [future-features.md](future-features.md) |

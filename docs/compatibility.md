@@ -104,6 +104,6 @@ So the completion measures the reach of jsn's compatibility, the surface every p
 | [scripts/write-compat-completion.sh](../scripts/write-compat-completion.md) | The completion, from the six results files. |
 | [scripts/check-completion.sh](../scripts/check-completion.md) | The one command that builds jsn, runs the six checklists and prints the completion, for a local run. |
 | `compat/` | The checks written for jsn: ES modules, Node.js and Bun behaviours and TypeScript Handbook chapters. |
-| [The Test Compiler workflow](workflows/test-compiler.md) | Runs the six checklists and the completion on Linux x86_64 and shows them on the run page. |
+| [The Linux x86_64 test workflow](workflows/test-compiler.md) | Runs the six checklists and the completion on Linux x86_64 and shows them on the run page. |
 
 A change to how a checklist decides that a check passes, or to what it leaves out, belongs in this doc, in the script's `.md` file and, for what is left out, in [scope.md](scope.md#left-out-of-the-compatibility-checklists).

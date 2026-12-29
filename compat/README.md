@@ -1,6 +1,6 @@
 # Compatibility checks
 
-Programs that the compatibility checks run to measure how much of a complete JavaScript, Node.js and Bun implementation jsn gives. They are not examples: no smoke test runs them, and a check that fails never fails CI. [scripts/check-compat-esm.sh](../scripts/check-compat-esm.md) runs the checks in `esm/`, [scripts/check-compat-node.sh](../scripts/check-compat-node.md) runs the checks in `node/`, [scripts/check-compat-bun.sh](../scripts/check-compat-bun.md) runs the checks in `bun/`, [scripts/check-compat-typescript.sh](../scripts/check-compat-typescript.md) runs the checks in `typescript/`, and the [Test Compiler workflow](../docs/workflows/test-compiler.md) shows the result as a checklist on the run page.
+Programs that the compatibility checks run to measure how much of a complete JavaScript, Node.js and Bun implementation jsn gives. They are not examples: no smoke test runs them, and a check that fails never fails CI. [scripts/check-compat-esm.sh](../scripts/check-compat-esm.md) runs the checks in `esm/`, [scripts/check-compat-node.sh](../scripts/check-compat-node.md) runs the checks in `node/`, [scripts/check-compat-bun.sh](../scripts/check-compat-bun.md) runs the checks in `bun/`, [scripts/check-compat-typescript.sh](../scripts/check-compat-typescript.md) runs the checks in `typescript/`, and the [Linux x86_64 test workflow](../docs/workflows/test-compiler.md) shows the result as a checklist on the run page.
 
 ## Layout
 
