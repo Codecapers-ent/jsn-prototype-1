@@ -465,6 +465,19 @@ jobs:
           node-version: '26.15.0'
 
       #
+      # node's results for the conformance tests, which depend only on the tests, node's version
+      # and the script that sorts them, so a run takes them from the last run's and runs only jsn
+      # on a test that node has already run. jsn's results are never kept, since the compiler
+      # changes with every commit.
+      #
+      - name: Restore node's conformance results
+        uses: actions/cache/restore@v4
+        with:
+          path: tmp/compat-conformance/cache/node-*
+          key: conformance-node-${{ runner.os }}-${{ runner.arch }}-${{ matrix.share }}-${{ hashFiles('scripts/check-conformance.sh', 'mise.toml') }}-${{ github.run_id }}
+          restore-keys: conformance-node-${{ runner.os }}-${{ runner.arch }}-${{ matrix.share }}-${{ hashFiles('scripts/check-conformance.sh', 'mise.toml') }}-
+
+      #
       # Runs this share of the tests at the Test262 commit the script pins. The share writes no
       # checklist to the run summary; the completion job writes the one for every test.
       #
@@ -473,6 +486,17 @@ jobs:
           TEST262_DIRECTORY: tmp/test262-source
           CONFORMANCE_SHARD: ${{ matrix.share }}/16
         run: scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance
+
+      #
+      # Keeps node's results for the next run, also when this run failed or was cut off, since
+      # each is a whole result.
+      #
+      - name: Keep node's conformance results
+        if: ${{ always() }}
+        uses: actions/cache/save@v4
+        with:
+          path: tmp/compat-conformance/cache/node-*
+          key: conformance-node-${{ runner.os }}-${{ runner.arch }}-${{ matrix.share }}-${{ hashFiles('scripts/check-conformance.sh', 'mise.toml') }}-${{ github.run_id }}
 
       #
       # Hands this share's results to the completion job: the tests it ran, their results and

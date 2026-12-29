@@ -730,8 +730,20 @@ EOF
   echo "Compiling and running $job_count tests with jsn and with node $node_version," \
     "$parallel_count at a time..."
   start_seconds=$(date +%s)
+  # Prints how many tests have run each minute, so a run that a time limit cuts off shows how
+  # far it got and how fast it went.
+  (
+    while sleep 60; do
+      echo "$(wc -l < "$runs_file" | tr -d ' ') of $job_count tests run after" \
+        "$(( $(date +%s) - start_seconds )) s."
+    done
+  ) &
+  progress_pid=$!
+  trap 'kill "$progress_pid" 2> /dev/null || true' EXIT
   tr '\n' '\0' < "$jobs_file" |
     xargs -0 -n 1 -P "$parallel_count" bash -c 'check_one_test "$1"' _ > "$runs_file"
+  kill "$progress_pid" 2> /dev/null || true
+  wait "$progress_pid" 2> /dev/null || true
   elapsed_seconds=$(( $(date +%s) - start_seconds ))
   rm -rf "$work_directory"
   # TEST262_KEEP_MODULES=1 keeps the modules, so a failing test can be run again, or run with node.

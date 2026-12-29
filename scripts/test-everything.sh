@@ -349,21 +349,27 @@ fi
 log_directory="$repository_root/tmp/test-everything"
 rm -rf "$log_directory"
 mkdir -p "$log_directory"
-# Conformance runs first, alone, on every processor: it compiles and runs over 46,000 programs,
-# and beside the other targets it ran past its 30-minute target, where alone it takes about 25
-# minutes from an empty cache, and seconds when nothing it reads changed. The rest then run
-# side by side, as before.
-if wants conformance; then
-  echo "=== conformance"
-  set +e
-  run_target conformance
-  code=$?
-  set -e
-  if [ "$code" -ne 0 ]; then
-    target_failed conformance "$code"
-  else
-    echo "PASS: The target conformance passed."
+# Conformance runs alone, on every processor: it compiles and runs over 46,000 programs, and
+# beside the other targets it ran past its 30-minute target, where alone it takes about 25
+# minutes from an empty cache, and seconds when nothing it reads changed. It runs first, so a
+# failure stops the rest early, except with --ci, where it runs last, after the performance tests,
+# so every other target has reported when a slow machine's time limit cuts conformance off.
+run_conformance_alone() {
+  if wants conformance; then
+    echo "=== conformance"
+    set +e
+    run_target conformance
+    code=$?
+    set -e
+    if [ "$code" -ne 0 ]; then
+      target_failed conformance "$code"
+    else
+      echo "PASS: The target conformance passed."
+    fi
   fi
+}
+if [ "$ci" != true ]; then
+  run_conformance_alone
 fi
 lane_pids=()
 lane_names=()
@@ -457,6 +463,9 @@ if wants performance-tests; then
   else
     echo "PASS: The target performance-tests passed."
   fi
+fi
+if [ "$ci" = true ]; then
+  run_conformance_alone
 fi
 if [ "${#failed_targets[@]}" -gt 0 ]; then
   echo "Took $(( ($(date +%s) - started) / 60 )) minutes."

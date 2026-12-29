@@ -162,11 +162,35 @@ jobs:
       #
       - name: Install GNU coreutils
         run: |
-          brew install coreutils
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install coreutils
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      #
+      # node's results for the conformance tests, which depend only on the tests, node's version
+      # and the script that sorts them, so a run takes them from the last run's and runs only jsn
+      # on a test that node has already run. jsn's results are never kept, since the compiler
+      # changes with every commit.
+      #
+      - name: Restore node's conformance results
+        uses: actions/cache/restore@v4
+        with:
+          path: tmp/compat-conformance/cache/node-*
+          key: conformance-node-${{ runner.os }}-${{ runner.arch }}-all-${{ hashFiles('scripts/check-conformance.sh', 'mise.toml') }}-${{ github.run_id }}
+          restore-keys: conformance-node-${{ runner.os }}-${{ runner.arch }}-all-${{ hashFiles('scripts/check-conformance.sh', 'mise.toml') }}-
 
       - name: Run every test
         run: scripts/test-everything.sh --ci
+
+      #
+      # Keeps node's results for the next run, also when this run failed or was cut off, since
+      # each is a whole result.
+      #
+      - name: Keep node's conformance results
+        if: ${{ always() }}
+        uses: actions/cache/save@v4
+        with:
+          path: tmp/compat-conformance/cache/node-*
+          key: conformance-node-${{ runner.os }}-${{ runner.arch }}-all-${{ hashFiles('scripts/check-conformance.sh', 'mise.toml') }}-${{ github.run_id }}
 
       #
       # The project's completion on this platform, worked out from its six checklists. Like the
