@@ -2161,3 +2161,19 @@ test "failures_rodata_size and failure_flag describe the modules that cannot run
     try testing.expectEqual(linker.module_flag_failed_syntax, linker.failure_flag(.syntax));
     try testing.expectEqual(linker.module_flag_failed_link, linker.failure_flag(.link));
 }
+
+test "position_at finds the source position of the code at an offset" {
+    const positions = [_]machine_code.CodePosition{
+        .{ .offset = 4, .line = 1, .column = 1 },
+        .{ .offset = 20, .line = 2, .column = 5 },
+        .{ .offset = 20, .line = 2, .column = 9 },
+        .{ .offset = 60, .line = 7, .column = 3 },
+    };
+    try testing.expect(linker.position_at(&positions, 0) == null);
+    try testing.expectEqual(@as(u32, 1), linker.position_at(&positions, 4).?.line);
+    try testing.expectEqual(@as(u32, 1), linker.position_at(&positions, 19).?.line);
+    try testing.expectEqual(@as(u32, 9), linker.position_at(&positions, 20).?.column);
+    try testing.expectEqual(@as(u32, 2), linker.position_at(&positions, 59).?.line);
+    try testing.expectEqual(@as(u32, 7), linker.position_at(&positions, 1000).?.line);
+    try testing.expect(linker.position_at(&.{}, 5) == null);
+}

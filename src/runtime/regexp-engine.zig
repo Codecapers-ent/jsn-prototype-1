@@ -77,7 +77,10 @@ pub const Node = union(enum) {
     empty,
     char: u21,
     any,
-    class: struct { ranges: Span, negate: bool },
+    // A character class: its ranges, whether it is negated, and whether its ranges are in order
+    // and apart, which lets class_contains search them by halves, as the property escape tables'
+    // ranges are.
+    class: struct { ranges: Span, negate: bool, sorted: bool = false },
     line_start,
     line_end,
     word_boundary: bool,
@@ -783,7 +786,8 @@ pub fn parse_atom_escape(parser: *Parser) Error!u32 {
         return parser.add(.{ .char = single });
     }
     const count: u32 = @intCast(parser.program.ranges.items.len - first);
-    return parser.add(.{ .class = .{ .ranges = .{ .first = first, .count = count }, .negate = false } });
+    const span: Span = .{ .first = first, .count = count };
+    return parser.add(.{ .class = .{ .ranges = span, .negate = false, .sorted = ranges_sorted(parser.program, span) } });
 }
 
 const digit_ranges = [_]Range{.{ .low = '0', .high = '9' }};
@@ -1055,7 +1059,8 @@ pub fn parse_class(parser: *Parser) Error!u32 {
         }
     }
     const count: u32 = @intCast(parser.program.ranges.items.len - first);
-    return parser.add(.{ .class = .{ .ranges = .{ .first = first, .count = count }, .negate = negate } });
+    const span: Span = .{ .first = first, .count = count };
+    return parser.add(.{ .class = .{ .ranges = span, .negate = negate, .sorted = ranges_sorted(parser.program, span) } });
 }
 
 //
@@ -1447,10 +1452,29 @@ pub fn fold_case(value: u21, unicode: bool) u21 {
     return value;
 }
 
-pub fn class_contains(matcher: *const Matcher, ranges: Span, value: u21) bool {
-    for (matcher.program.ranges.items[ranges.first..][0..ranges.count]) |range| {
-        if (value >= range.low and value <= range.high) {
+pub fn class_contains(matcher: *const Matcher, ranges: Span, sorted: bool, value: u21) bool {
+    const list = matcher.program.ranges.items[ranges.first..][0..ranges.count];
+    if (sorted) {
+        // Ranges in order and apart: the last range starting at or below the value is the only
+        // one that can hold it.
+        var low: usize = 0;
+        var high: usize = list.len;
+        while (low < high) {
+            const middle = low + (high - low) / 2;
+            if (list[middle].low <= value) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        if (low > 0 and value <= list[low - 1].high) {
             return true;
+        }
+    } else {
+        for (list) |range| {
+            if (value >= range.low and value <= range.high) {
+                return true;
+            }
         }
     }
     if (!matcher.flags.ignore_case) {
@@ -1658,7 +1682,7 @@ pub fn match_single(matcher: *const Matcher, node: u32, position: usize, backwar
     const matched = switch (program.nodes.items[node]) {
         .char => |expected| canonicalize(matcher, read.value) == canonicalize(matcher, expected),
         .any => matcher.flags.dot_all or !is_line_terminator(read.value),
-        .class => |class| class_contains(matcher, class.ranges, read.value) != class.negate,
+        .class => |class| class_contains(matcher, class.ranges, class.sorted, read.value) != class.negate,
         else => unreachable,
     };
     if (!matched) {
@@ -1887,6 +1911,19 @@ fn range_less(_: void, a: Range, b: Range) bool {
 }
 
 //
+// Returns whether the ranges of `span` are in order and apart, each starting after the one
+// before it ends, so class_contains may search them by halves.
+//
+pub fn ranges_sorted(program: *const Program, span: Span) bool {
+    const list = program.ranges.items[span.first..][0..span.count];
+    var index: usize = 1;
+    while (index < list.len) : (index += 1) {
+        if (list[index].low <= list[index - 1].high) return false;
+    }
+    return true;
+}
+
+//
 // Sorts and merges ranges in place.
 //
 pub fn normalize_ranges(ranges: *std.ArrayList(Range)) void {
@@ -2040,6 +2077,7 @@ pub fn class_set_node(parser: *Parser, set: *ClassSet) Error!u32 {
     const class = try parser.add(.{ .class = .{
         .ranges = .{ .first = first, .count = @intCast(set.ranges.items.len) },
         .negate = negate,
+        .sorted = true,
     } });
     if (set.strings.items.len == 0) {
         return class;

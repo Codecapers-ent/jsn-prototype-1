@@ -102,6 +102,16 @@ test "parse calls the reviver innermost first and deletes undefined results" {
     try expect_stringify(rt, "{\"a\":[1,{}]}", &.{parsed});
 }
 
+test "parse with a reviver reads the record of every element of a long array" {
+    var platform: platform_module.Platform = undefined;
+    const rt = create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const reviver = define.create_function(rt, drop_b, string.string_from_latin1(rt, "r"), 2);
+    const text = string.string_from_latin1(rt, "[1,2,3,4,5,{\"b\":6,\"c\":7}]");
+    const parsed = try call_body(rt, json.parse, &.{ text, reviver });
+    try expect_stringify(rt, "[1,2,3,4,5,{\"c\":7}]", &.{parsed});
+}
+
 //
 // A reviver that drops every property named "b".
 //

@@ -1716,7 +1716,8 @@ pub fn on_message_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             const family = try property(rt, rinfo, "family");
             var lower = undefined_value;
             if (family != undefined_value and family != null_value) {
-                lower = try call_method(rt, family, "toLocaleLowerCase", &.{});
+                // rinfo.family is a string, which net's call_method, made for objects, refuses.
+                lower = try node_shared.call_method(rt, family, "toLocaleLowerCase", &.{});
             }
             const result = try call_method(rt, block_list, "check", &.{ try property(rt, rinfo, "address"), lower });
             if (conversions.to_boolean(result)) {

@@ -24,6 +24,33 @@ const value_module = @import("value.zig");
 
 const assert = std.debug.assert;
 
+//
+// What a failed safety check of the runtime does: in the runtime image, which is built debug for
+// every test and ReleaseSafe for the performance tests (CLAUDE.md, "Debug builds for every
+// test"), it writes the check's message to standard error and stops the process with exit code
+// 134, as abort() does, where Zig's own handler for a freestanding target would only trap with no
+// message. A unit test binary, built for the host, keeps Zig's handler and its stack trace.
+//
+pub const panic = if (builtin.os.tag == .freestanding) std.debug.FullPanic(runtime_panic) else std.debug.FullPanic(std.debug.defaultPanic);
+
+//
+// The panic handler of the runtime image (see `panic`): it names the failed check through the
+// platform jsn_runtime_start set up, and traps when a check fails before there is one.
+//
+fn runtime_panic(message: []const u8, first_trace_address: ?usize) noreturn {
+    _ = first_trace_address;
+    const platform = panic_platform orelse @trap();
+    _ = platform_module.write_bytes(platform, .standard_error, "jsn's runtime stopped on a failed safety check: ");
+    _ = platform_module.write_bytes(platform, .standard_error, message);
+    _ = platform_module.write_bytes(platform, .standard_error, "\n");
+    platform_module.exit_process(platform, 134);
+}
+
+//
+// The platform runtime_panic writes to, the main runtime's, set once jsn_runtime_start has made it.
+//
+var panic_platform: ?*const platform_module.Platform = null;
+
 const Runtime = runtime_state.Runtime;
 const Value = value_module.Value;
 
@@ -62,6 +89,7 @@ pub export fn jsn_runtime_start(
     const info: *const program_info.ProgramInfo = @ptrFromInt(program);
     program_info.apply_relocations(info, image_base);
     const rt = realm.create_runtime(&platform, @frameAddress());
+    panic_platform = &rt.platform;
     libc.set_system_memory(&rt.system_memory);
     rt.program = info;
     module_records.init_module_records(rt);
@@ -186,6 +214,13 @@ pub fn run_program_status(rt: *Runtime) u8 {
 // program for the Worker's filename (docs/worker-threads.md).
 //
 pub const worker_entry_variable = "JSN_WORKER_ENTRY";
+
+//
+// Whether this is the test version of the runtime, which -Dcheck-left-out builds, read by
+// define.zig through the root module. Only the runtime package is built with the option, so only
+// a root of this file reads it.
+//
+pub const check_left_out = @import("jsn_options").check_left_out;
 
 //
 // Returns the index of the module the program runs: the entry module, 0, or in a Worker's

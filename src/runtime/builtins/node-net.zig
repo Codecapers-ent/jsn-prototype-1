@@ -1961,7 +1961,11 @@ pub fn begin_listen(rt: *Runtime, holder: Value) Thrown!void {
     }
     var endpoint = std.mem.zeroes(platform_module.SocketEndpoint);
     endpoint.family = family;
-    endpoint.port = @intFromFloat(field_number(rt, holder, "port"));
+    // A unix path's holder keeps the port -1, as node's listen does for a pipe, so the port
+    // is read only for an address; the path's endpoint has none.
+    if (family != 0) {
+        endpoint.port = @intFromFloat(field_number(rt, holder, "port"));
+    }
     if (family == 0) {
         const path_value = field(rt, holder, "path");
         var path_bytes = text_bytes(rt, path_value);

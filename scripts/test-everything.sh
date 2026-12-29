@@ -107,15 +107,16 @@ run_target() {
       zig build && install_node_tools && scripts/test-examples.sh zig-out/bin/jsn tmp/examples
       ;;
     performance-tests)
-      # The targets CI holds the compiler to, which allow for a shared machine, rather than
-      # the targets of a quiet one that a local run otherwise keeps.
-      zig build -Doptimize=ReleaseFast --prefix tmp/release &&
+      # The performance tests time the ReleaseSafe build, the one build that is not debug
+      # (docs/performance.md), against the targets CI holds the compiler to, which allow for a
+      # shared machine, rather than the targets of a quiet one that a local run otherwise keeps.
+      zig build -Doptimize=ReleaseSafe --prefix tmp/release-safe &&
         PERF_TIME_FACTOR=20 PERF_MEMORY_FACTOR=1.5 \
-          scripts/test-performance.sh tmp/release/bin/jsn tmp/performance
+          scripts/test-performance.sh tmp/release-safe/bin/jsn tmp/performance
       ;;
     parser-check)
-      zig build -Doptimize=ReleaseFast --prefix tmp/release && prepare_parser_check &&
-        scripts/check-test262-parser.sh tmp/release/bin/jsn tmp/test262-parser
+      zig build && prepare_parser_check &&
+        scripts/check-test262-parser.sh zig-out/bin/jsn tmp/test262-parser
       ;;
     compat-esm)
       zig build && scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm
@@ -134,10 +135,6 @@ run_target() {
       ;;
     conformance)
       zig build && scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance
-      ;;
-    release-build)
-      # Not a target: the release build the performance tests run, made beside the others.
-      zig build -Doptimize=ReleaseFast --prefix tmp/release
       ;;
     *)
       echo "FAIL: Unknown target \"$1\" in what-changed.yaml; add it to scripts/test-everything.sh." >&2
@@ -160,7 +157,7 @@ wants() {
 }
 
 #
-# Makes what the targets share before they start side by side: the debug build, the release
+# Makes what the targets share before they start side by side: the debug build, the ReleaseSafe
 # build, the npm tools and the parser check's inputs. Each target's command builds and installs
 # again, which then finds everything up to date and writes nothing, so no two targets write the
 # same files at once. A failure here is the failure of the first listed target that needed it.
@@ -169,7 +166,7 @@ prepare() {
   local target needs_debug=""
   for target in "${targets[@]}"; do
     case "$target" in
-      performance-tests | parser-check) ;;
+      performance-tests) ;;
       *) needs_debug=${needs_debug:-$target} ;;
     esac
   done
@@ -177,12 +174,13 @@ prepare() {
     echo "=== Building the compiler and runtime"
     zig build || { failed_target=$needs_debug; return 1; }
   fi
-  # The performance tests alone need the release build later, so it is built beside the
-  # other targets then; the parser check needs it before it starts.
-  if wants parser-check; then
-    echo "=== Building the release compiler"
-    failed_target=parser-check
-    zig build -Doptimize=ReleaseFast --prefix tmp/release || return 1
+  # The performance tests alone need the ReleaseSafe build. It is made here, before the
+  # targets start side by side, because building it beside them slowed the unit tests and the
+  # parser check past their targets.
+  if wants performance-tests; then
+    echo "=== Building the ReleaseSafe compiler"
+    failed_target=performance-tests
+    zig build -Doptimize=ReleaseSafe --prefix tmp/release-safe || return 1
   fi
   if wants smoke-tests || wants compat-bun; then
     echo "=== Installing acorn and TypeScript"
@@ -212,8 +210,6 @@ start_lane() {
       echo "=== $target"
       run_target "$target" || {
         code=$?
-        # A failed release build is the performance tests' failure.
-        [ "$target" = release-build ] && target=performance-tests
         echo "$target" > "$log_directory/$name.failed"
         exit "$code"
       }
@@ -303,9 +299,6 @@ for target in "${targets[@]}"; do
     *) start_lane "$target" "$target" ;;
   esac
 done
-if wants performance-tests && ! wants parser-check; then
-  start_lane release-build release-build
-fi
 running=${#lane_pids[@]}
 echo "Running side by side: ${lane_names[*]}"
 while [ "$running" -gt 0 ]; do

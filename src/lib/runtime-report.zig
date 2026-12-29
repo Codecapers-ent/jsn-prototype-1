@@ -1,8 +1,8 @@
 //
 // Writes the listing `jsn --runtime-parts` prints: every part of the runtime a program's
 // executable holds, with its size and why it is there, the chain of references from the runtime
-// function the program's code calls, or from jsn_runtime_start, which every program runs, to the
-// part (docs/tree-shaking.md). A part is a node of the runtime package: a function, a piece of
+// function the program's code calls, with the file, line and column of the first call, or from
+// jsn_runtime_start, which every program runs, to the part (docs/tree-shaking.md). A part is a node of the runtime package: a function, a piece of
 // data or a string.
 //
 
@@ -34,6 +34,17 @@ pub const Root = struct {
     // The path of the first module whose code calls it, or null for the startup function.
     //
     module_path: ?[]const u8,
+
+    //
+    // The line and column in that module of the first call, from 1, or 0 when the listing does
+    // not know them, as for a global's name or the global object.
+    //
+    line: u32 = 0,
+
+    //
+    // The column of that call, from 1, or 0 with `line`.
+    //
+    column: u32 = 0,
 };
 
 //
@@ -119,6 +130,8 @@ pub fn write_chain(
                 try writer.print("the global {s}, which {s} names", .{ root.symbol[global_symbol_prefix.len..], path });
             } else if (std.mem.eql(u8, root.symbol, all_areas_symbol)) {
                 try writer.print("every built-in area, since {s} can reach the global object", .{path});
+            } else if (root.line > 0) {
+                try writer.print("{s}, which {s}:{d}:{d} calls", .{ root.symbol, path, root.line, root.column });
             } else {
                 try writer.print("{s}, which {s} calls", .{ root.symbol, path });
             }

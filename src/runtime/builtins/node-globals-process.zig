@@ -1664,32 +1664,62 @@ pub fn read_environment_pairs(
         return throw_out_of_memory(rt);
     };
     defer gpa.free(buffer);
-    const count = platform_module.environment_count(&rt.platform);
-    var index: u32 = 0;
-    while (index < count) : (index += 1) {
-        const entry = platform_module.environment_at(&rt.platform, index, buffer) orelse {
-            continue;
-        };
+    var reader: EnvironmentPairReader = .{
+        .gpa = gpa,
+        .pairs = &pairs,
+    };
+    platform_module.environment_each(&rt.platform, buffer, &reader);
+    if (reader.out_of_memory) {
+        return throw_out_of_memory(rt);
+    }
+    return pairs;
+}
+
+//
+// The visitor read_environment_pairs gives environment_each: it copies each entry's name and
+// value into the list, and stops, noting it, when an allocation fails.
+//
+pub const EnvironmentPairReader = struct {
+    //
+    // The allocator every name and value is copied with.
+    //
+    gpa: std.mem.Allocator,
+    //
+    // The list the pairs are added to, which read_environment_pairs owns.
+    //
+    pairs: *std.ArrayList(EnvironmentPair),
+    //
+    // Set when an allocation failed, so the caller throws once the visit has stopped.
+    //
+    out_of_memory: bool = false,
+
+    //
+    // Adds one "NAME=value" entry to the list, or returns false to stop when there is no
+    // memory for it.
+    //
+    pub fn visit(reader: *EnvironmentPairReader, entry: []const u8) bool {
         const split = node_process.split_environment_entry(entry);
-        const name = gpa.dupe(u8, split.name) catch {
-            return throw_out_of_memory(rt);
+        const name = reader.gpa.dupe(u8, split.name) catch {
+            reader.out_of_memory = true;
+            return false;
         };
-        errdefer gpa.free(name);
-        const value = gpa.dupe(u8, split.value) catch {
-            return throw_out_of_memory(rt);
+        const value = reader.gpa.dupe(u8, split.value) catch {
+            reader.gpa.free(name);
+            reader.out_of_memory = true;
+            return false;
         };
-        pairs.append(gpa, .{
+        reader.pairs.append(reader.gpa, .{
             .name = name,
             .value = value,
         }) catch {
-            gpa.free(name);
-            gpa.free(value);
-            return throw_out_of_memory(rt);
+            reader.gpa.free(name);
+            reader.gpa.free(value);
+            reader.out_of_memory = true;
+            return false;
         };
+        return true;
     }
-    assert(pairs.items.len <= count);
-    return pairs;
-}
+};
 
 //
 // Frees a list read_environment_pairs made, its names, values and the list itself.
@@ -1716,6 +1746,12 @@ pub fn environment_lookup(rt: *Runtime, name: []const u8) Thrown!?Value {
     // The platform layer looks the one name up, so reading every variable, as
     // spreading process.env does, takes time in proportion to the variables
     // rather than to their square.
+    // Most values fit in a buffer on the stack; only a longer one, or a name no variable has,
+    // is read again into a buffer of 1 MiB.
+    var small: [4096]u8 = undefined;
+    if (platform_module.environment_variable(&rt.platform, name, &small)) |value| {
+        return text_from_platform(rt, value);
+    }
     const gpa = runtime_state.system_allocator(rt);
     const buffer = gpa.alloc(u8, 1048576) catch {
         return throw_out_of_memory(rt);

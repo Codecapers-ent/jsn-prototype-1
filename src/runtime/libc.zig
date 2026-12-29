@@ -2,8 +2,8 @@
 // The C library functions the C libraries linked into a runtime image name: brotli and zstd,
 // which node:zlib's handles use (docs/zlib.md). A runtime image has no C library, so each
 // function here is a call into the runtime: malloc, calloc and free take blocks from the
-// runtime's system memory, exit ends the process through the platform layer, and log2 is a port of
-// glibc's. node's handles give brotli and zstd their own allocators, as node_zlib.cc's
+// runtime's system memory, exit ends the process through the platform layer, log2 is a port of
+// glibc's and __fpclassifyl a port of musl's. node's handles give brotli and zstd their own allocators, as node_zlib.cc's
 // CompressionStreamMemoryOwner does, so malloc, calloc and free are what the libraries fall
 // back to when they are given none. The functions are exported with hidden visibility, so they
 // stay out of the image's dynamic symbol table, and only into a runtime image: a unit test
@@ -341,6 +341,67 @@ pub const log2_tab2 = [64]Log2Entry{
     .{ .a = 0x1.5dfffebfc3481p+0, .b = -0x1.180902e30e93ep-54 },
 };
 
+//
+// The classes __fpclassifyl returns, as musl's math.h numbers them.
+//
+pub const FP_NAN: c_int = 0;
+pub const FP_INFINITE: c_int = 1;
+pub const FP_ZERO: c_int = 2;
+pub const FP_SUBNORMAL: c_int = 3;
+pub const FP_NORMAL: c_int = 4;
+
+//
+// musl's __fpclassifyl (src/math/__fpclassifyl.c), which hdr_histogram names through math.h's
+// isnan and isinf when it is compiled without optimization, as a debug build of the runtime
+// compiles it, since the macros only fold the long double case away when optimized. It is the
+// branch for the long double of the processor: x86's 80-bit extended precision, whose
+// mantissa's top bit is explicit, and aarch64's 128-bit quadruple precision.
+//
+pub fn __fpclassifyl(x: c_longdouble) callconv(.c) c_int {
+    switch (@typeInfo(c_longdouble).float.bits) {
+        80 => {
+            const bits: u80 = @bitCast(x);
+            const e: u16 = @as(u16, @truncate(bits >> 64)) & 0x7fff;
+            const m: u64 = @truncate(bits);
+            const msb = m >> 63;
+            if (e == 0 and msb == 0) {
+                return if (m != 0) FP_SUBNORMAL else FP_ZERO;
+            }
+            if (e == 0x7fff) {
+                // The x86 variant of 80-bit extended precision only admits one representation
+                // of each infinity, with the mantissa msb necessarily set. The version with it
+                // clear is invalid/nan.
+                if (msb == 0) return FP_NAN;
+                return if (m << 1 != 0) FP_NAN else FP_INFINITE;
+            }
+            if (msb == 0) return FP_NAN;
+            return FP_NORMAL;
+        },
+        128 => {
+            const bits: u128 = @bitCast(x);
+            const e: u16 = @as(u16, @truncate(bits >> 112)) & 0x7fff;
+            const rest = bits & ((@as(u128, 1) << 112) - 1);
+            if (e == 0) return if (rest != 0) FP_SUBNORMAL else FP_ZERO;
+            if (e == 0x7fff) return if (rest != 0) FP_NAN else FP_INFINITE;
+            return FP_NORMAL;
+        },
+        64 => return fpclassify_double(@floatCast(x)),
+        else => @compileError("__fpclassifyl has no branch for this long double"),
+    }
+}
+
+//
+// musl's __fpclassify (src/math/__fpclassify.c), which its __fpclassifyl calls where long double
+// is double.
+//
+fn fpclassify_double(x: f64) c_int {
+    const bits: u64 = @bitCast(x);
+    const e: u64 = (bits >> 52) & 0x7ff;
+    if (e == 0) return if (bits << 1 != 0) FP_SUBNORMAL else FP_ZERO;
+    if (e == 0x7ff) return if (bits << 12 != 0) FP_NAN else FP_INFINITE;
+    return FP_NORMAL;
+}
+
 comptime {
     if (builtin.os.tag == .freestanding) {
         @export(&malloc, .{ .name = "malloc", .visibility = .hidden });
@@ -348,6 +409,7 @@ comptime {
         @export(&free, .{ .name = "free", .visibility = .hidden });
         @export(&exit, .{ .name = "exit", .visibility = .hidden });
         @export(&log2, .{ .name = "log2", .visibility = .hidden });
+        @export(&__fpclassifyl, .{ .name = "__fpclassifyl", .visibility = .hidden });
     }
 }
 

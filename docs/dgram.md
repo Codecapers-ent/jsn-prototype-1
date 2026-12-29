@@ -120,8 +120,9 @@ Each departure is noted in a comment at its place in
 
 ## What a person changing it must know
 
-- `ReleaseFast` turns a failed `assert` into undefined behaviour, so
-  when adding errors to `node-errors.zig` keep the count asserted in
+- A debug or ReleaseSafe build stops on a failed `assert`, and a
+  `ReleaseFast` build, which nothing uses now, would turn it into
+  undefined behaviour, so when adding errors to `node-errors.zig` keep the count asserted in
   `evaluate_errors` equal to the export list, or every program that
   loads `node:internal/errors` breaks in strange ways.
 - The tests are `src/runtime/builtins/node-dgram.test.zig` and

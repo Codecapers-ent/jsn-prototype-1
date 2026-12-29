@@ -11,8 +11,8 @@ It checks two sets of tests:
 ```sh
 mkdir -p /tmp/acorncheck && npm install --prefix /tmp/acorncheck acorn test262-parser-tests
 git clone --depth 1 https://github.com/tc39/test262 /tmp/test262
-zig build -Doptimize=ReleaseFast --prefix tmp/release
-scripts/check-test262-parser.sh tmp/release/bin/jsn tmp/test262-parser
+zig build
+scripts/check-test262-parser.sh zig-out/bin/jsn tmp/test262-parser
 ```
 
 | Argument | Required | What it does |

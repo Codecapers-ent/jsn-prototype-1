@@ -509,6 +509,74 @@ test "environment entries walk the text and the table in order" {
 }
 
 //
+// Collects what __environment_each_over visits, for the test below, and stops after `limit`
+// entries to check that a visit returning false ends the walk.
+//
+const EnvironmentCollector = struct {
+    //
+    // The entries visited, each copied, which the test frees.
+    //
+    entries: std.ArrayList([]u8) = .empty,
+    //
+    // How many entries to take before the visit returns false.
+    //
+    limit: usize = std.math.maxInt(usize),
+
+    //
+    // Copies one entry, and returns false once `limit` entries are taken.
+    //
+    pub fn visit(collector: *EnvironmentCollector, entry: []const u8) bool {
+        const copy = testing.allocator.dupe(u8, entry) catch return false;
+        collector.entries.append(testing.allocator, copy) catch {
+            testing.allocator.free(copy);
+            return false;
+        };
+        return collector.entries.items.len < collector.limit;
+    }
+
+    //
+    // Frees every copied entry and the list.
+    //
+    pub fn deinit(collector: *EnvironmentCollector) void {
+        for (collector.entries.items) |entry| {
+            testing.allocator.free(entry);
+        }
+        collector.entries.deinit(testing.allocator);
+    }
+};
+
+//
+// Checks that environment_each's one pass visits exactly the entries environment_at numbers,
+// in the same order, the first of each name only, and stops when a visit returns false.
+//
+test "environment_each visits what environment_at numbers, in one pass" {
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    var index: u32 = 0;
+    while (index < 400) : (index += 1) {
+        const name = if (index % 10 == 9) index - 9 else index;
+        try text.print(testing.allocator, "V{d}={d}\x00", .{ name, index });
+    }
+    const source: platform_linux.EnvironmentSource = .{ .table = 0, .text = text.items };
+    var buffer: [64]u8 = undefined;
+    var collector: EnvironmentCollector = .{};
+    defer collector.deinit();
+    platform_linux.__environment_each_over(source, &buffer, &collector);
+    const count = platform_linux.__environment_count_over(source);
+    try testing.expectEqual(@as(usize, count), collector.entries.items.len);
+    var at_buffer: [64]u8 = undefined;
+    for (collector.entries.items, 0..) |entry, position| {
+        const at = platform_linux.__environment_at_over(source, @intCast(position), &at_buffer).?;
+        try testing.expectEqualStrings(at, entry);
+    }
+    var stopping: EnvironmentCollector = .{ .limit = 3 };
+    defer stopping.deinit();
+    platform_linux.__environment_each_over(source, &buffer, &stopping);
+    try testing.expectEqual(@as(usize, 3), stopping.entries.items.len);
+    try testing.expectEqualStrings("V2=2", stopping.entries.items[2]);
+}
+
+//
 // Checks the process operations against the test process itself on Linux: the executable
 // path is absolute, the parent id is read, the ids match the system calls, signal zero
 // to this process succeeds and to a process that cannot exist fails, the resource use

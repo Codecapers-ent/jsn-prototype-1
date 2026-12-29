@@ -54,7 +54,7 @@ test "append and keys on a sparse array" {
     try testing.expect(array.truncate(rt, empty, 0));
 }
 
-test "set_element_fast refuses holes, gaps, non-extensible, read-only length and prototype indexes" {
+test "set_element_fast fills holes and refuses gaps, non-extensible, read-only length and prototype indexes" {
     var host: test_runtime.TestRuntime = undefined;
     host.init();
     defer host.deinit();
@@ -63,12 +63,20 @@ test "set_element_fast refuses holes, gaps, non-extensible, read-only length and
     try testing.expect(array.set_element_fast(rt, list, object.index_key(1), number(7)));
     try testing.expect(!array.set_element_fast(rt, list, object.index_key(10), number(7)));
     try testing.expect(!array.set_element_fast(rt, list, object.key_from_bytes(rt, "x"), number(7)));
+    // A hole is filled in place, as OrdinarySet defines the element, when no prototype has the
+    // index and the array is extensible.
     _ = try object.delete(rt, list, object.index_key(0));
-    try testing.expect(!array.set_element_fast(rt, list, object.index_key(0), number(7)));
+    try testing.expect(array.set_element_fast(rt, list, object.index_key(0), number(7)));
+    try testing.expectEqual(number(7), try object.get(rt, list, object.index_key(0), list));
     // An index on Object.prototype.
     const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
     object.add_property(rt, object_prototype, object.index_key(3), number(0), value_module.undefined_value, attribute.default_data);
     try testing.expect(!array.set_element_fast(rt, list, object.index_key(3), number(7)));
+    // A hole whose index Object.prototype has goes the slow way, which finds that property.
+    _ = try object.delete(rt, list, object.index_key(2));
+    object.add_property(rt, object_prototype, object.index_key(2), number(0), value_module.undefined_value, attribute.default_data);
+    try testing.expect(!array.set_element_fast(rt, list, object.index_key(2), number(7)));
+    _ = try object.delete(rt, object_prototype, object.index_key(2));
     _ = try object.delete(rt, object_prototype, object.index_key(3));
     try testing.expect(array.set_element_fast(rt, list, object.index_key(3), number(7)));
     // An index on Array.prototype, an array itself.
@@ -90,8 +98,10 @@ test "set_element_fast refuses holes, gaps, non-extensible, read-only length and
     try testing.expect(!try array.set_length(rt, list, &writable_again));
     // Not extensible.
     const other = three(rt);
+    _ = try object.delete(rt, other, object.index_key(1));
     _ = try object.prevent_extensions(rt, other);
     try testing.expect(!array.set_element_fast(rt, other, object.index_key(3), number(7)));
+    try testing.expect(!array.set_element_fast(rt, other, object.index_key(1), number(7)));
     // Another prototype.
     const orphan = three(rt);
     _ = try object.set_prototype_of(rt, orphan, value_module.null_value);
@@ -147,4 +157,19 @@ test "__is_index_on_prototypes is true when Array.prototype's prototype changed"
     const array_prototype = runtime_state.intrinsic(rt, .array_prototype);
     _ = try object.set_prototype_of(rt, array_prototype, value_module.null_value);
     try testing.expect(array.__is_index_on_prototypes(rt, array_prototype, object.index_key(0)));
+}
+
+test "a length up to dense_length_max keeps an array's elements in place, and a longer one moves them" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const near = array.create_array(rt, 0);
+    try testing.expect(array.truncate(rt, near, 10000));
+    try testing.expect(array.is_dense(near));
+    try testing.expect(array.set_element_fast(rt, near, object.index_key(9999), number(1)));
+    try testing.expect(!try object.has_property(rt, near, object.index_key(5)));
+    const far = array.create_array(rt, 0);
+    try testing.expect(array.truncate(rt, far, array.dense_length_max + 1));
+    try testing.expect(!array.is_dense(far));
 }

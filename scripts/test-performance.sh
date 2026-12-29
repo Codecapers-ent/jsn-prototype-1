@@ -8,8 +8,8 @@
 # of each failed test, when any test misses a target or fails. Any further arguments name tests to
 # leave out, such as perf-parallel-scaling, which CI leaves out.
 #
-# Build the compiler with -Doptimize=ReleaseFast for these tests, because their targets are for
-# the optimized compiler.
+# Build the compiler for these tests with -Doptimize=ReleaseSafe, the one build that is not
+# debug, as docs/performance.md says, into tmp/release-safe.
 #
 
 set -euo pipefail

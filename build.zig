@@ -59,7 +59,7 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const runtime_images = add_runtime_images(b);
+    const runtime_images = add_runtime_images(b, optimize);
 
     const compiler = b.addExecutable(.{
         .name = "jsn",
@@ -420,15 +420,17 @@ pub const zlib_sources = [_][]const u8{
 // library but memcpy, memset and memcmp, which compiler-rt gives the freestanding runtime image;
 // node-zlib-binding.zig gives it its allocator, as node's CompressionStream does. For a runtime
 // image (`image` true) it is compiled for the image's freestanding target with the image's
-// settings; for a unit test binary for the host. zlib is always optimized, whatever -Doptimize
-// says: its C is not built for the undefined-behaviour checks a debug build adds.
+// settings; for a unit test binary for the host. It is built with the optimization of the
+// artifact it links into, so a debug build has a debug zlib (CLAUDE.md, "Debug builds for every
+// test"), with Zig's undefined-behaviour checks for C left off (sanitize_c), since zlib's C is
+// not built for them.
 //
 pub fn link_zlib(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) *std.Build.Step.Compile {
     const resolved = artifact.root_module.resolved_target.?;
     const target = resolved.result;
     const module = b.createModule(.{
         .target = resolved,
-        .optimize = .ReleaseFast,
+        .optimize = artifact.root_module.optimize orelse .Debug,
         .pic = true,
         .single_threaded = true,
         .stack_protector = false,
@@ -588,9 +590,10 @@ pub fn link_hdr_histogram(b: *std.Build, artifact: *std.Build.Step.Compile, imag
 }
 
 //
-// Builds a C library from `sources` under `root` into `artifact` as a static library, always
-// optimized with NDEBUG, as node's release build compiles it, with `extra_flags` added to its
-// compiler flags. brotli and zstd call a few C library
+// Builds a C library from `sources` under `root` into `artifact` as a static library, with the
+// optimization of `artifact`, so a debug build has debug C libraries (CLAUDE.md, "Debug builds for
+// every test"), and Zig's undefined-behaviour checks for C left off (sanitize_c), with NDEBUG, as
+// node's release build compiles it, and `extra_flags` added to its compiler flags. brotli and zstd call a few C library
 // functions: malloc, calloc and free, which node's custom allocators keep them from calling but
 // which they still name, exit, which brotli's encoder calls when an allocation fails, and log2.
 // For a runtime image (`image` true) the C is compiled for the image's freestanding target with
@@ -613,7 +616,7 @@ pub fn link_c_library(
     const target = resolved.result;
     const module = b.createModule(.{
         .target = resolved,
-        .optimize = .ReleaseFast,
+        .optimize = artifact.root_module.optimize orelse .Debug,
         .pic = true,
         .single_threaded = true,
         .stack_protector = false,
@@ -667,8 +670,10 @@ pub fn link_c_library(
 // every piece of data in a section of its own; `zig ld.lld -r` joins it and the C libraries it
 // uses into one relocatable object, taking from each C library only the files the runtime calls
 // into, as a static link does; and pack-runtime (src/pack-runtime.zig) turns that object into the
-// package. The runtime is always optimized, whatever -Doptimize says, because every compiled
-// program runs it. The options keep the code free of anything an operating system would have to
+// package. The runtime, its C libraries and pack-runtime are built with `optimize`, the
+// optimization -Doptimize gives the compiler: debug for plain `zig build`, which every test uses,
+// and ReleaseSafe for the performance tests' build (CLAUDE.md, "Debug builds for every test"). The
+// options keep the code free of anything an operating system would have to
 // supply: no thread-local storage (single-threaded), no stack protector (it reads a canary from
 // thread-local storage), stack checking on x86_64, so a large frame touches each of its pages in
 // order and the guard page of a Windows stack grows it instead of being jumped over (see
@@ -676,7 +681,17 @@ pub fn link_c_library(
 // owns it) and the baseline x86_64 processor. Its code is position-independent, as the linker
 // places it at any address.
 //
-pub fn add_runtime_images(b: *std.Build) RuntimeImages {
+pub fn add_runtime_images(b: *std.Build, optimize: std.builtin.OptimizeMode) RuntimeImages {
+    // -Dcheck-left-out builds the test version of the runtime, which defines in place of each
+    // member the linker left out one that stops the program when it is read, so a run of the
+    // tests shows a reference tree shaking missed (docs/tree-shaking.md, "Testing").
+    const check_left_out = b.option(bool, "check-left-out", "Build the runtime that stops a program which reads a member the linker left out") orelse false;
+    if (check_left_out) {
+        return .{
+            .x86_64 = __add_runtime_images_image(b, .x86_64, optimize, true),
+            .aarch64 = __add_runtime_images_image(b, .aarch64, optimize, true),
+        };
+    }
     // CI builds the two packages once, in the job that the build of every other job waits for,
     // and hands them to the rest in the folder JSN_RUNTIME_PACKAGES names, since they are the same
     // files whatever machine builds them: the runtime is built for freestanding targets
@@ -688,15 +703,15 @@ pub fn add_runtime_images(b: *std.Build) RuntimeImages {
         };
     }
     return .{
-        .x86_64 = __add_runtime_images_image(b, .x86_64),
-        .aarch64 = __add_runtime_images_image(b, .aarch64),
+        .x86_64 = __add_runtime_images_image(b, .x86_64, optimize, false),
+        .aarch64 = __add_runtime_images_image(b, .aarch64, optimize, false),
     };
 }
 
 //
 // Compiles the runtime image for one processor and returns the path of the emitted file.
 //
-pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch) std.Build.LazyPath {
+pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch, optimize: std.builtin.OptimizeMode, check_left_out: bool) std.Build.LazyPath {
     var query: std.Target.Query = .{
         .cpu_arch = cpu_arch,
         .os_tag = .freestanding,
@@ -719,7 +734,7 @@ pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch) 
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/runtime/runtime.zig"),
             .target = b.resolveTargetQuery(query),
-            .optimize = .ReleaseFast,
+            .optimize = optimize,
             .single_threaded = true,
             .stack_protector = false,
             .stack_check = stack_check_of(cpu_arch),
@@ -735,6 +750,9 @@ pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch) 
         .linkage = .static,
         .use_llvm = true,
     });
+    const options = b.addOptions();
+    options.addOption(bool, "check_left_out", check_left_out);
+    image.root_module.addOptions("jsn_options", options);
     image.bundle_compiler_rt = true;
     image.link_function_sections = true;
     image.link_data_sections = true;
@@ -750,7 +768,7 @@ pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch) 
     join.addArtifactArg(image);
     join.addArg("--no-whole-archive");
     for (libraries) |library| join.addArtifactArg(library);
-    const pack = b.addRunArtifact(runtime_packer(b));
+    const pack = b.addRunArtifact(runtime_packer(b, optimize));
     pack.addFileArg(object);
     return pack.addOutputFileArg(b.fmt("jsn-runtime-{s}", .{@tagName(cpu_arch)}));
 }
@@ -759,14 +777,14 @@ pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch) 
 // Returns pack-runtime (src/pack-runtime.zig) built for the machine that runs the build, made once
 // and shared by both processors' packages.
 //
-pub fn runtime_packer(b: *std.Build) *std.Build.Step.Compile {
+pub fn runtime_packer(b: *std.Build, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
     if (packer_cache) |packer| return packer;
     const packer = b.addExecutable(.{
         .name = "pack-runtime",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/pack-runtime.zig"),
             .target = b.graph.host,
-            .optimize = .ReleaseFast,
+            .optimize = optimize,
         }),
         .use_llvm = true,
     });

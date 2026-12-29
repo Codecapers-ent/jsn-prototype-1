@@ -33,6 +33,15 @@ const object_flag = object_layout.object_flag;
 pub const dense_gap_max: u64 = 1024;
 
 //
+// The largest length a dense array may be given by setting its length, as in `a.length = n` or
+// `new Array(n)`, with holes up to it, before it moves its elements to the property table: the
+// largest V8 keeps fast elements for in `new Array(n)` (JSArray::kInitialMaxFastElementArray).
+// Kept dense, filling such an array writes each element in place instead of adding an index
+// key to the property table for each.
+//
+pub const dense_length_max: u64 = 100000;
+
+//
 // Makes an empty array with room for `capacity` elements.
 //
 pub fn create_array(rt: *Runtime, capacity: u64) Value {
@@ -147,7 +156,16 @@ pub fn set_element_fast(rt: *Runtime, array: Value, key: Value, value: Value) bo
     if (index < layout.length) {
         const elements = value_array.values_of(layout.object.elements);
         if (elements[index] == value_module.empty_value) {
-            return false;
+            // A hole: OrdinarySet finds no own property, then no index on Array.prototype and
+            // Object.prototype, so it defines a data property with the default attributes on
+            // the extensible array, which is the element itself, since the index is below the
+            // length. Array.prototype.fill on `new Array(n)` takes this path for each element.
+            if (layout.object.header.flags & object_flag.extensible == 0) {
+                return false;
+            }
+            if (__is_index_on_prototypes(rt, layout.object.prototype, key)) {
+                return false;
+            }
         }
         elements[index] = value;
         return true;
@@ -335,7 +353,7 @@ pub fn truncate(rt: *Runtime, array: Value, new_length: u64) bool {
     if (new_length >= layout.length) {
         if (is_dense(array) and new_length > layout.length) {
             const capacity = value_array.capacity_of(layout.object.elements);
-            if (new_length > capacity + dense_gap_max) {
+            if (new_length > capacity + dense_gap_max and new_length > dense_length_max) {
                 move_elements_to_table(rt, array);
             } else {
                 const old_length = layout.length;

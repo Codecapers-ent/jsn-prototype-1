@@ -1048,16 +1048,13 @@ pub fn read_env_option(
             pairs.append(gpa, pair) catch out_of_memory(rt);
         }
     } else {
-        var index: u32 = 0;
-        const count = platform_module.environment_count(&rt.platform);
-        while (index < count) : (index += 1) {
-            var buffer: [8192]u8 = undefined;
-            const entry = platform_module.environment_at(&rt.platform, index, &buffer) orelse
-                continue;
-            var pair: std.ArrayList(u8) = .empty;
-            pair.appendSlice(gpa, entry) catch out_of_memory(rt);
-            pairs.append(gpa, pair) catch out_of_memory(rt);
-        }
+        var buffer: [8192]u8 = undefined;
+        var copier: EnvironmentEntryCopier = .{
+            .rt = rt,
+            .gpa = gpa,
+            .pairs = &pairs,
+        };
+        platform_module.environment_each(&rt.platform, &buffer, &copier);
     }
     if (normalized.ipc_index) |ipc| {
         var pair: std.ArrayList(u8) = .empty;
@@ -1073,6 +1070,35 @@ pub fn read_env_option(
     normalized.environment = pairs;
     assert(normalized.environment != null);
 }
+
+//
+// The visitor the environment option's default gives environment_each: it copies each
+// "NAME=value" entry of jsn's own environment into the child's list.
+//
+pub const EnvironmentEntryCopier = struct {
+    //
+    // The runtime, for out_of_memory when a copy fails.
+    //
+    rt: *Runtime,
+    //
+    // The allocator the entries are copied with.
+    //
+    gpa: std.mem.Allocator,
+    //
+    // The child's environment list the entries are added to.
+    //
+    pairs: *std.ArrayList(std.ArrayList(u8)),
+
+    //
+    // Adds one entry to the child's list.
+    //
+    pub fn visit(copier: *EnvironmentEntryCopier, entry: []const u8) bool {
+        var pair: std.ArrayList(u8) = .empty;
+        pair.appendSlice(copier.gpa, entry) catch out_of_memory(copier.rt);
+        copier.pairs.append(copier.gpa, pair) catch out_of_memory(copier.rt);
+        return true;
+    }
+};
 
 //
 // Reads the cwd option as node's normalizeSpawnArguments does: a cwd that is not null or

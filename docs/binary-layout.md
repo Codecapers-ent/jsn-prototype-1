@@ -33,7 +33,7 @@ Both runtime library images are built into every compiler, whatever the host, so
 
 The compiler is an ordinary Zig program and takes the host's format, with Zig's defaults:
 
-| Host | Format | Linking and system libraries | Debug info | Signed | Size (ReleaseFast) |
+| Host | Format | Linking and system libraries | Debug info | Signed | Size (ReleaseFast, 17 December) |
 | --- | --- | --- | --- | --- | --- |
 | x86-64 Linux | static ELF executable, linked at `0x1000000`, with a TLS segment | no C library, no dynamic loader: Zig's standard library makes raw system calls | DWARF and `.symtab` in the file: 7.4 MB of the 9.1 MB file is debug info | no | 9.1 MB file, about 1.5 MB loaded (1.23 MB `.text`, 0.23 MB `.rodata`) |
 | aarch64 Linux | static ELF, as above, on 64 KiB pages | as above | in the file | no | 9.4 MB file |
@@ -52,7 +52,7 @@ Cross-building the whole install step for aarch64 macOS from Linux fails at the 
 | Setting | Value | Why |
 | --- | --- | --- |
 | Target | `x86_64-freestanding-none` with the baseline processor, or `aarch64-freestanding-none` with the generic processor and x18 reserved | the same file serves Linux, macOS and Windows; macOS owns x18 |
-| Optimization | always `ReleaseFast`, whatever `-Doptimize` says | every program runs this code |
+| Optimization | what `-Doptimize` says: debug for plain `zig build`, which every test uses, and ReleaseSafe for the performance tests' build | the runtime is built the same way as the compiler, so the tests test debug code (CLAUDE.md, "Debug builds for every test") |
 | Linkage | static, position-independent executable (`pie`, `pic`) | the linker can place it at any address |
 | Entry | `jsn_runtime_start` | the function the startup stub calls |
 | Threads | `single_threaded` | no thread-local storage |

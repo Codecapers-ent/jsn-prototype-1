@@ -12,6 +12,7 @@ const function = @import("../function.zig");
 const function_info = @import("../function-info.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
+const platform_module = @import("../platform.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
@@ -25,6 +26,13 @@ const Thrown = runtime_state.Thrown;
 const errors = @import("../errors.zig");
 const Value = value_module.Value;
 const attribute = property_table.attribute;
+
+//
+// Whether members the linker left out are defined as ones that stop the program when read, in
+// the test version of the runtime (runtime.check_left_out). Every other build, the unit tests'
+// included, defines nothing in their place.
+//
+pub const check_left_out = if (@hasDecl(@import("root"), "check_left_out")) @import("root").check_left_out else false;
 
 //
 // One call of a native built-in: the function object called, `this`, the arguments and
@@ -140,7 +148,40 @@ pub inline fn method(
 ) void {
     const Member = member(name, body, place);
     const slot: *const volatile ?CompiledFunction = &Member.slot;
-    if (slot.*) |code| define_method_code(rt, target, &Member.text, code, length);
+    if (slot.*) |code| {
+        define_method_code(rt, target, &Member.text, code, length);
+    } else if (check_left_out) {
+        define_left_out(rt, target, key_of(rt, &Member.text));
+    }
+}
+
+//
+// Defines, in the test version of the runtime, a member the linker left out as an accessor that
+// stops the program with a message that names it when the member is read or written, so a test
+// run shows the reference tree shaking missed. Nothing that only lists keys sees it as missing,
+// since a program that lists keys keeps every member.
+//
+pub fn define_left_out(rt: *Runtime, target: Value, key: Value) void {
+    assert(check_left_out);
+    const getter = function.create_native_function(rt, native_code(left_out_member_body), accessor_name(rt, key, "get "), 0, .{});
+    const setter = function.create_native_function(rt, native_code(left_out_member_body), accessor_name(rt, key, "set "), 1, .{});
+    object.define_accessor_with_attributes(rt, target, key, getter, setter, attribute.configurable);
+}
+
+//
+// The getter and setter define_left_out gives: they write which member was left out and stop the
+// program with exit code 70.
+//
+fn left_out_member_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const gpa = runtime_state.system_allocator(rt);
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    text.appendSlice(gpa, "jsn left out the member ") catch {};
+    const name = object.get_property(rt, call.callee, key_of(rt, "name")) catch value_module.undefined_value;
+    if (value_module.is_string(name)) string.append_utf8(rt, &text, gpa, name, false) catch {};
+    text.appendSlice(gpa, ", which the program used: tree shaking missed a reference to it.\n") catch {};
+    _ = platform_module.write_bytes(&rt.platform, .standard_error, text.items);
+    platform_module.exit_process(&rt.platform, 70);
 }
 
 //
@@ -240,7 +281,10 @@ pub inline fn accessor(
     const Member = accessor_member(name, getter, setter, place);
     const slot: *const volatile [2]?CompiledFunction = &Member.slot;
     const codes = slot.*;
-    const getter_code = codes[0] orelse return;
+    const getter_code = codes[0] orelse {
+        if (check_left_out) define_left_out(rt, target, key_of(rt, &Member.text));
+        return;
+    };
     define_accessor_code(rt, target, key_of(rt, &Member.text), getter_code, codes[1]);
 }
 
@@ -269,7 +313,9 @@ fn define_accessor_code(
 // calls it.
 //
 fn left_out_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    _ = call;
+    // In the test version of the runtime a call of a function left out stops the program, as a
+    // read of a member left out does, so a test run shows the missed reference.
+    if (check_left_out) return left_out_member_body(rt, call);
     return errors.throw_type_error(rt, "This function was left out of the executable");
 }
 
@@ -370,7 +416,10 @@ pub inline fn symbol_method(
     comptime place: std.builtin.SourceLocation,
 ) void {
     const Member = member(symbol_member_prefix ++ runtime_state.symbol_name(which), body, place);
-    const code = member_code(Member) orelse return;
+    const code = member_code(Member) orelse {
+        if (check_left_out) define_left_out(rt, target, runtime_state.well_known_symbol_value(rt, which));
+        return;
+    };
     const key = runtime_state.well_known_symbol_value(rt, which);
     const made = function.create_native_function(rt, code, symbol_function_name(rt, key, ""), length, .{});
     object.define_property_with_attributes(rt, target, key, made, attributes);

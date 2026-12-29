@@ -1008,6 +1008,10 @@ pub fn shake_for_program(
     const caller = try gpa.alloc(u32, pack.symbols.len);
     defer gpa.free(caller);
     @memset(caller, none_module);
+    // The offset in the caller's code of that first call, for the listing's file and line.
+    const call_offset = try gpa.alloc(u32, pack.symbols.len);
+    defer gpa.free(call_offset);
+    @memset(call_offset, 0);
     const startup_module: u32 = @intCast(modules.len);
     if (runtime_pack.find_symbol(pack, runtime_start_symbol)) |start| {
         caller[start] = startup_module;
@@ -1015,7 +1019,10 @@ pub fn shake_for_program(
     for (modules, 0..) |module, module_index| {
         for (module.module_code.code_relocations) |relocation| {
             if (relocation.target_kind != .runtime) continue;
-            if (caller[relocation.target] == none_module) caller[relocation.target] = @intCast(module_index);
+            if (caller[relocation.target] == none_module) {
+                caller[relocation.target] = @intCast(module_index);
+                call_offset[relocation.target] = relocation.offset;
+            }
         }
     }
     var roots: std.ArrayList(u32) = .empty;
@@ -1026,10 +1033,20 @@ pub fn shake_for_program(
         if (module_index == none_module) continue;
         const node = pack.symbols[symbol].node;
         try roots.append(gpa, node);
+        var line: u32 = 0;
+        var column: u32 = 0;
+        if (module_index != startup_module) {
+            if (position_at(modules[module_index].module_code.positions, call_offset[symbol])) |position| {
+                line = position.line;
+                column = position.column;
+            }
+        }
         try report_roots.append(gpa, .{
             .node = node,
             .symbol = runtime_pack.name_at(pack, pack.symbols[symbol].name),
             .module_path = if (module_index == startup_module) null else modules[module_index].path,
+            .line = line,
+            .column = column,
         });
     }
     // The built-in areas that make the globals each module names, or every area for a module
@@ -1189,6 +1206,25 @@ fn root_runtime_symbol(
         .symbol = runtime_pack.name_at(pack, pack.symbols[symbol].name),
         .module_path = module_path,
     });
+}
+
+//
+// Returns the source position of the code at `offset` in a module's code: the last of
+// `positions`, which are in order of offset, that starts at or before it, or null when none does.
+//
+pub fn position_at(positions: []const machine_code.CodePosition, offset: u32) ?machine_code.CodePosition {
+    var low: usize = 0;
+    var high: usize = positions.len;
+    while (low < high) {
+        const middle = low + (high - low) / 2;
+        if (positions[middle].offset <= offset) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    if (low == 0) return null;
+    return positions[low - 1];
 }
 
 //

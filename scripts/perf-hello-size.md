@@ -1,10 +1,10 @@
 # perf-hello-size.sh
 
-A performance test of tree shaking. It compiles hello world, `console.log("Hello, world!");`, as an ES module (`hello.mjs`) and as CommonJS (`hello.js`) for every target, and checks that each executable is under 1 MB (1,000,000 bytes). [docs/tree-shaking.md](../docs/tree-shaking.md) explains what keeps it there and what each part of the runtime in an executable is for, which `jsn --runtime-parts` lists.
+A performance test of tree shaking. It compiles hello world, `console.log("Hello, world!");`, as an ES module (`hello.mjs`) and as CommonJS (`hello.js`) for every target, and checks that each executable is under 1 MB (1,000,000 bytes). It measures the ReleaseSafe build, whose runtime is ReleaseSafe too, the build the performance tests use; a debug build's hello world is about 3 MB, since its runtime is unoptimized debug code. [docs/tree-shaking.md](../docs/tree-shaking.md) explains what keeps it there and what each part of the runtime in an executable is for, which `jsn --runtime-parts` lists.
 
 ```sh
-zig build -Doptimize=ReleaseFast --prefix tmp/release
-scripts/perf-hello-size.sh tmp/release/bin/jsn
+zig build -Doptimize=ReleaseSafe --prefix tmp/release-safe
+scripts/perf-hello-size.sh tmp/release-safe/bin/jsn
 ```
 
 | Argument | Required | What it does |

@@ -131,6 +131,39 @@ pub const RawSymbol = extern struct {
 };
 
 //
+// An ELF symbol as pack_object uses it: a RawSymbol with its section index widened, since an
+// object of more than 65,279 sections, as a debug build of the runtime is, gives the index of a
+// symbol's section in the SHT_SYMTAB_SHNDX table when its own field holds SHN_XINDEX.
+//
+pub const Symbol = struct {
+    //
+    // The offset of its name in the symbol names.
+    //
+    name: u32,
+
+    //
+    // Its binding, in the high four bits, and its type, in the low four.
+    //
+    info: u8,
+
+    //
+    // Its visibility, in the low two bits.
+    //
+    other: u8,
+
+    //
+    // The index of its section, SHN_UNDEF, or reserved_section for a reserved index such as
+    // SHN_ABS, which places it in no section.
+    //
+    section: u32,
+
+    //
+    // Its offset in its section.
+    //
+    value: u64,
+};
+
+//
 // An ELF relocation with an addend, with plain integer fields.
 //
 pub const RawRela = extern struct {
@@ -150,6 +183,7 @@ pub const SHT_SYMTAB: u32 = 2;
 pub const SHT_RELA: u32 = 4;
 pub const SHT_NOBITS: u32 = 8;
 pub const SHT_REL: u32 = 9;
+pub const SHT_SYMTAB_SHNDX: u32 = 18;
 pub const SHF_WRITE: u64 = 0x1;
 pub const SHF_ALLOC: u64 = 0x2;
 pub const SHF_EXECINSTR: u64 = 0x4;
@@ -162,6 +196,13 @@ pub const STT_SECTION: u8 = 3;
 pub const STV_DEFAULT: u8 = 0;
 pub const SHN_UNDEF: u16 = 0;
 pub const SHN_LORESERVE: u16 = 0xff00;
+pub const SHN_XINDEX: u16 = 0xffff;
+
+//
+// The section of a Symbol whose own index is reserved, such as SHN_ABS, kept apart from every real
+// section index, which an object of many sections can make as large as a reserved one.
+//
+pub const reserved_section: u32 = std.math.maxInt(u32);
 pub const R_X86_64_NONE: u32 = 0;
 pub const R_X86_64_64: u32 = 1;
 pub const R_X86_64_PC32: u32 = 2;
@@ -248,15 +289,28 @@ pub fn pack_object(gpa: Allocator, object: []const u8, problem: *Problem) PackOb
     if (header.shentsize != @sizeOf(SectionHeader)) {
         return refuse(problem, "unexpected section header size", "");
     }
-    const headers = try gpa.alloc(SectionHeader, header.shnum);
+    // An object of SHN_LORESERVE sections or more, as a debug build of the runtime is, keeps the
+    // count of its sections in the first section header's size and the index of its section
+    // name table in that header's link, with 0 and SHN_XINDEX in the file header's fields.
+    var section_count: u64 = header.shnum;
+    var names_index: u64 = header.shstrndx;
+    if (header.shoff != 0 and (header.shnum == 0 or header.shstrndx == SHN_XINDEX)) {
+        const first = try read_struct(SectionHeader, object, header.shoff, problem);
+        if (header.shnum == 0) section_count = first.size;
+        if (header.shstrndx == SHN_XINDEX) names_index = first.link;
+    }
+    if (section_count > object.len / @sizeOf(SectionHeader)) {
+        return refuse(problem, "more section headers than the object holds", "");
+    }
+    const headers = try gpa.alloc(SectionHeader, @intCast(section_count));
     defer gpa.free(headers);
     for (headers, 0..) |*section_header, index| {
         section_header.* = try read_struct(SectionHeader, object, header.shoff + index * @sizeOf(SectionHeader), problem);
     }
-    if (header.shstrndx >= headers.len) {
+    if (names_index >= headers.len) {
         return refuse(problem, "no section name table", "");
     }
-    const section_names = try section_bytes(object, headers[header.shstrndx], problem);
+    const section_names = try section_bytes(object, headers[@intCast(names_index)], problem);
 
     // The allocated sections, by section index, and the symbol table.
     const sections = try gpa.alloc(?Section, headers.len);
@@ -268,11 +322,18 @@ pub fn pack_object(gpa: Allocator, object: []const u8, problem: *Problem) PackOb
     }
     @memset(sections, null);
     var symbol_table: ?SectionHeader = null;
-    for (headers, sections) |section_header, *slot| {
+    var symbol_table_index: usize = 0;
+    var extended_indexes: ?SectionHeader = null;
+    for (headers, sections, 0..) |section_header, *slot, index| {
         slot.* = null;
         const name = name_in(section_names, section_header.name);
         if (section_header.type == SHT_SYMTAB) {
             symbol_table = section_header;
+            symbol_table_index = index;
+            continue;
+        }
+        if (section_header.type == SHT_SYMTAB_SHNDX) {
+            extended_indexes = section_header;
             continue;
         }
         if (section_header.flags & SHF_ALLOC == 0) {
@@ -309,8 +370,29 @@ pub fn pack_object(gpa: Allocator, object: []const u8, problem: *Problem) PackOb
         return refuse(problem, "an unexpected symbol table", "");
     }
     const symbol_bytes = try section_bytes(object, symbols_header, problem);
-    const symbols = std.mem.bytesAsSlice(RawSymbol, symbol_bytes);
+    const raw_symbols = std.mem.bytesAsSlice(RawSymbol, symbol_bytes);
     const symbol_names = try section_bytes(object, headers[symbols_header.link], problem);
+    var section_indexes: []align(1) const u32 = &.{};
+    if (extended_indexes) |indexes_header| {
+        if (indexes_header.link != symbol_table_index) {
+            return refuse(problem, "an extended section index table of another symbol table", "");
+        }
+        section_indexes = std.mem.bytesAsSlice(u32, try section_bytes(object, indexes_header, problem));
+    }
+    const symbols = try gpa.alloc(Symbol, raw_symbols.len);
+    defer gpa.free(symbols);
+    for (raw_symbols, symbols, 0..) |raw, *symbol, index| {
+        var section: u32 = raw.shndx;
+        if (raw.shndx >= SHN_LORESERVE and raw.shndx != SHN_XINDEX) {
+            section = reserved_section;
+        } else if (raw.shndx == SHN_XINDEX) {
+            if (index >= section_indexes.len) {
+                return refuse(problem, "a symbol whose section index is in no extended index table: ", name_in(symbol_names, raw.name));
+            }
+            section = section_indexes[index];
+        }
+        symbol.* = .{ .name = raw.name, .info = raw.info, .other = raw.other, .section = section, .value = raw.value };
+    }
 
     // The relocation section of each allocated section.
     const rela_of = try gpa.alloc(?SectionHeader, headers.len);
@@ -532,7 +614,7 @@ pub fn pack_object(gpa: Allocator, object: []const u8, problem: *Problem) PackOb
         const binding = symbol.info >> 4;
         if (binding != STB_GLOBAL and binding != STB_WEAK) continue;
         if (symbol.other & 0x3 != STV_DEFAULT) continue;
-        if (symbol.shndx == SHN_UNDEF or symbol.shndx >= SHN_LORESERVE) continue;
+        if (symbol.section == SHN_UNDEF or symbol.section == reserved_section) continue;
         const name = name_in(symbol_names, symbol.name);
         if (name.len == 0) continue;
         const place = try resolve_target(sections, symbol, symbol_names, 0, processor, .absolute64, problem);
@@ -596,7 +678,7 @@ pub const Target = struct {
 //
 pub fn resolve_target(
     sections: []const ?Section,
-    symbol: RawSymbol,
+    symbol: Symbol,
     symbol_names: []const u8,
     addend: i64,
     processor: Processor,
@@ -604,16 +686,16 @@ pub fn resolve_target(
     problem: *Problem,
 ) PackObjectError!Target {
     const name = name_in(symbol_names, symbol.name);
-    if (symbol.shndx == SHN_UNDEF) {
+    if (symbol.section == SHN_UNDEF) {
         if (symbol.info >> 4 == STB_WEAK) {
             return .{ .node = runtime_pack.no_node, .addend = try fit_i32(addend, problem, name) };
         }
         return refuse(problem, "an undefined symbol: ", name);
     }
-    if (symbol.shndx >= sections.len) {
+    if (symbol.section >= sections.len) {
         return refuse(problem, "a symbol outside the object's sections: ", name);
     }
-    const section = sections[symbol.shndx] orelse return refuse(problem, "a reference into a section the linker does not place: ", name);
+    const section = sections[symbol.section] orelse return refuse(problem, "a reference into a section the linker does not place: ", name);
     const is_section_symbol = symbol.info & 0xf == STT_SECTION;
     const place: i64 = @as(i64, @intCast(symbol.value)) + addend;
     if (section.piece_starts.len == 0) {

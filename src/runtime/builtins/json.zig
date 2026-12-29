@@ -111,6 +111,17 @@ pub fn record_part(rt: *Runtime, record: Value, part: f64) Value {
 }
 
 //
+// Reads the parse record of the element at `index` from a record's list of element records, an
+// array of any length, which record_part, made for a record's four parts, must not read: its
+// check of the part's number stopped a debug build at an array's fifth element.
+//
+pub fn element_record_at(rt: *Runtime, elements: Value, index: f64) Value {
+    assert(value_module.is_object(elements));
+    assert(index >= 0 and index < @as(f64, @floatFromInt(array.length_of(elements))));
+    return object.get_property(rt, elements, object.key_from_number(rt, index)) catch unreachable;
+}
+
+//
 // JSON.parse(text, reviver): parses the text and, with a callable reviver, walks the result
 // through InternalizeJSONProperty.
 //
@@ -568,7 +579,7 @@ pub fn internalize(rt: *Runtime, holder: Value, name: Value, reviver: Value, rec
                 const key = object.key_from_number(rt, index);
                 var element_record = undefined_value;
                 if (index < element_count) {
-                    element_record = record_part(rt, elements, index);
+                    element_record = element_record_at(rt, elements, index);
                 }
                 try internalize_element(rt, current, key, reviver, element_record);
             }

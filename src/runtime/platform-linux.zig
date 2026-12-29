@@ -2419,6 +2419,73 @@ pub fn environment_at(environment: u64, index: u32, buffer: []u8) ?[]u8 {
 }
 
 //
+// Calls `visitor.visit(entry)` with each entry environment_at reports, in the same order, the
+// whole "NAME=value" text written into `buffer`, until a visit returns false. An entry that
+// does not fit is passed over, as environment_at returns null for it. One pass reads every
+// entry, where calling environment_at for each index would look again at every entry before
+// it to find the index, and spreading process.env took a second for 200 variables.
+//
+pub fn environment_each(environment: u64, buffer: []u8, visitor: anytype) void {
+    if (environment != 0) {
+        return __environment_each_over(.{
+            .table = environment,
+            .text = "",
+        }, buffer, visitor);
+    }
+    const scratch_length: u64 = 256 * 1024;
+    const scratch = map_scratch(scratch_length) orelse return;
+    defer unmap(scratch, scratch_length);
+    const text = read_file("/proc/self/environ", scratch[0..scratch_length]) orelse "";
+    return __environment_each_over(.{
+        .table = 0,
+        .text = text,
+    }, buffer, visitor);
+}
+
+//
+// environment_each over `source`: its visible entries, with an overlay value in place of
+// the starting one, then the overlay variables present whose names the source does not
+// hold, the order __environment_at_over counts in.
+//
+pub fn __environment_each_over(source: EnvironmentSource, buffer: []u8, visitor: anytype) void {
+    var entries: EnvironmentEntries = .{ .source = source };
+    var entry_index: u32 = 0;
+    while (entries.next()) |entry| {
+        defer entry_index += 1;
+        if (!__environment_visible_entry(source, entry_index, entry)) {
+            continue;
+        }
+        const name = environment_entry_name(entry);
+        const copied = switch (environment_overlay_lookup(name)) {
+            .value => |value| __copy_environment_name_value(name, value, buffer),
+            .removed, .unchanged => __copy_environment_text(entry, buffer),
+        };
+        if (copied) |text| {
+            if (!visitor.visit(text)) {
+                return;
+            }
+        }
+    }
+    var overlay_index: u32 = 0;
+    while (overlay_index < environment_overlay_count) : (overlay_index += 1) {
+        const entry = environment_overlay_entries[overlay_index];
+        if (!entry.present) {
+            continue;
+        }
+        const name = environment_overlay_name(overlay_index);
+        if (__environment_source_has(source, name)) {
+            continue;
+        }
+        const value = environment_overlay_arena[entry.value_offset..][0..entry.value_length];
+        if (__copy_environment_name_value(name, value, buffer)) |text| {
+            if (!visitor.visit(text)) {
+                return;
+            }
+        }
+    }
+}
+
+//
 // Writes the value of environment variable `name` into `buffer` and returns it, or
 // returns null when it is not set or does not fit. The overlay is read first, then the
 // starting environment: the table at `environment`, or /proc/self/environ when it is

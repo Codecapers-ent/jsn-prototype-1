@@ -418,10 +418,12 @@ pub fn perform_then(rt: *Runtime, promise_value: Value, on_fulfilled: Value, on_
         if (async_context.has_hook(rt, "init")) {
             made.async_trigger_id = promise.async_id;
         }
+        // The reaction runs as its capability's promise, which has an async id only when it is a
+        // promise: a subclass's constructor can return any object as the promise, as node's
+        // PromiseHook sees no promise there either.
+        made.async_id = 0;
         if (effective_capability) |given| {
-            made.async_id = promise_of(given.promise).async_id;
-        } else {
-            made.async_id = 0;
+            if (is_promise(given.promise)) made.async_id = promise_of(given.promise).async_id;
         }
         reactions[position] = object_layout.value_of_object(&made.object);
     }

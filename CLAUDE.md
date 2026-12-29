@@ -41,7 +41,7 @@ The maintainer's rule, 27 December 2026: "I want 100% compatibility with bun std
 
 ## Debug builds for every test
 
-The maintainer's rule, 28 December 2026: "debug builds are the default and used for all tests". Every test, check and checklist, local and in CI, runs with the debug build of jsn (`zig build`, `zig-out/bin/jsn`), never a release build.
+The maintainer's rules, 28 December 2026: "debug builds are the default and used for all tests", "ONLY PROD BUILDS WILL BE RELEASE. WE ARE NOWHERE NEAR DOING PROD BUILDS." and "performance tests can use ReleaseSafe". Everything is built debug: plain `zig build` builds the compiler, the runtime inside it, the C libraries the runtime uses (zlib, brotli, zstd and hdr_histogram), the runtime packer and the unit tests as debug code, and every test, check, checklist and CI job runs that build (`zig-out/bin/jsn`). The one exception is the performance tests, hello world's size test included, which time the ReleaseSafe build, `zig build -Doptimize=ReleaseSafe --prefix tmp/release-safe`, for the compiler and the runtime and C libraries inside it alike. `ReleaseFast` is used nowhere. `-Doptimize` stays for the prod builds to come, which are the only builds that will be release builds and are not being made yet. Don't make any part of a build optimized when `-Doptimize` does not ask for it, and don't tell anyone to build with `-Doptimize` other than for the performance tests.
 
 ## No branches
 

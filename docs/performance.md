@@ -3,8 +3,8 @@
 The performance tests hold the compiler to targets for compile time and peak memory. Each test generates a program, or uses an example, compiles it with the optimized compiler and fails when a measurement is above its target. They run in a Performance tests job for each platform in the [Test Compiler workflow](workflows/test-compiler.md) on every push to `main`, so a change that makes the compiler slower or larger than a target on any platform turns the run red. Every platform has the same targets, except the stage targets, which are set for each platform.
 
 ```sh
-zig build -Doptimize=ReleaseFast --prefix tmp/release
-scripts/test-performance.sh tmp/release/bin/jsn tmp/performance
+zig build -Doptimize=ReleaseSafe --prefix tmp/release-safe
+scripts/test-performance.sh tmp/release-safe/bin/jsn tmp/performance
 ```
 
 ## Targets
@@ -12,7 +12,7 @@ scripts/test-performance.sh tmp/release/bin/jsn tmp/performance
 | Test | Program | Target |
 | --- | --- | --- |
 | [perf-hello](../scripts/perf-hello.md) | `examples/hello.js` | Compile time at most 0.05 s. Peak memory at most 12 MiB. |
-| [perf-hello-size](../scripts/perf-hello-size.md) | `console.log("Hello, world!")` as an ES module and as CommonJS, for every target. | Each executable under 1 MB (1,000,000 bytes). |
+| [perf-hello-size](../scripts/perf-hello-size.md) | `console.log("Hello, world!")` as an ES module and as CommonJS, for every target. | Each executable under 1 MB (1,000,000 bytes), with the ReleaseSafe build's runtime. |
 | [perf-many-modules](../scripts/perf-many-modules.md) | An entry module that imports 5,000 small modules. | Compile time at most 0.25 s. Peak memory at most 32 MiB. |
 | [perf-large-program](../scripts/perf-large-program.md) | 1,000 modules of 100 functions with 10 `console.log` lines each: about 50 MiB of source and a million statements. | Compile time at most 1.0 s at the default `--parallel` count. Peak memory at most 256 MiB. |
 | [perf-parallel-scaling](../scripts/perf-parallel-scaling.md) | 500 modules of 100 functions with 10 `console.log` lines each. | The default `--parallel` count takes at most 0.80 of the time `--parallel 1` takes, on a machine with 2 CPUs or more. Local runs only: CI leaves it out. |
@@ -36,7 +36,7 @@ The targets in this doc are the ones a local run holds the compiler to. In CI, w
 CI runs every test but perf-parallel-scaling. The CI runners' 2 CPUs are two threads of one core, and two threads on one core run little faster than one, so the default count takes 0.83 to 1.00 of the one-worker time there whatever the compiler does. On a machine with 2 separate cores it takes about 0.64, and on 4 cores about 0.48. Run it locally after a change to loading:
 
 ```sh
-scripts/perf-parallel-scaling.sh tmp/release/bin/jsn
+scripts/perf-parallel-scaling.sh tmp/release-safe/bin/jsn
 ```
 
 ## Stage targets
@@ -71,7 +71,7 @@ The x86_64 macOS generate target is wider than the other platforms', because gen
 
 - **The `measure` command.** `src/measure.zig` builds it. `measure <output-file> <command> [<argument>...]` runs the command, waits for it and writes its wall time in seconds and its peak memory in KiB to the output file, on one line: `0.42 10240`. It exits with the command's exit code, or 1 when the command could not run or a signal ended it.
 - **The same measure on every platform.** `measure` gets the peak memory from the operating system when the compile ends, the way Zig's own build runner does: the peak resident set size on Linux and macOS and the peak working set on Windows. So the memory targets mean the same on every platform, and the tests need no other tool.
-- **Optimized build.** The targets are for the compiler built with `-Doptimize=ReleaseFast`, the build a person would use. A debug build is many times slower and is not held to them.
+- **ReleaseSafe build.** The tests time the compiler built with `-Doptimize=ReleaseSafe`, whose runtime and C libraries are ReleaseSafe too, the one build that is not debug (CLAUDE.md, "Debug builds for every test"). The targets were first set on a `ReleaseFast` build, which nothing uses any more.
 - **One at a time.** `scripts/test-performance.sh` runs the tests one after another, never at once, so one test does not slow another down.
 - **Each stage.** `jsn --timings` times each stage on the compiler's own monotonic clock, from the end of the stage before it, and prints the times on standard error. The stage tests read them from there. [how-it-works.md](how-it-works.md#stage-timings) says what each stage covers in the compiler's pipeline: the load stage covers parsing, scope analysis, lowering and making the machine code of every module, because the workers do all of that per module, and the resolve, layout and generate stages are the linker's.
 - **The whole compile.** `measure`, which `zig build` builds beside the compiler, runs each compile and measures it from start to exit: reading the arguments, loading and parsing every file, lowering it, generating its machine code, linking it with the runtime image and writing the executable. The generated files are written before the timing starts.

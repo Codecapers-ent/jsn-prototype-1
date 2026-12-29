@@ -64,8 +64,8 @@ To add an example, write the `.js` file in a folder that a smoke test checks, an
 The performance tests hold the compiler to targets for compile time and peak memory, among them perf-parse for the parser alone. [performance.md](performance.md) lists the targets and explains how the tests measure.
 
 ```sh
-zig build -Doptimize=ReleaseFast --prefix tmp/release
-scripts/test-performance.sh tmp/release/bin/jsn tmp/performance
+zig build -Doptimize=ReleaseSafe --prefix tmp/release-safe
+scripts/test-performance.sh tmp/release-safe/bin/jsn tmp/performance
 ```
 
 ## Parser check
@@ -74,7 +74,7 @@ One script measures the parser against the published references. It runs locally
 
 | Command | What it checks |
 | --- | --- |
-| `scripts/check-test262-parser.sh tmp/release/bin/jsn tmp/test262-parser` | The parser, with `jsn --parse`, against the Test262 parser tests and the syntax tests of Test262. Each file that must parse must print acorn's exact tree, and each file that must fail must be rejected. |
+| `scripts/check-test262-parser.sh zig-out/bin/jsn tmp/test262-parser` | The parser, with `jsn --parse`, against the Test262 parser tests and the syntax tests of Test262. Each file that must parse must print acorn's exact tree, and each file that must fail must be rejected. |
 
 Its `.md` file gives the commands that install acorn and clone Test262 into `/tmp`. The JavaScript conformance checklist, below, runs the rest of Test262. Node v26, run live by every smoke test, is the reference for every example, and acorn gives the tree of every syntax example, so a difference from either is a bug in jsn. The syntax tests need acorn, which `scripts/install-acorn.sh` installs.
 

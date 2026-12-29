@@ -46,8 +46,9 @@ record_baseline() {
 
 #
 # Returns whether `compiler` is this repository's own debug build, zig-out/bin/jsn, or its
-# release build, tmp/release/bin/jsn, and up to date with the source: built again with the command that
-# made it, it must not change. Says why after `not` when it is not.
+# ReleaseSafe build for the performance tests, tmp/release-safe/bin/jsn, and up to date with the
+# source: built again with the command that made it, it must not change. Says why after `not`
+# when it is not.
 #
 __baseline_compiler_is_current() {
   local repository_root=$1 compiler=$2 not=$3 resolved before after
@@ -57,8 +58,8 @@ __baseline_compiler_is_current() {
     "$repository_root/zig-out/bin/jsn" | "$repository_root/zig-out/bin/jsn.exe")
       build=(zig build)
       ;;
-    "$repository_root/tmp/release/bin/jsn" | "$repository_root/tmp/release/bin/jsn.exe")
-      build=(zig build -Doptimize=ReleaseFast --prefix "$repository_root/tmp/release")
+    "$repository_root/tmp/release-safe/bin/jsn" | "$repository_root/tmp/release-safe/bin/jsn.exe")
+      build=(zig build -Doptimize=ReleaseSafe --prefix "$repository_root/tmp/release-safe")
       ;;
     *)
       echo "$not: the compiler $compiler is not this repository's own build."

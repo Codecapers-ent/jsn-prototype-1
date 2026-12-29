@@ -6,11 +6,11 @@ jsn is finished when every compatibility checklist passes, those of Bun and of t
 
 ## At a glance
 
-jsn passes 50,823 of its 52,392 compatibility checks, or 97.0%. That figure makes the end look closer than it is, because it counts only what the checklists measure. JavaScript, TypeScript and most of Node.js are done by those checks. What is left is mostly large new work: Bun's standard library and the 13 planned features, neither started, and bringing the Node.js code already written into line with node's own source.
+jsn passes 50,823 of its 52,392 compatibility checks on CI's Linux runner, or 97.0%; a run on another machine can count a few more Bun checks, as the Bun row below says. That figure makes the end look closer than it is, because it counts only what the checklists measure. JavaScript, TypeScript and most of Node.js are done by those checks. What is left is mostly large new work: Bun's standard library and the 13 planned features, neither started, and bringing the Node.js code already written into line with node's own source.
 
 | Part | Left | Size | The list |
 | --- | --- | --- | --- |
-| [Bun's standard library](#buns-standard-library) | All 1,460 checks | Very large | [bun.md](bun.md) |
+| [Bun's standard library](#buns-standard-library) | All of its checks: 1,460 on CI's Linux runner and 1,464 on the development machine and a Mac, since the checklist leaves out the names Bun itself does not give a running program on that machine, 61 on CI's runner and 57 on the others | Very large | [bun.md](bun.md) |
 | [Planned features](#planned-features) | All 13 | Very large | [future-features.md](future-features.md) |
 | [Top npm packages](#top-npm-packages) | All 11, and their checklist | Large | below |
 | [Faithful ports](#faithful-ports) | 96 of 171 items, and the list still grows | Very large | [faithful-port-audit.md](faithful-port-audit.md) |

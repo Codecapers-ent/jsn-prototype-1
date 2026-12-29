@@ -4026,6 +4026,32 @@ pub fn environment_at(platform: *const Platform, index: u32, buffer: []u8) ?[]u8
 }
 
 //
+// Calls `visitor.visit(entry)` with each environment entry environment_at reports, in its
+// order, the whole "NAME=value" text in WTF-8 written into `buffer`, until a visit returns
+// false; an entry that does not fit is passed over. `visitor` is a pointer to a value with a
+// `visit(self, entry: []const u8) bool` method. Linux reads every entry in one pass, because
+// its environment_at looks again at the entries before an index to find it; macOS and
+// Windows go through environment_at, which costs little there.
+//
+pub fn environment_each(platform: *const Platform, buffer: []u8, visitor: anytype) void {
+    switch (platform.os) {
+        .linux => {
+            platform_linux.environment_each(platform.environment, buffer, visitor);
+        },
+        .macos, .windows => {
+            const count = environment_count(platform);
+            var index: u32 = 0;
+            while (index < count) : (index += 1) {
+                const entry = environment_at(platform, index, buffer) orelse continue;
+                if (!visitor.visit(entry)) {
+                    return;
+                }
+            }
+        },
+    }
+}
+
+//
 // Sets environment variable `name` to `value`, or removes it when `value` is null, for
 // process.env assignment and delete. Returns whether the system accepted the change. On
 // macOS and Windows the live environment changes, so a child process would see it. On

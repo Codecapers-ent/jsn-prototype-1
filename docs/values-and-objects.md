@@ -116,7 +116,8 @@ The words a class adds must be values, raw heap pointers or integers, so the col
 
 An array keeps its length in its own word and its elements in a value array, with the empty value for holes, while every element is a plain writable, enumerable and configurable data property.
 
-- **Going sparse.** Defining an element with other attributes or an accessor, or writing an index more than 1024 past the elements' capacity, moves every element into the property table as an index key and clears `dense_elements`. The ordinary algorithms then handle them, and the array never goes back.
+- **Going sparse.** Defining an element with other attributes or an accessor, or writing an index more than 1024 past the elements' capacity, moves every element into the property table as an index key and clears `dense_elements`. The ordinary algorithms then handle them, and the array never goes back. Setting the length, as `a.length = n` and `new Array(n)` do, moves them only past `dense_length_max`, 100,000, the largest V8 keeps fast elements for in `new Array(n)`: below it the new length is holes in the value array.
+- **Filling holes.** `set_element_fast` writes a hole in place when the array is extensible and neither `Array.prototype` nor `Object.prototype` has the index, which is what OrdinarySet then does: it finds no property to call or refuse and defines the element with the default attributes. So `new Array(10000).fill(7)` writes 10,000 elements, where it added 10,000 index keys to the property table before, about 30 times slower on a debug build.
 - **length.** Setting `length` follows ArraySetLength: it truncates the elements, stops at the first element it can't delete, and makes `length` read-only when asked.
 - **Value arrays.** `value-array.zig` cells hold a capacity and that many values. The owner keeps the count in use, and the unused values stay `undefined` because the collector traces up to the capacity.
 

@@ -3,13 +3,13 @@
 Runs every performance test, one at a time, with the given compiler, saves each one's output to a log and writes an overview of the results. The performance tests are the `scripts/perf-*.sh` scripts other than `perf-test-lib.sh`, so a new test is picked up without changing this script. Each test runs with `bash`, so a script that lost its executable bit in a push still runs. [docs/performance.md](../docs/performance.md) lists the tests and their targets.
 
 ```sh
-zig build -Doptimize=ReleaseFast --prefix tmp/release
-scripts/test-performance.sh tmp/release/bin/jsn tmp/performance
+zig build -Doptimize=ReleaseSafe --prefix tmp/release-safe
+scripts/test-performance.sh tmp/release-safe/bin/jsn tmp/performance
 ```
 
 | Argument | Required | What it does |
 | --- | --- | --- |
-| `<compiler>` | Yes | The path of the jsn compiler to test. The targets are for a compiler built with `-Doptimize=ReleaseFast`. |
+| `<compiler>` | Yes | The path of the jsn compiler to test. The targets are for a compiler built with `-Doptimize=ReleaseSafe`. |
 | `<log-directory>` | Yes | The directory to write each test's log and the results file to. It is made if it does not exist. |
 | `<test-to-skip>...` | No | The names of tests to leave out, such as `perf-parallel-scaling`. A skipped test is not run and is not in the overview. CI leaves out `perf-parallel-scaling`. |
 

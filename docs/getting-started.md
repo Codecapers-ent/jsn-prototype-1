@@ -16,7 +16,7 @@ jsn runs on Linux and macOS, on x86_64 and 64-bit Arm, and on Windows on x86_64.
 ```sh
 git clone https://github.com/codecapers-ent/jsn-prototype-1.git
 cd jsn-prototype-1
-zig build -Doptimize=ReleaseFast
+zig build
 ```
 
 The compiler is now `zig-out/bin/jsn`, or `zig-out\bin\jsn.exe` on Windows. It is one file that needs nothing beside it, so to install it, copy it to a folder on your `PATH`:

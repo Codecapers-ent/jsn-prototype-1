@@ -425,3 +425,36 @@ test "repeat_deep lists every end of an iteration in the order the child prefers
     input[400] = 'b';
     try match_from(units("(?<=^(?:a|aa)*)b"), &input, .{}, 400, &.{ 400, 401 });
 }
+
+test "a class whose ranges are in order is searched by halves, and others one by one, alike" {
+    const u: engine.Flags = .{ .unicode = true };
+    // \p{L} comes from a sorted table, and its complement too; [z-za-b] is out of order.
+    try testing.expect(try unicode_match("^\\p{L}+$", "aZéЖ中", u));
+    try testing.expect(!try unicode_match("^\\p{L}+$", "ab1", u));
+    try testing.expect(try unicode_match("^\\P{L}+$", "1-😀", u));
+    try testing.expect(try unicode_match("^[z-za-b]+$", "abz", .{}));
+    try testing.expect(!try unicode_match("^[z-za-b]+$", "abc", .{}));
+    try testing.expect(try unicode_match("^[a-cx-z]+$", "acxz", .{}));
+    try testing.expect(!try unicode_match("^[a-cx-z]+$", "d", .{}));
+    try testing.expect(try unicode_match("^[^a-cx-z]+$", "dw", .{}));
+}
+
+test "ranges_sorted is true only for ranges in order that do not overlap" {
+    var message: []const u8 = "";
+    var program = try engine.compile(testing.allocator, units("[a-cx-z][z-za-b][a-dc-e][]"), .{}, &message);
+    defer program.deinit(testing.allocator);
+    var sorted_count: usize = 0;
+    var unsorted_count: usize = 0;
+    for (program.nodes.items) |node| {
+        switch (node) {
+            .class => |class| {
+                try testing.expectEqual(class.sorted, engine.ranges_sorted(&program, class.ranges));
+                if (class.sorted) sorted_count += 1 else unsorted_count += 1;
+            },
+            else => {},
+        }
+    }
+    // [a-cx-z] and the empty class are in order; [z-za-b] and [a-dc-e] are not.
+    try testing.expectEqual(@as(usize, 2), sorted_count);
+    try testing.expectEqual(@as(usize, 2), unsorted_count);
+}

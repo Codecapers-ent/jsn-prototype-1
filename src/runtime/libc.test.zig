@@ -99,3 +99,14 @@ test "log2 gives exact powers of two, the special values and results within an u
         try testing.expect(@abs(ours_bits - host_bits) <= 1);
     }
 }
+
+test "__fpclassifyl classifies a long double as musl's does" {
+    try testing.expectEqual(libc.FP_ZERO, libc.__fpclassifyl(0.0));
+    try testing.expectEqual(libc.FP_ZERO, libc.__fpclassifyl(-0.0));
+    try testing.expectEqual(libc.FP_NORMAL, libc.__fpclassifyl(1.5));
+    try testing.expectEqual(libc.FP_NORMAL, libc.__fpclassifyl(-1.0e300));
+    try testing.expectEqual(libc.FP_INFINITE, libc.__fpclassifyl(std.math.inf(c_longdouble)));
+    try testing.expectEqual(libc.FP_INFINITE, libc.__fpclassifyl(-std.math.inf(c_longdouble)));
+    try testing.expectEqual(libc.FP_NAN, libc.__fpclassifyl(std.math.nan(c_longdouble)));
+    try testing.expectEqual(libc.FP_SUBNORMAL, libc.__fpclassifyl(std.math.floatTrueMin(c_longdouble)));
+}
