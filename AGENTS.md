@@ -55,6 +55,10 @@ The maintainer's rule, 30 December 2026: "No other branches are allowed ever." E
 
 The maintainer's rules, 30 December 2026: "No separate copies are allowed." and "You have one local clone. All changes are committed to main." Work in one local clone of the repository, on its branch named main, and commit every change there. Don't make a second clone, a git worktree or any other copy of the repository to work in, build in or test in.
 
+## No patch files
+
+The maintainer's rule, 30 December 2026: "Making patch files is banned." Never make a patch file, for any reason: no `git diff` or `git format-patch` written to a file, no `.patch` or `.diff` file and no bundle or archive of changes. Unfinished work stays as uncommitted edits in the one clone.
+
 ## Commit messages
 
 Title every commit by what it changes, like "Bound the parameters of a generator or async generator at its call". Never put a batch name or number in a commit message.
