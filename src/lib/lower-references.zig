@@ -168,7 +168,7 @@ pub fn evaluate_reference(
     const fields = data.member_expression;
     const object = new_slot(function);
     const key = new_slot(function);
-    const is_super = try lower_expressions.lower_member_parts(gpa, function, fields, object, key);
+    const is_super = try lower_expressions.lower_member_parts(gpa, function, fields, object, key, false);
     var kind: MemberKind = .ordinary;
     if (is_super) {
         kind = .super;
@@ -598,6 +598,7 @@ pub fn lower_delete(
                 fields,
                 object,
                 key,
+                false,
             );
             if (is_super) {
                 try lower_context.throw_with_message(

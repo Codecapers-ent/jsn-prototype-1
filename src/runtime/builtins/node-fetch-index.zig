@@ -202,8 +202,10 @@ pub fn create_fetch(rt: *Runtime, state: Value) Thrown!Value {
     node_shared.define_kept_method(rt, prototype, "abort", fetch_abort, 1, state, false, @src());
     const performance = try node_shared.read_global(rt, "performance");
     node_shared.state_set(rt, state, "markResourceTiming", try get(rt, performance, "markResourceTiming"));
-    const made = node_shared.make_plain_function(rt, global_fetch, "fetch", 1, state);
-    node_shared.state_set(rt, state, "fetch", made);
+    // fetch's code is kept only when something names it (node_shared.make_kept_function,
+    // docs/tree-shaking.md), so its name is a label here.
+    const made = node_shared.make_kept_function(rt, "fetch", &.{"fetch"}, global_fetch, 1, state, @src());
+    node_shared.state_set(rt, state, runtime_state.label("fetch"), made);
     return made;
 }
 

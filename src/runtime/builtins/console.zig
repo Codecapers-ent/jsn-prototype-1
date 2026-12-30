@@ -133,19 +133,20 @@ pub fn install(rt: *Runtime) void {
 // Makes the state every console shares: the symbols Node keys a console's counts,
 // colour mode and group indentation by, the Map of each console's inspect options, and
 // the Console class and global console once they exist. It lives in an intrinsic, where
-// JavaScript code cannot reach it.
+// JavaScript code cannot reach it. The Map of inspect options is made by the first console
+// made with inspect options (register_inspect_options), so a program that makes none holds
+// no Map built-ins for it. The name "countsSymbol" is a label here: the code that reads a
+// console's counts names it, which keeps the code that makes the counts Map (counts_member).
 //
 pub fn make_state(rt: *Runtime) Value {
     const state = object.create_object(rt, value_module.null_value);
     assert(value_module.is_object(state));
-    state_set(rt, state, "countsSymbol", make_symbol(rt, "counts"));
+    state_set(rt, state, runtime_state.label("countsSymbol"), make_symbol(rt, "counts"));
     state_set(rt, state, "colorModeSymbol", make_symbol(rt, "kColorMode"));
     state_set(rt, state, "isConsoleSymbol", make_symbol(rt, "kIsConsole"));
     state_set(rt, state, "indentWidthSymbol", make_symbol(rt, "kGroupIndentWidth"));
     state_set(rt, state, "indentationSymbol", make_symbol(rt, "kGroupIndentationString"));
-    const options_map = make_map(rt);
-    assert(value_module.is_object(options_map));
-    state_set(rt, state, "inspectOptionsMap", options_map);
+    state_set(rt, state, "inspectOptionsMap", undefined_value);
     state_set(rt, state, "warningHintShown", value_module.false_value);
     return state;
 }
@@ -196,10 +197,12 @@ pub fn create_console_class(rt: *Runtime, state: Value) Value {
     assert(value_module.is_object(state));
     const prototype = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
     assert(value_module.is_object(prototype));
+    // The constructor's code is kept only when something names Console, as a method's is, since
+    // only console.Console and node:console's Console reach it (define.kept_code).
     const constructor = function.create_native_function(
         rt,
-        define.native_code(console_constructor),
-        define.key_of(rt, "Console"),
+        define.kept_code("Console", console_constructor, @src()),
+        define.key_of(rt, runtime_state.label("Console")),
         1,
         .{ .constructor = true },
     );
@@ -297,14 +300,80 @@ pub fn create_console_object(rt: *Runtime, state: Value, options: ConsoleOptions
             define.key_of(rt, "_ignoreErrors"),
             value_module.from_boolean(options.ignore_errors),
         );
-        define_hidden(rt, made, define.key_of(rt, "_times"), make_map(rt));
+        define_times(rt, made);
     }
     define_console_symbols(rt, state, made, options);
-    if (options.inspect_options != undefined_value) {
-        const map = state_get(rt, state, "inspectOptionsMap") catch unreachable;
-        _ = call_method(rt, map, "set", &.{ made, options.inspect_options }) catch unreachable;
-    }
     return made;
+}
+
+//
+// Records the inspect options of a console the Console constructor made, in the Map of every
+// console's inspect options, which the first console with options makes.
+//
+pub fn register_inspect_options(rt: *Runtime, state: Value, made: Value, inspect_options: Value) void {
+    assert(value_module.is_object(made));
+    assert(inspect_options != undefined_value);
+    var map = state_get(rt, state, "inspectOptionsMap") catch unreachable;
+    if (map == undefined_value) {
+        map = make_map(rt);
+        state_set(rt, state, "inspectOptionsMap", map);
+    }
+    _ = call_method(rt, map, "set", &.{ made, inspect_options }) catch unreachable;
+}
+
+//
+// The code that makes a console's timers Map, kept when something names _times, as the timer
+// methods do through times_of and a program does by reading console._times: a slot of the member
+// _times (define.member), so a program that names neither holds no Map built-ins for it. Its
+// body is not a method; define_times calls the code itself.
+//
+fn times_member() type {
+    return define.member("_times", make_map_body, @src());
+}
+
+//
+// The code that makes a console's counts Map, kept when something names countsSymbol, as
+// console.count and console.countReset do through counts_of: a slot of that name, as
+// times_member is.
+//
+fn counts_member() type {
+    return define.member("countsSymbol", make_map_body, @src());
+}
+
+//
+// Makes an empty Map, as times_member's and counts_member's code.
+//
+fn make_map_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = call;
+    return make_map(rt);
+}
+
+//
+// The Map that `Member`'s code makes, or null when the linker left the code out: then nothing
+// in the program reads the property the Map would be the value of, since nothing names it and
+// nothing lists keys, which would keep the code (docs/tree-shaking.md).
+//
+fn kept_map(rt: *Runtime, comptime Member: type) ?Value {
+    const code = define.member_code(Member) orelse return null;
+    const made = code(rt, undefined_value, undefined_value, 0, &[_]Value{}, undefined_value);
+    assert(value_module.is_object(made));
+    return made;
+}
+
+//
+// Defines a console's hidden _times property, the Map of its timers. When the code that makes
+// the Map was left out, nothing reads the property, so it holds undefined, or in the test version
+// of the runtime a stand-in that stops a program reading it (define.define_left_out).
+//
+pub fn define_times(rt: *Runtime, made: Value) void {
+    const key = define.key_of(rt, runtime_state.label("_times"));
+    if (kept_map(rt, times_member())) |map| {
+        define_hidden(rt, made, key, map);
+    } else if (define.check_left_out) {
+        define.define_left_out(rt, made, key);
+    } else {
+        define_hidden(rt, made, key, undefined_value);
+    }
 }
 
 //
@@ -322,10 +391,10 @@ pub fn define_global_console_tail(
     assert(options.is_global);
     define_error_handlers(rt, made);
     define_hidden(rt, made, define.key_of(rt, "_ignoreErrors"), value_module.true_value);
-    define_hidden(rt, made, define.key_of(rt, "_times"), make_map(rt));
+    define_times(rt, made);
     const console_class = state_get(rt, state, "consoleClass") catch unreachable;
     assert(object.is_callable(console_class));
-    define_enumerable(rt, made, "Console", console_class);
+    define_enumerable(rt, made, runtime_state.label("Console"), console_class);
     define_bound_method(rt, made, "profile", console_profile, 0);
     define_bound_method(rt, made, "profileEnd", console_profile, 0);
     define_bound_method(rt, made, "timeStamp", console_profile, 0);
@@ -422,8 +491,15 @@ pub fn define_console_symbols(
     if (options.is_global) {
         define_global_console_symbols(rt, made);
     }
-    const counts = state_get(rt, state, "countsSymbol") catch unreachable;
-    define_hidden(rt, made, counts, make_map(rt));
+    // The counts Map, under its symbol: as define_times does for _times.
+    const counts = state_get(rt, state, runtime_state.label("countsSymbol")) catch unreachable;
+    if (kept_map(rt, counts_member())) |map| {
+        define_hidden(rt, made, counts, map);
+    } else if (define.check_left_out) {
+        define.define_left_out(rt, made, counts);
+    } else {
+        define_hidden(rt, made, counts, undefined_value);
+    }
     const color_mode = state_get(rt, state, "colorModeSymbol") catch unreachable;
     define_hidden(rt, made, color_mode, options.color_mode);
     const is_console = state_get(rt, state, "isConsoleSymbol") catch unreachable;
@@ -578,7 +654,7 @@ pub fn console_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         const console_class = try state_get(rt, state, "consoleClass");
         prototype = try property_of(rt, console_class, "prototype");
     }
-    return create_console_object(rt, state, .{
+    const made = create_console_object(rt, state, .{
         .prototype = prototype,
         .stdout = stdout,
         .stderr = stderr,
@@ -588,6 +664,10 @@ pub fn console_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         .inspect_options = inspect_options,
         .is_global = false,
     });
+    if (inspect_options != undefined_value) {
+        register_inspect_options(rt, state, made, inspect_options);
+    }
+    return made;
 }
 
 //
@@ -865,6 +945,8 @@ pub fn inspect_options_of(rt: *Runtime, instance: Value) Thrown!Value {
     assert(value_module.is_object(instance));
     const state = shared_state(rt);
     const map = try state_get(rt, state, "inspectOptionsMap");
+    // No console has been made with inspect options yet.
+    if (map == undefined_value) return undefined_value;
     return call_method(rt, map, "get", &.{instance});
 }
 

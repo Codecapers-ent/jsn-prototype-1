@@ -523,20 +523,23 @@ pub fn define_process_value_with_attributes(
 // Defines one of the process's methods: a plain function with node's name and length
 // for it, holding the shared state, writable, enumerable and configurable. Gives the
 // function back for the methods that hold another function, such as hrtime.bigint.
+// The executable keeps the method's code only when the program or kept runtime code
+// names it by `name`, the property it is reached by, and defining it names nothing, so
+// both names are labels here (node_shared.make_kept_function, docs/tree-shaking.md).
 //
-pub fn define_process_function(
+pub inline fn define_process_function(
     rt: *Runtime,
     state: Value,
     process: Value,
-    name: []const u8,
+    comptime name: []const u8,
     comptime body: define.NativeBody,
-    function_name: []const u8,
+    comptime function_name: []const u8,
     length: u32,
 ) Value {
-    assert(name.len > 0);
+    comptime assert(name.len > 0);
     assert(value_module.is_object(process));
-    const made = node_shared.make_plain_function(rt, body, function_name, length, state);
-    define_process_value(rt, process, name, made);
+    const made = node_shared.make_kept_function(rt, function_name, &.{name}, body, length, state, @src());
+    define_process_value(rt, process, runtime_state.label(name), made);
     assert(object.is_callable(made));
     return made;
 }
@@ -663,8 +666,8 @@ pub fn define_process_properties(rt: *Runtime, state: Value, process: Value) Thr
         "memoryUsage",
         0,
     );
-    const rss = node_shared.make_plain_function(rt, memory_usage_rss, "rss", 0, state);
-    try node_shared.set_property(rt, memory_usage, "rss", rss);
+    const rss = node_shared.make_kept_function(rt, "rss", &.{"rss"}, memory_usage_rss, 0, state, @src());
+    try node_shared.set_property(rt, memory_usage, runtime_state.label("rss"), rss);
     _ = define_process_function(
         rt,
         state,
@@ -709,8 +712,8 @@ pub fn define_process_properties(rt: *Runtime, state: Value, process: Value) Thr
     const hrtime = define_process_function(
         rt, state, process, "hrtime", process_hrtime, "hrtime", 1,
     );
-    const bigint = node_shared.make_plain_function(rt, hrtime_bigint, "bigint", 0, state);
-    try node_shared.set_property(rt, hrtime, "bigint", bigint);
+    const bigint = node_shared.make_kept_function(rt, "bigint", &.{"bigint"}, hrtime_bigint, 0, state, @src());
+    try node_shared.set_property(rt, hrtime, runtime_state.label("bigint"), bigint);
     _ = define_process_function(rt, state, process, "openStdin", process_open_stdin, "", 0);
     if (rt.platform.os != .windows) {
         _ = define_process_function(rt, state, process, "getuid", process_getuid, "getuid", 0);
@@ -3853,10 +3856,11 @@ pub fn make_report(rt: *Runtime, state: Value) Thrown!Value {
     }
     node_shared.state_set(rt, state, "reportSequence", value_module.from_number(0));
     const report = object.create_plain_object(rt);
-    const write_report = node_shared.make_plain_function(rt, report_write, "writeReport", 2, state);
-    node_shared.define_data(rt, report, "writeReport", write_report, attribute.default_data);
-    const get_report = node_shared.make_plain_function(rt, report_get, "getReport", 1, state);
-    node_shared.define_data(rt, report, "getReport", get_report, attribute.default_data);
+    // Kept only when something names them (node_shared.make_kept_function).
+    const write_report = node_shared.make_kept_function(rt, "writeReport", &.{"writeReport"}, report_write, 2, state, @src());
+    node_shared.define_data(rt, report, runtime_state.label("writeReport"), write_report, attribute.default_data);
+    const get_report = node_shared.make_kept_function(rt, "getReport", &.{"getReport"}, report_get, 1, state, @src());
+    node_shared.define_data(rt, report, runtime_state.label("getReport"), get_report, attribute.default_data);
     for (defaults) |setting| {
         define_report_setting(rt, state, report, setting.name);
     }

@@ -208,6 +208,8 @@ test "destroy queue drains in order and reports work queued while draining" {
     async_context.queue_destroy(rt, 10);
     async_context.queue_destroy(rt, 11);
     try testing.expect(async_context.destroy_queued(rt));
+    // The queue is the runtime's own list, which needs no Array.prototype.
+    try testing.expectEqual(value_module.null_value, try object.get_prototype_of(rt, rt.async_destroy_queue));
     try testing.expect(async_context.drain_destroy(rt));
     try testing.expect(!async_context.destroy_queued(rt));
     try testing.expect(

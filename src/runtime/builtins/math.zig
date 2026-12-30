@@ -54,8 +54,10 @@ pub const UnaryOperation = fn (x: f64) f64;
 pub fn install(rt: *Runtime) void {
     const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
     const math = object.create_object(rt, object_prototype);
-    for (constants) |constant| {
-        define.define_value(rt, math, constant.name, value_module.from_number(constant.number), 0);
+    // Unrolled, so each constant is a value of its own that the linker keeps only when it is
+    // named, with its name kept apart from the runtime's strings.
+    inline for (constants) |constant| {
+        define.member_value(rt, math, constant.name, value_module.from_number(constant.number), 0, @src());
     }
     define.define_string_tag(rt, math, "Math");
     define.method(rt, math, "abs", unary(abs), 1, @src());

@@ -219,9 +219,10 @@ pub fn info_of(rt: *Runtime, index: u64) *const program_info.ModuleInfo {
 //
 pub fn call_module_function(rt: *Runtime, info_address: u64) Thrown!Value {
     const info = program_info.function_info_at(info_address);
-    // A module body is a plain or an async function, so no generator's built-ins come in here.
+    // A module body is a plain or an async function, so no generator's built-ins come in here,
+    // and the program never sees it, so an async one needs no %AsyncFunction.prototype%.
     const callee = if (function.closure_group_of(function_info_module.kind_of(info)) == .async_function)
-        function.create_closure(rt, info, 0, undefined_value, .async_function)
+        function.coroutine_calls().create_async_module_closure(rt, info)
     else
         function.create_closure(rt, info, 0, undefined_value, .plain);
     return function.call_function(rt, callee, undefined_value, &.{});
@@ -382,7 +383,9 @@ pub fn inner_module_evaluation(rt: *Runtime, index: u64, stack: *std.ArrayList(u
         record.async_evaluation_order = table.next_async_order;
         table.next_async_order += 1;
         if (record.pending_async_dependencies == 0) {
-            try execute_async_module(rt, index);
+            // Only a graph with top-level await gets here, and its code keeps the coroutine
+            // functions (function.coroutines).
+            try function.coroutine_calls().execute_async_module(rt, index);
         }
     } else {
         _ = try call_module_function(rt, info_of(rt, index).body_info);

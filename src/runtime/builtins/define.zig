@@ -146,12 +146,85 @@ pub inline fn method(
     length: u32,
     comptime place: std.builtin.SourceLocation,
 ) void {
-    const Member = member(name, body, place);
+    if (builtin.is_test) assert_not_held(rt, target);
+    define_member_method(rt, target, member(name, body, place), length);
+}
+
+//
+// Defines a method on the object `holder` names, as `method` does, with its slot marked as one
+// of that object's, so a program that asks whether an object of its own has a key worked out as
+// it runs, whose prototype chain holds that object, keeps it (docs/tree-shaking.md).
+//
+pub inline fn held_method(
+    rt: *Runtime,
+    target: Value,
+    comptime holder: Holder,
+    comptime name: []const u8,
+    comptime body: NativeBody,
+    length: u32,
+    comptime place: std.builtin.SourceLocation,
+) void {
+    if (builtin.is_test) assert(target == rt.intrinsics[@intFromEnum(holder_intrinsic(holder))]);
+    define_member_method(rt, target, held_member(name, body, place, holder), length);
+}
+
+//
+// Defines the method of `Member`, a type `member` returns, when the executable holds it, as
+// `method` does.
+//
+inline fn define_member_method(rt: *Runtime, target: Value, comptime Member: type, length: u32) void {
     const slot: *const volatile ?CompiledFunction = &Member.slot;
+    const text_slot: *const volatile ?[*]const u8 = &Member.text_slot;
+    // Both are kept together when the method is named; code kept for another reason, with its
+    // name left out, belongs to a method nothing names.
     if (slot.*) |code| {
-        define_method_code(rt, target, &Member.text, code, length);
-    } else if (check_left_out) {
-        define_left_out(rt, target, key_of(rt, &Member.text));
+        if (text_slot.*) |text| {
+            define_method_code(rt, target, text[0..Member.text.len], code, length);
+            return;
+        }
+    }
+    if (check_left_out) define_left_out(rt, target, key_of(rt, &Member.text));
+}
+
+//
+// The built-in objects whose members the linker can keep as a set (`held_method`): the
+// prototypes of the objects and arrays a program makes. Their names follow an `@` at the end of
+// each member slot's section name (src/lib/runtime-shake.zig).
+//
+pub const Holder = enum {
+    //
+    // Object.prototype.
+    //
+    object_prototype,
+
+    //
+    // Array.prototype.
+    //
+    array_prototype,
+};
+
+//
+// The intrinsic each holder is.
+//
+fn holder_intrinsic(comptime holder: Holder) runtime_state.Intrinsic {
+    return switch (holder) {
+        .object_prototype => .object_prototype,
+        .array_prototype => .array_prototype,
+    };
+}
+
+//
+// Stops a unit test that defines a member that may be left out on a holder's object without
+// naming the holder, which would let the linker leave it out of a program that asks whether one
+// of its own objects has a key worked out as it runs.
+//
+fn assert_not_held(rt: *Runtime, target: Value) void {
+    comptime assert(builtin.is_test);
+    inline for (@typeInfo(Holder).@"enum".fields) |field| {
+        const intrinsic = holder_intrinsic(@enumFromInt(field.value));
+        if (target == rt.intrinsics[@intFromEnum(intrinsic)]) {
+            @panic("A member that may be left out of " ++ field.name ++ " must name it as its holder (define.held_method).");
+        }
     }
 }
 
@@ -189,18 +262,46 @@ fn left_out_member_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 // it, tells apart from other methods of that name: its slot and its name's text.
 //
 pub fn member(comptime name: []const u8, comptime body: NativeBody, comptime place: std.builtin.SourceLocation) type {
+    return held_member(name, body, place, null);
+}
+
+//
+// member for a method on the object `holder` names, or on another object when it is null.
+//
+pub fn held_member(
+    comptime name: []const u8,
+    comptime body: NativeBody,
+    comptime place: std.builtin.SourceLocation,
+    comptime holder: ?Holder,
+) type {
     return struct {
+        //
+        // The section of the slots, worked out here rather than in the function, so each
+        // member's comptime work counts against its own evaluation quota, not that of the
+        // function that defines many members.
+        //
+        const section = member_slot_section(name, std.fmt.comptimePrint("{s}:{d}:{d}", .{ place.file, place.line, place.column }), holder);
+
         //
         // The method's code, or null when the linker left it out.
         //
         // A var, so the compiler cannot read the value it starts with in place of the slot.
-        pub var slot: ?CompiledFunction linksection(member_slot_section(name, std.fmt.comptimePrint("{s}:{d}:{d}", .{ place.file, place.line, place.column }))) = native_code(body);
+        pub var slot: ?CompiledFunction linksection(section) = native_code(body);
+
+        //
+        // The address of the method's name, or null when the linker left the name out, in the
+        // slot's section, so the executable holds the name only when it holds the method, when
+        // the method is defined through it (define_member_method). Code that defines the method
+        // whether or not it is kept, as the console's do, reads `text` itself.
+        //
+        // A var, as `slot` is.
+        pub var text_slot: ?[*]const u8 linksection(section) = &text;
 
         //
         // The method's name, in a section of its own rather than among the runtime's strings,
         // since a reference to a string of a method's name keeps the method.
         //
-        pub const text: [name.len]u8 linksection(member_text_section) = name[0..name.len].*;
+        pub const text: [name.len]u8 linksection(member_text_section(name)) = name[0..name.len].*;
     };
 }
 
@@ -212,10 +313,82 @@ pub fn member(comptime name: []const u8, comptime body: NativeBody, comptime pla
 // since nothing names the function (docs/tree-shaking.md).
 //
 pub inline fn kept_code(comptime name: []const u8, comptime body: NativeBody, comptime place: std.builtin.SourceLocation) CompiledFunction {
-    const Member = member(name, body, place);
-    const slot: *const volatile ?CompiledFunction = &Member.slot;
-    return slot.* orelse native_code(left_out_body);
+    return kept_code_of_names(&.{name}, body, place);
 }
+
+//
+// kept_code for a function that can be reached by each of `names`, such as one a module exports
+// under one name and stores on an object under another: the code of `body` when the linker keeps
+// it under any of them, or under listed_functions_name, and otherwise code that throws. Each name
+// has a slot of its own, so a lookup by any of them keeps the code.
+//
+pub inline fn kept_code_of_names(comptime names: []const []const u8, comptime body: NativeBody, comptime place: std.builtin.SourceLocation) CompiledFunction {
+    comptime assert(names.len > 0);
+    inline for (names) |name| {
+        if (member_code(member(name, body, place))) |code| return code;
+    }
+    return member_code(member(listed_functions_name, body, place)) orelse native_code(left_out_body);
+}
+
+//
+// The code of each of `bodies`, a tuple of NativeBody functions, kept together as one bundle when the linker keeps it under any
+// of `names` or under listed_functions_name, as kept_code_of_names keeps one function, and
+// otherwise code that throws for each. For a class whose methods can be reached only through
+// an instance, which only its constructor makes, so its constructor and methods are kept
+// exactly when something names the class: the bundle's slot holds the address of a table of
+// their code, and keeping the table keeps them all.
+//
+pub inline fn kept_codes_of_names(
+    comptime names: []const []const u8,
+    comptime bodies: anytype,
+    comptime place: std.builtin.SourceLocation,
+) [bodies.len]CompiledFunction {
+    comptime assert(names.len > 0);
+    const Bundle = struct {
+        //
+        // The code of every body, in an ordinary section, which the slots below point at.
+        //
+        const table: [bodies.len]CompiledFunction = blk: {
+            var made: [bodies.len]CompiledFunction = undefined;
+            for (0..bodies.len) |index| made[index] = native_code(bodies[index]);
+            break :blk made;
+        };
+    };
+    inline for (names ++ [_][]const u8{listed_functions_name}) |name| {
+        const Slot = bundle_slot(name, bodies.len, &Bundle.table, place);
+        const slot: *const volatile ?*const [bodies.len]CompiledFunction = &Slot.slot;
+        if (slot.*) |codes| return codes.*;
+    }
+    return [_]CompiledFunction{native_code(left_out_body)} ** bodies.len;
+}
+
+//
+// The slot of a bundle of `count` functions' code, `table`, under `name`, which `place` tells
+// apart from other bundles of that name, for kept_codes_of_names: a member slot, as `member`
+// makes, whose target is the table rather than one function's code.
+//
+fn bundle_slot(
+    comptime name: []const u8,
+    comptime count: usize,
+    comptime table: *const [count]CompiledFunction,
+    comptime place: std.builtin.SourceLocation,
+) type {
+    return struct {
+        //
+        // The table, or null when the linker left the bundle out.
+        //
+        // A var, so the compiler cannot read the value it starts with in place of the slot.
+        pub var slot: ?*const [count]CompiledFunction linksection(member_slot_section(name, std.fmt.comptimePrint("{s}:{d}:{d}:bundle", .{ place.file, place.line, place.column }), null)) = table;
+    };
+}
+
+//
+// The name under which the linker also keeps every Node.js module function that kept_code and
+// kept_code_of_names give the code of, for a program that names `values` or `entries`: through
+// Object.values and Object.entries a program can call a module's functions without naming any
+// of them (linker.zig's listed_functions_name holds the same text).
+//
+pub const listed_functions_name = "jsn-listed-functions";
 
 //
 // The code of `Member`, a type `member` returns, when the executable holds it, and otherwise
@@ -248,19 +421,31 @@ pub fn accessor_member(
 ) type {
     return struct {
         //
+        // The section of the slots, as held_member's.
+        //
+        const section = member_slot_section(name, std.fmt.comptimePrint("{s}:{d}:{d}", .{ place.file, place.line, place.column }), null);
+
+        //
         // The getter's code and the setter's, each null when the linker left the accessor out
         // or it has no setter.
         //
         // A var, so the compiler cannot read the values it starts with in place of the slot.
-        pub var slot: [2]?CompiledFunction linksection(member_slot_section(name, std.fmt.comptimePrint("{s}:{d}:{d}", .{ place.file, place.line, place.column }))) = .{
+        pub var slot: [2]?CompiledFunction linksection(section) = .{
             native_code(getter),
             if (setter) |body| native_code(body) else null,
         };
 
         //
+        // The address of the accessor's name, or null when the linker left it out, as a
+        // method's (`held_member`).
+        //
+        // A var, as `slot` is.
+        pub var text_slot: ?[*]const u8 linksection(section) = &text;
+
+        //
         // The accessor's name, apart from the runtime's strings, as a method's is.
         //
-        pub const text: [name.len]u8 linksection(member_text_section) = name[0..name.len].*;
+        pub const text: [name.len]u8 linksection(member_text_section(name)) = name[0..name.len].*;
     };
 }
 
@@ -278,14 +463,18 @@ pub inline fn accessor(
     comptime setter: ?NativeBody,
     comptime place: std.builtin.SourceLocation,
 ) void {
+    if (builtin.is_test) assert_not_held(rt, target);
     const Member = accessor_member(name, getter, setter, place);
     const slot: *const volatile [2]?CompiledFunction = &Member.slot;
+    const text_slot: *const volatile ?[*]const u8 = &Member.text_slot;
     const codes = slot.*;
-    const getter_code = codes[0] orelse {
-        if (check_left_out) define_left_out(rt, target, key_of(rt, &Member.text));
-        return;
-    };
-    define_accessor_code(rt, target, key_of(rt, &Member.text), getter_code, codes[1]);
+    if (codes[0]) |getter_code| {
+        if (text_slot.*) |text| {
+            define_accessor_code(rt, target, key_of(rt, text[0..Member.text.len]), getter_code, codes[1]);
+            return;
+        }
+    }
+    if (check_left_out) define_left_out(rt, target, key_of(rt, &Member.text));
 }
 
 //
@@ -328,12 +517,15 @@ pub const member_slot_prefix = ".data.rel.ro.jsn_weak.member.";
 
 //
 // The section of the slot of the method `name`, which `unique` tells apart from the slots of other
-// methods of that name: member_slot_prefix, the name, a colon and a tag.
+// methods of that name: member_slot_prefix, the name, a colon and a tag, then, for a member of a
+// holder's object, `@` and the holder's name.
 //
-fn member_slot_section(comptime name: []const u8, comptime unique: []const u8) []const u8 {
+fn member_slot_section(comptime name: []const u8, comptime unique: []const u8, comptime holder: ?Holder) []const u8 {
     if (builtin.os.tag == .freestanding) {
         // Each slot in a section of its own, so the linker keeps it only with its own code.
-        return member_slot_prefix ++ name ++ std.fmt.comptimePrint(":{x}", .{std.hash.Wyhash.hash(0, unique)});
+        const tag = std.fmt.comptimePrint(":{x}", .{std.hash.Wyhash.hash(0, unique)});
+        const held = if (holder) |which| "@" ++ @tagName(which) else "";
+        return member_slot_prefix ++ name ++ tag ++ held;
     }
     return switch (builtin.object_format) {
         .macho => "__DATA,__const",
@@ -343,13 +535,18 @@ fn member_slot_section(comptime name: []const u8, comptime unique: []const u8) [
 }
 
 //
-// The section of a method's name.
+// The section of the name `name` of a method or a value: in the runtime package, one for each
+// name, so the executable holds the names of the members it holds and no others, where a
+// section for every name was 8 KB of every program.
 //
-const member_text_section = if (builtin.os.tag == .freestanding) ".rodata.jsn_member_name" else switch (builtin.object_format) {
-    .macho => "__TEXT,__const",
-    .coff => ".rdata",
-    else => ".rodata",
-};
+fn member_text_section(comptime name: []const u8) []const u8 {
+    if (builtin.os.tag == .freestanding) return ".rodata.jsn_member_name." ++ name;
+    return switch (builtin.object_format) {
+        .macho => "__TEXT,__const",
+        .coff => ".rdata",
+        else => ".rodata",
+    };
+}
 
 //
 // A node the packer links to every built-in method (src/pack-runtime.zig): keep_all_members
@@ -359,7 +556,7 @@ const member_text_section = if (builtin.os.tag == .freestanding) ".rodata.jsn_me
 // In a section of its own in the runtime package, so no other constant, such as the marker of a
 // well-known symbol, shares its node.
 //
-export const jsn_members_all: u8 linksection(if (builtin.os.tag == .freestanding) ".rodata.jsn_members_all" else member_text_section) = 0;
+export const jsn_members_all: u8 linksection(if (builtin.os.tag == .freestanding) ".rodata.jsn_members_all" else member_text_section("")) = 0;
 
 //
 // Keeps every built-in method in the runtime package wherever the linker keeps the calling
@@ -415,6 +612,7 @@ pub inline fn symbol_method(
     attributes: u64,
     comptime place: std.builtin.SourceLocation,
 ) void {
+    if (builtin.is_test) assert_not_held(rt, target);
     const Member = member(symbol_member_prefix ++ runtime_state.symbol_name(which), body, place);
     const code = member_code(Member) orelse {
         if (check_left_out) define_left_out(rt, target, runtime_state.well_known_symbol_value(rt, which));
@@ -506,9 +704,125 @@ pub fn accessor_name(rt: *Runtime, key: Value, prefix: []const u8) Value {
 //
 pub inline fn named_value(rt: *Runtime, target: Value, comptime name: []const u8, made: Value, attributes: u64) void {
     const Text = struct {
-        const text: [name.len]u8 linksection(member_text_section) = name[0..name.len].*;
+        const text: [name.len]u8 linksection(member_text_section(name)) = name[0..name.len].*;
     };
     define_value(rt, target, &Text.text, made, attributes);
+}
+
+//
+// The pieces of the value property `name`, which `place`, the call of `member_value` that defines it,
+// tells apart from other members of that name: its slot, which holds the address of its name's
+// text. The slot sits in a member slot section, as a method's does (`member`), so the linker
+// keeps the name, and the slot is not zero, when the program or a kept part of the runtime
+// names the value, or names properties by keys worked out as it runs (docs/tree-shaking.md). A
+// name kept for another member of that name keeps the value too, which defines a value node has.
+//
+pub fn value_member(comptime name: []const u8, comptime place: std.builtin.SourceLocation) type {
+    return struct {
+        //
+        // The address of the value's name, or null when the linker left the value out.
+        //
+        // A var, so the compiler cannot read the value it starts with in place of the slot.
+        pub var slot: ?[*]const u8 linksection(member_slot_section(name, std.fmt.comptimePrint("{s}:{d}:{d}", .{ place.file, place.line, place.column }), null)) = &text;
+
+        //
+        // The value's name, apart from the runtime's strings, as a method's is.
+        //
+        pub const text: [name.len]u8 linksection(member_text_section(name)) = name[0..name.len].*;
+    };
+}
+
+//
+// The name of the value of `Member`, a type `value_member` returns, when the executable holds
+// the value, or null.
+//
+pub inline fn value_name(comptime Member: type) ?[]const u8 {
+    const slot: *const volatile ?[*]const u8 = &Member.slot;
+    const text = slot.* orelse return null;
+    return text[0..Member.text.len];
+}
+
+//
+// Defines a data property named by ASCII text on a built-in object, as define_value does, when
+// the executable holds it, which it does as it holds a method (`method`): only when the program or
+// a kept part of the runtime names it, or names properties by keys worked out as it runs
+// (docs/tree-shaking.md). A value left out is not defined, which only a lookup by its name could
+// see, so only non-enumerable values on objects other than the global object go through it:
+// listing a built-in's enumerable keys, which Object.keys, for...in and printing do without
+// naming them, must find every one, and a global stays defined whatever names the program uses.
+//
+pub inline fn member_value(
+    rt: *Runtime,
+    target: Value,
+    comptime name: []const u8,
+    made: Value,
+    attributes: u64,
+    comptime place: std.builtin.SourceLocation,
+) void {
+    comptime assert(attributes & attribute.enumerable == 0);
+    if (builtin.is_test) assert_not_held(rt, target);
+    const Member = value_member(name, place);
+    if (value_name(Member)) |text| {
+        define_value(rt, target, text, made, attributes);
+    } else if (check_left_out) {
+        define_left_out(rt, target, key_of(rt, &Member.text));
+    }
+}
+
+//
+// The slot of the value `name` that `make` makes, which `place` tells apart from other members
+// of that name. It holds `make`, so the linker keeps the code that makes the value only when it
+// keeps the value, as it keeps a method's code (`member`).
+// `holder` names the object the value is on, when it is a holder's (`held_method`).
+//
+pub fn made_value_member(
+    comptime name: []const u8,
+    comptime make: fn (rt: *Runtime) Value,
+    comptime place: std.builtin.SourceLocation,
+    comptime holder: ?Holder,
+) type {
+    return struct {
+        //
+        // The function that makes the value, or null when the linker left the value out.
+        //
+        // A var, so the compiler cannot read the value it starts with in place of the slot.
+        pub var slot: ?*const fn (rt: *Runtime) Value linksection(member_slot_section(name, std.fmt.comptimePrint("{s}:{d}:{d}", .{ place.file, place.line, place.column }), holder)) = make;
+    };
+}
+
+//
+// Defines a value keyed by the well-known symbol `which` on a built-in object, as `member_value`
+// does, when the executable holds it, which it does as it holds a method keyed by the symbol
+// (`symbol_method`): only when kept runtime code looks a property up by the symbol, the program
+// names the symbol or lists keys. `make` makes the value; its code is in the executable, and
+// runs, only when the value is kept (`made_value_member`). `holder` names the object `target`
+// is, when it is a holder's (`held_method`).
+//
+pub inline fn symbol_value(
+    rt: *Runtime,
+    target: Value,
+    comptime holder: ?Holder,
+    comptime which: runtime_state.WellKnownSymbol,
+    comptime make: fn (rt: *Runtime) Value,
+    attributes: u64,
+    comptime place: std.builtin.SourceLocation,
+) void {
+    comptime assert(attributes & attribute.enumerable == 0);
+    if (builtin.is_test) {
+        if (holder) |which_holder| {
+            assert(target == rt.intrinsics[@intFromEnum(holder_intrinsic(which_holder))]);
+        } else {
+            assert_not_held(rt, target);
+        }
+    }
+    const Member = made_value_member(symbol_member_prefix ++ runtime_state.symbol_name(which), make, place, holder);
+    const key = runtime_state.well_known_symbol_value(rt, which);
+    const slot: *const volatile ?*const fn (rt: *Runtime) Value = &Member.slot;
+    if (slot.*) |made| {
+        object.define_property_with_attributes(rt, target, key, made(rt), attributes);
+    } else if (check_left_out) {
+        define_left_out(rt, target, key);
+    }
 }
 
 //

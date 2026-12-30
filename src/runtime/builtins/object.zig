@@ -60,18 +60,18 @@ pub fn install(rt: *Runtime) void {
     define.method(rt, constructor, "seal", seal, 1, @src());
     define.method(rt, constructor, "setPrototypeOf", set_prototype_of, 2, @src());
     define.method(rt, constructor, "values", values, 1, @src());
-    define.method(rt, prototype, "hasOwnProperty", has_own_property, 1, @src());
-    define.method(rt, prototype, "isPrototypeOf", is_prototype_of, 1, @src());
-    define.method(rt, prototype, "propertyIsEnumerable", property_is_enumerable, 1, @src());
-    define.method(rt, prototype, "toLocaleString", to_locale_string, 0, @src());
+    define.held_method(rt, prototype, .object_prototype, "hasOwnProperty", has_own_property, 1, @src());
+    define.held_method(rt, prototype, .object_prototype, "isPrototypeOf", is_prototype_of, 1, @src());
+    define.held_method(rt, prototype, .object_prototype, "propertyIsEnumerable", property_is_enumerable, 1, @src());
+    define.held_method(rt, prototype, .object_prototype, "toLocaleString", to_locale_string, 0, @src());
     const to_string_function = define.define_method(rt, prototype, "toString", to_string, 0);
     define.set_intrinsic(rt, .object_prototype_to_string, to_string_function);
-    define.method(rt, prototype, "valueOf", value_of, 0, @src());
+    define.held_method(rt, prototype, .object_prototype, "valueOf", value_of, 0, @src());
     define.define_getter(rt, prototype, runtime_state.name_value(rt, .__proto__), proto_getter, proto_setter);
-    define.method(rt, prototype, "__defineGetter__", define_getter_method, 2, @src());
-    define.method(rt, prototype, "__defineSetter__", define_setter_method, 2, @src());
-    define.method(rt, prototype, "__lookupGetter__", lookup_getter_method, 1, @src());
-    define.method(rt, prototype, "__lookupSetter__", lookup_setter_method, 1, @src());
+    define.held_method(rt, prototype, .object_prototype, "__defineGetter__", define_getter_method, 2, @src());
+    define.held_method(rt, prototype, .object_prototype, "__defineSetter__", define_setter_method, 2, @src());
+    define.held_method(rt, prototype, .object_prototype, "__lookupGetter__", lookup_getter_method, 1, @src());
+    define.held_method(rt, prototype, .object_prototype, "__lookupSetter__", lookup_setter_method, 1, @src());
 }
 
 //

@@ -65,7 +65,7 @@ pub fn install(rt: *Runtime) void {
     // Unrolled, so each name is defined from text kept apart from the runtime's strings.
     inline for (well_known_names, 0..) |name, position| {
         const which: runtime_state.WellKnownSymbol = @enumFromInt(position);
-        define.named_value(rt, constructor, name, runtime_state.well_known_symbol_value(rt, which), 0);
+        define.member_value(rt, constructor, name, runtime_state.well_known_symbol_value(rt, which), 0, @src());
     }
     define.method(rt, prototype, "toString", to_string, 0, @src());
     define.method(rt, prototype, "valueOf", value_of, 0, @src());

@@ -267,6 +267,72 @@ pub const ModuleLowering = struct {
     numeric_store_scratch: std.ArrayList(KeyRead) = .empty,
 
     //
+    // The fixed starts of the strings the next store's value can be, as "get" for `"get" +
+    // part`, with numeric_store_reads; borrowed from the tree.
+    //
+    numeric_store_prefixes: std.ArrayList([]const u8) = .empty,
+
+    //
+    // Whether the next store's value is one taken from the iteration of an array literal, with
+    // numeric_store_reads (expect_iteration_store).
+    //
+    numeric_store_from_iteration: bool = false,
+
+    //
+    // The fixed starts of the strings each store into a binding can be.
+    //
+    prefix_stores: std.ArrayList(PrefixStore) = .empty,
+
+    //
+    // The bindings a store gives a value taken from the iteration of an array literal.
+    //
+    iteration_store_bindings: std.ArrayList(u32) = .empty,
+
+    //
+    // The fixed starts of the keys the module's code works out as it runs, borrowed from the
+    // tree, as "get" in `value["get" + part]`: the linker keeps the built-in members whose names
+    // start with one of them (docs/tree-shaking.md).
+    //
+    key_prefixes: std.StringArrayHashMapUnmanaged(void) = .empty,
+
+    //
+    // The fixed starts note_property_key finds in the key it is given, which it moves into
+    // key_prefixes once the key is known to be narrowed.
+    //
+    key_prefix_scratch: std.ArrayList([]const u8) = .empty,
+
+    //
+    // Whether a key can be a string taken from the iteration of an array literal, which
+    // resolve_numeric_keys sets (LoweredModule.keys_from_array_iteration).
+    //
+    keys_from_array_iteration: bool = false,
+
+    //
+    // The property nodes of the computed member reads whose object is a const binding, as `k`
+    // in `table[k]`: a read lets no object out, as a write with a key of `__proto__` could
+    // change the object's prototype (resolve_own_object_keys).
+    //
+    computed_reads: std.AutoHashMapUnmanaged(NodeIndex, void) = .empty,
+
+    //
+    // The keys worked out as the module runs, narrowed by nothing else, that name a property of
+    // an object a const binding holds, which resolve_own_object_keys narrows when the object is
+    // the program's own.
+    //
+    own_object_keys: std.ArrayList(OwnObjectKey) = .empty,
+
+    //
+    // The bindings the keys of own_object_keys read, as key_reads holds those of other keys.
+    //
+    own_key_reads: std.ArrayList(KeyRead) = .empty,
+
+    //
+    // The prototypes whose every member a key reaches through an object of the program's own,
+    // which resolve_own_object_keys sets.
+    //
+    prototype_members: PrototypeMembers = .{},
+
+    //
     // Whether the module's code holds an `import()` or `import.source()` call, whose import
     // attributes the runtime checks with node's errors, so the compiler compiles in
     // node:internal/errors.
@@ -325,6 +391,84 @@ pub const KeyRead = struct {
 };
 
 //
+// A store into a binding of a string that starts with a fixed text, as `name = "get" + part`.
+//
+pub const PrefixStore = struct {
+    //
+    // The binding stored into.
+    //
+    binding: u32,
+
+    //
+    // The text the string starts with, borrowed from the tree.
+    //
+    prefix: []const u8,
+};
+
+//
+// How a key worked out as the module runs names a property of an object of a const binding.
+//
+pub const OwnObjectUse = enum {
+    //
+    // A read, as `table[key]`, which can hand out whatever the object's prototype chain holds.
+    //
+    read,
+
+    //
+    // `key in table`, which only asks whether the object or its prototype chain has the key.
+    //
+    has,
+};
+
+//
+// A key worked out as the module runs that names a property of the object a const binding
+// holds.
+//
+pub const OwnObjectKey = struct {
+    //
+    // The const binding.
+    //
+    binding: u32,
+
+    //
+    // How the key names the property.
+    //
+    use: OwnObjectUse,
+
+    //
+    // Whether the key is a number, a BigInt or one of the program's string constants as long
+    // as the bindings own_key_reads holds for it from reads_start to reads_end hold such values,
+    // which narrows it as note_property_key narrows a key, whatever the object.
+    //
+    is_key_kind: bool,
+
+    //
+    // Where the key's reads start in own_key_reads.
+    //
+    reads_start: u32,
+
+    //
+    // Where the key's reads end in own_key_reads.
+    //
+    reads_end: u32,
+};
+
+//
+// The prototypes whose every member a module's keys can reach through its own objects.
+//
+pub const PrototypeMembers = struct {
+    //
+    // Object.prototype's, through an object literal's or an array literal's prototype chain.
+    //
+    object: bool = false,
+
+    //
+    // Array.prototype's, through an array literal's prototype chain.
+    //
+    array: bool = false,
+};
+
+//
 // Notes that the code of `module` names a property by the key expression `node`, which makes it
 // use computed keys unless the key is a string or number literal, or as long as the bindings it
 // reads hold such values a number, a BigInt or one of the program's string constants, which
@@ -334,27 +478,134 @@ pub const KeyRead = struct {
 // constant of the program is among the names the linker keeps methods for.
 //
 pub fn note_property_key(gpa: Allocator, module: *ModuleLowering, node: NodeIndex) Allocator.Error!void {
+    if (!try narrow_property_key(gpa, module, node)) module.uses_computed_keys = true;
+}
+
+//
+// Notes the key expression `node` as note_property_key does, but returns false, noting nothing,
+// where note_property_key would make the module use computed keys. A key that is a string with
+// a fixed start, as `"get" + part` or `` `get${part}` ``, adds its start to key_prefixes.
+//
+pub fn narrow_property_key(gpa: Allocator, module: *ModuleLowering, node: NodeIndex) Allocator.Error!bool {
     switch (syntax_tree.node_at(module.tree, node).data) {
+        .string_literal, .numeric_literal => return true,
+        else => {},
+    }
+    if (module.uses_computed_keys) return true;
+    const start = module.key_reads.items.len;
+    var has_string = false;
+    module.key_prefix_scratch.clearRetainingCapacity();
+    if (!try is_key_expression(gpa, module, node, false, &module.key_reads, &has_string, &module.key_prefix_scratch)) {
+        module.key_reads.shrinkRetainingCapacity(start);
+        return false;
+    }
+    for (module.key_prefix_scratch.items) |prefix| try module.key_prefixes.put(gpa, prefix, {});
+    return true;
+}
+
+//
+// Notes that the code of `module` reads the property of the object `object` by the computed key
+// `key`, as note_property_key does, except that a key nothing else narrows, on a const binding's
+// object, is left for resolve_own_object_keys, which narrows it when the object is the program's
+// own.
+//
+pub fn note_member_read_key(gpa: Allocator, module: *ModuleLowering, object: NodeIndex, key: NodeIndex) Allocator.Error!void {
+    const binding = own_object_binding(module, object) orelse return note_property_key(gpa, module, key);
+    try module.computed_reads.put(gpa, key, {});
+    try note_own_object_key(gpa, module, binding, key, .read);
+}
+
+//
+// Notes the key `key` on the object of the const binding `binding`, which resolve_numeric_keys
+// narrows as it narrows other keys when the bindings it reads hold a key's kind of value, and
+// otherwise as resolve_own_object_keys can.
+//
+fn note_own_object_key(gpa: Allocator, module: *ModuleLowering, binding: u32, key: NodeIndex, use: OwnObjectUse) Allocator.Error!void {
+    switch (syntax_tree.node_at(module.tree, key).data) {
         .string_literal, .numeric_literal => return,
         else => {},
     }
     if (module.uses_computed_keys) return;
-    const start = module.key_reads.items.len;
+    const start: u32 = @intCast(module.own_key_reads.items.len);
     var has_string = false;
-    if (!try is_key_expression(gpa, module, node, false, &module.key_reads, &has_string)) {
-        module.key_reads.shrinkRetainingCapacity(start);
-        module.uses_computed_keys = true;
+    module.key_prefix_scratch.clearRetainingCapacity();
+    const is_key_kind = try is_key_expression(gpa, module, key, false, &module.own_key_reads, &has_string, &module.key_prefix_scratch);
+    if (is_key_kind) {
+        for (module.key_prefix_scratch.items) |prefix| try module.key_prefixes.put(gpa, prefix, {});
+    } else {
+        module.own_key_reads.shrinkRetainingCapacity(start);
+    }
+    try module.own_object_keys.append(gpa, .{
+        .binding = binding,
+        .use = use,
+        .is_key_kind = is_key_kind,
+        .reads_start = start,
+        .reads_end = @intCast(module.own_key_reads.items.len),
+    });
+}
+
+//
+// Notes that the code of `module` asks whether the object `object` has the key `key`, in
+// `key in object`, as note_member_read_key does for a read.
+//
+pub fn note_in_key(gpa: Allocator, module: *ModuleLowering, key: NodeIndex, object: NodeIndex) Allocator.Error!void {
+    const binding = own_object_binding(module, object) orelse return note_property_key(gpa, module, key);
+    try note_own_object_key(gpa, module, binding, key, .has);
+}
+
+//
+// The const binding the expression `node` reads, when it is a name outside any `with`, or null.
+//
+pub fn own_object_binding(module: *const ModuleLowering, node: NodeIndex) ?u32 {
+    if (syntax_tree.node_at(module.tree, node).data != .identifier) return null;
+    const binding = module.analysis.node_map[node];
+    if (binding == no_index or module.analysis.with_map[node] != no_index) return null;
+    if (module.analysis.bindings.items[binding].kind != .const_binding) return null;
+    return binding;
+}
+
+//
+// The text a string the expression `node` makes starts with, borrowed from the tree, when it is
+// a `+` whose leftmost operand is a string literal or a template, as `"get" + part`, which makes
+// a string that starts with the literal whatever the other operands are, or a template whose
+// first part is not empty, as `` `get${part}` ``; null otherwise, or when the text is empty.
+// is_key_expression takes a template without substitutions as the whole string it is.
+//
+pub fn string_prefix_of(module: *const ModuleLowering, node: NodeIndex) ?[]const u8 {
+    switch (syntax_tree.node_at(module.tree, node).data) {
+        .binary_expression => |fields| {
+            if (fields.operator != .@"+") return null;
+            switch (syntax_tree.node_at(module.tree, fields.left).data) {
+                .string_literal => |text| {
+                    const bytes = syntax_tree.string_bytes(module.tree, text);
+                    return if (bytes.len > 0) bytes else null;
+                },
+                else => return string_prefix_of(module, fields.left),
+            }
+        },
+        .template_literal => |fields| {
+            // A template without substitutions is a whole string, which starts with its text
+            // as the leftmost operand of a `+`.
+            const first = syntax_tree.node_list_items(module.tree, fields.quasis)[0];
+            const cooked = syntax_tree.node_at(module.tree, first).data.template_element.cooked orelse return null;
+            const bytes = syntax_tree.string_bytes(module.tree, cooked);
+            return if (bytes.len > 0) bytes else null;
+        },
+        else => return null,
     }
 }
 
 //
 // Whether the value of the expression `node` is a number, a BigInt or, unless `numeric` is set,
 // one of the program's string constants, as long as each binding it appends to `reads` holds
-// such a value, as KeyRead says: a numeric or string literal, `++` or `--`, unary `-`, `+` or
-// `~`, a binary operator that converts both sides with ToNumeric, `+` of two numbers, a
-// conditional or comma expression whose results are such values, or a read of a binding. Sets
-// `has_string` when the value can be a string literal. A false answer may leave bindings in
-// `reads`. Anything else, such as a call, a property or a string made by `+`, may be anything.
+// such a value, as KeyRead says: a numeric or string literal, a template without
+// substitutions, `++` or `--`, unary `-`, `+` or `~`, a binary operator that converts both
+// sides with ToNumeric, `+` of two numbers, a conditional, comma or logical expression whose
+// results are such values, or a read of a binding; or, unless `numeric` is set, a string with a
+// fixed start (string_prefix_of), whose start it appends to `prefixes`. Sets `has_string` when
+// the value can be a string. A false answer may leave bindings in `reads` and starts in
+// `prefixes`. Anything else, such as a call, a property or a string made by `+` that starts with
+// something else, may be anything.
 //
 pub fn is_key_expression(
     gpa: Allocator,
@@ -363,6 +614,7 @@ pub fn is_key_expression(
     numeric: bool,
     reads: *std.ArrayList(KeyRead),
     has_string: *bool,
+    prefixes: *std.ArrayList([]const u8),
 ) Allocator.Error!bool {
     switch (syntax_tree.node_at(module.tree, node).data) {
         .numeric_literal, .bigint_literal, .update_expression => return true,
@@ -371,25 +623,54 @@ pub fn is_key_expression(
             has_string.* = true;
             return true;
         },
+        .template_literal => |fields| {
+            if (numeric) return false;
+            if (syntax_tree.node_list_items(module.tree, fields.expressions).len == 0) {
+                // A string constant, which lowering adds to the module's string names.
+                has_string.* = true;
+                return true;
+            }
+            const prefix = string_prefix_of(module, node) orelse return false;
+            has_string.* = true;
+            try prefixes.append(gpa, prefix);
+            return true;
+        },
         .unary_expression => |fields| return switch (fields.operator) {
             .@"-", .@"+", .@"~" => true,
             else => false,
         },
         .binary_expression => |fields| switch (fields.operator) {
-            .@"+" => return try is_key_expression(gpa, module, fields.left, true, reads, has_string) and
-                try is_key_expression(gpa, module, fields.right, true, reads, has_string),
+            .@"+" => {
+                const start = reads.items.len;
+                if (try is_key_expression(gpa, module, fields.left, true, reads, has_string, prefixes) and
+                    try is_key_expression(gpa, module, fields.right, true, reads, has_string, prefixes))
+                {
+                    return true;
+                }
+                reads.shrinkRetainingCapacity(start);
+                if (numeric) return false;
+                const prefix = string_prefix_of(module, node) orelse return false;
+                has_string.* = true;
+                try prefixes.append(gpa, prefix);
+                return true;
+            },
             .@"-", .@"*", .@"/", .@"%", .@"**", .@"&", .@"|", .@"^", .@"<<", .@">>", .@">>>" => {
                 return true;
             },
             else => return false,
         },
         .conditional_expression => |fields| {
-            return try is_key_expression(gpa, module, fields.consequent, numeric, reads, has_string) and
-                try is_key_expression(gpa, module, fields.alternate, numeric, reads, has_string);
+            return try is_key_expression(gpa, module, fields.consequent, numeric, reads, has_string, prefixes) and
+                try is_key_expression(gpa, module, fields.alternate, numeric, reads, has_string, prefixes);
+        },
+        .logical_expression => |fields| {
+            // `||`, `&&` and `??` each give one of their operands.
+            return try is_key_expression(gpa, module, fields.left, numeric, reads, has_string, prefixes) and
+                try is_key_expression(gpa, module, fields.right, numeric, reads, has_string, prefixes);
         },
         .sequence_expression => |list| {
             const items = syntax_tree.node_list_items(module.tree, list);
-            return try is_key_expression(gpa, module, items[items.len - 1], numeric, reads, has_string);
+            return try is_key_expression(gpa, module, items[items.len - 1], numeric, reads, has_string, prefixes);
         },
         .identifier => {
             const binding = module.analysis.node_map[node];
@@ -419,12 +700,61 @@ pub fn expect_numeric_store(
 ) Allocator.Error!void {
     module.numeric_store_reads = null;
     module.numeric_store_has_string = false;
+    module.numeric_store_from_iteration = false;
     if (module.uses_computed_keys) return;
     module.numeric_store_scratch.clearRetainingCapacity();
+    module.numeric_store_prefixes.clearRetainingCapacity();
     if (node) |expression| {
-        if (!try is_key_expression(gpa, module, expression, numeric, &module.numeric_store_scratch, &module.numeric_store_has_string)) return;
+        if (!try is_key_expression(
+            gpa,
+            module,
+            expression,
+            numeric,
+            &module.numeric_store_scratch,
+            &module.numeric_store_has_string,
+            &module.numeric_store_prefixes,
+        )) return;
     }
     if (also_read) |binding| try module.numeric_store_scratch.append(gpa, .{ .binding = binding, .is_numeric = true });
+    module.numeric_store_reads = module.numeric_store_scratch.items;
+}
+
+//
+// Sets the store into a binding that comes next, of a value a for-of loop takes from iterating
+// the array literal whose elements are `elements`, to be one of a key's kind of value when each
+// element is one, as expect_numeric_store does for one expression: `name` in
+// `for (const name of ["log", "warn"])`. The array's iterator gives its elements only while
+// %ArrayIteratorPrototype%.next is the built-in one, which the linker checks
+// (LoweredModule.keys_from_array_iteration). A hole, a spread or any other element leaves the
+// store one that may be anything.
+//
+pub fn expect_iteration_store(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    elements: []const NodeIndex,
+) Allocator.Error!void {
+    module.numeric_store_reads = null;
+    module.numeric_store_has_string = false;
+    module.numeric_store_from_iteration = false;
+    if (module.uses_computed_keys) return;
+    module.numeric_store_scratch.clearRetainingCapacity();
+    module.numeric_store_prefixes.clearRetainingCapacity();
+    for (elements) |element| {
+        switch (syntax_tree.node_at(module.tree, element).data) {
+            .array_hole, .spread_element => return,
+            else => {},
+        }
+        if (!try is_key_expression(
+            gpa,
+            module,
+            element,
+            false,
+            &module.numeric_store_scratch,
+            &module.numeric_store_has_string,
+            &module.numeric_store_prefixes,
+        )) return;
+    }
+    module.numeric_store_from_iteration = true;
     module.numeric_store_reads = module.numeric_store_scratch.items;
 }
 
@@ -436,11 +766,18 @@ pub fn expect_numeric_store(
 pub fn note_binding_store(gpa: Allocator, module: *ModuleLowering, binding: u32) Allocator.Error!void {
     const reads = module.numeric_store_reads;
     const has_string = module.numeric_store_has_string;
+    const from_iteration = module.numeric_store_from_iteration;
     module.numeric_store_reads = null;
     module.numeric_store_has_string = false;
+    module.numeric_store_from_iteration = false;
     if (module.uses_computed_keys) return;
     if (reads) |list| {
         if (has_string) try module.string_store_bindings.append(gpa, binding);
+        for (module.numeric_store_prefixes.items) |prefix| {
+            try module.prefix_stores.append(gpa, .{ .binding = binding, .prefix = prefix });
+        }
+        module.numeric_store_prefixes.clearRetainingCapacity();
+        if (from_iteration) try module.iteration_store_bindings.append(gpa, binding);
         for (list) |read| {
             try module.numeric_store_edges.append(gpa, .{ .binding = binding, .read = read.binding, .is_numeric = read.is_numeric });
         }
@@ -457,7 +794,8 @@ pub fn note_binding_store(gpa: Allocator, module: *ModuleLowering, binding: u32)
 // or through the bindings its stores read, worked out until nothing changes.
 //
 pub fn resolve_numeric_keys(gpa: Allocator, module: *ModuleLowering) Allocator.Error!void {
-    if (module.uses_computed_keys or module.key_reads.items.len == 0) return;
+    if (module.uses_computed_keys) return;
+    if (module.key_reads.items.len == 0 and module.own_object_keys.items.len == 0) return;
     const bindings = module.analysis.bindings.items;
     // A binding that may hold anything, and one that may hold a string constant.
     var not_key = try std.DynamicBitSetUnmanaged.initEmpty(gpa, bindings.len);
@@ -498,6 +836,250 @@ pub fn resolve_numeric_keys(gpa: Allocator, module: *ModuleLowering) Allocator.E
             module.uses_computed_keys = true;
             return;
         }
+    }
+    // A key on the object of a const binding that is not a key's kind is narrowed by the
+    // object, when resolve_own_object_keys can.
+    var own_keys: std.ArrayList(OwnObjectKey) = .empty;
+    defer own_keys.deinit(gpa);
+    for (module.own_object_keys.items) |*key| {
+        if (key.is_key_kind) {
+            for (module.own_key_reads.items[key.reads_start..key.reads_end]) |read| {
+                if (not_key.isSet(read.binding) or (read.is_numeric and not_number.isSet(read.binding))) {
+                    key.is_key_kind = false;
+                    break;
+                }
+            }
+        }
+        if (!key.is_key_kind) try own_keys.append(gpa, key.*);
+    }
+    try resolve_own_object_keys(gpa, module, own_keys.items);
+    if (module.uses_computed_keys) return;
+    // The bindings whose values a key can be: those a key reads, and those whose values a
+    // store into one of them copies, worked out until nothing changes. A key whose binding holds
+    // a string with a fixed start names the members that start with it, and one whose binding
+    // holds a string from the iteration of an array literal holds one only while the array's
+    // iterator is the built-in one.
+    var into_key = try std.DynamicBitSetUnmanaged.initEmpty(gpa, bindings.len);
+    defer into_key.deinit(gpa);
+    for (module.key_reads.items) |read| into_key.set(read.binding);
+    for (module.own_object_keys.items) |key| {
+        if (!key.is_key_kind) continue;
+        for (module.own_key_reads.items[key.reads_start..key.reads_end]) |read| into_key.set(read.binding);
+    }
+    is_changed = true;
+    while (is_changed) {
+        is_changed = false;
+        for (module.numeric_store_edges.items) |edge| {
+            if (edge.is_numeric or !into_key.isSet(edge.binding) or into_key.isSet(edge.read)) continue;
+            into_key.set(edge.read);
+            is_changed = true;
+        }
+    }
+    for (module.prefix_stores.items) |store| {
+        if (into_key.isSet(store.binding)) try module.key_prefixes.put(gpa, store.prefix, {});
+    }
+    for (module.iteration_store_bindings.items) |binding| {
+        if (into_key.isSet(binding)) module.keys_from_array_iteration = true;
+    }
+}
+
+//
+// What resolve_own_object_keys finds of a const binding a key names a property of.
+//
+const OwnObject = struct {
+    //
+    // The binding's references in the module's code, its declaration's included.
+    //
+    references: u32 = 0,
+
+    //
+    // The references that let the object out of no one's hands: the declaration, the object of
+    // a member expression that is not called, a computed member read and the right side of
+    // `in`.
+    //
+    contained: u32 = 0,
+
+    //
+    // Whether a use can give the object a prototype other than its literal's, or let code the
+    // compiler cannot see do so: a call of one of its members, which gets the object as `this`,
+    // a member named `__proto__`, an export, or a name inside `with`.
+    //
+    is_escaped: bool = false,
+
+    //
+    // The literal that made the object, once the scan finds its declaration.
+    //
+    literal: OwnLiteral = .none,
+};
+
+//
+// The literal a const binding's declaration gives it, as resolve_own_object_keys sees it.
+//
+const OwnLiteral = enum {
+    //
+    // Not yet found, or not a literal resolve_own_object_keys narrows.
+    //
+    none,
+
+    //
+    // An object literal, whose prototype is Object.prototype.
+    //
+    object,
+
+    //
+    // An object literal with `__proto__: null`, which has no prototype.
+    //
+    null_object,
+
+    //
+    // An array literal, whose prototype is Array.prototype.
+    //
+    array,
+};
+
+//
+// Narrows `keys`, those of own_object_keys that are not a key's kind of value, which
+// resolve_numeric_keys passes, or makes the module use computed keys when it cannot. A
+// key names a property of the program's own object when the const binding was declared with an
+// object or array literal that has no getter or setter and gives no prototype other than null,
+// and the module's code uses the binding only as the object of member expressions it does not
+// call, none named `__proto__` and none computed but reads, and as the right side of `in`: then
+// no code can change the object's prototype, so a key can reach only its own properties and its
+// literal's prototype chain. `key in object` then keeps every member of the prototypes on that
+// chain, and nothing else; a read keeps nothing for an object with no prototype, but every
+// member otherwise, since Object.prototype's methods look up keys they are given.
+//
+pub fn resolve_own_object_keys(gpa: Allocator, module: *ModuleLowering, keys: []const OwnObjectKey) Allocator.Error!void {
+    if (module.uses_computed_keys or keys.len == 0) return;
+    var objects: std.AutoHashMapUnmanaged(u32, OwnObject) = .empty;
+    defer objects.deinit(gpa);
+    for (keys) |key| try objects.put(gpa, key.binding, .{});
+    const tree = module.tree;
+    const node_map = module.analysis.node_map;
+    for (tree.nodes.items, 0..) |node, index| {
+        switch (node.data) {
+            .identifier => {
+                const object = objects.getPtr(node_map[index]) orelse continue;
+                object.references += 1;
+                if (module.analysis.with_map[index] != no_index) object.is_escaped = true;
+            },
+            .member_expression => |fields| {
+                const object = own_object_of(module, &objects, fields.object) orelse continue;
+                if (fields.is_computed) {
+                    // A computed write could store a prototype under `__proto__`.
+                    if (!module.computed_reads.contains(fields.property)) object.is_escaped = true;
+                } else if (std.mem.eql(u8, member_name(module, fields.property), "__proto__")) {
+                    object.is_escaped = true;
+                }
+                object.contained += 1;
+            },
+            .call_expression => |fields| mark_called(module, &objects, fields.callee),
+            .tagged_template_expression => |fields| mark_called(module, &objects, fields.tag),
+            .binary_expression => |fields| {
+                if (fields.operator != .in) continue;
+                const object = own_object_of(module, &objects, fields.right) orelse continue;
+                object.contained += 1;
+            },
+            .variable_declarator => |fields| {
+                const object = own_object_of(module, &objects, fields.id) orelse continue;
+                object.contained += 1;
+                object.literal = if (fields.init) |init| own_literal_of(module, init) else .none;
+            },
+            .export_named_declaration => |fields| {
+                const declaration = fields.declaration orelse continue;
+                const data = syntax_tree.node_at(tree, declaration).data;
+                if (data != .variable_declaration) continue;
+                for (syntax_tree.node_list_items(tree, data.variable_declaration.declarations)) |declarator| {
+                    const id = syntax_tree.node_at(tree, declarator).data.variable_declarator.id;
+                    if (own_object_of(module, &objects, id)) |object| object.is_escaped = true;
+                }
+            },
+            else => {},
+        }
+    }
+    for (keys) |key| {
+        const object = objects.get(key.binding).?;
+        const is_own = !object.is_escaped and object.contained == object.references and object.literal != .none;
+        if (!is_own) {
+            module.uses_computed_keys = true;
+            return;
+        }
+        switch (key.use) {
+            .read => if (object.literal != .null_object) {
+                module.uses_computed_keys = true;
+                return;
+            },
+            .has => switch (object.literal) {
+                .none, .null_object => {},
+                .object => module.prototype_members.object = true,
+                .array => {
+                    module.prototype_members.object = true;
+                    module.prototype_members.array = true;
+                },
+            },
+        }
+    }
+}
+
+//
+// The entry of `objects` for the const binding the expression `node` reads, or null.
+//
+fn own_object_of(module: *const ModuleLowering, objects: *std.AutoHashMapUnmanaged(u32, OwnObject), node: NodeIndex) ?*OwnObject {
+    if (syntax_tree.node_at(module.tree, node).data != .identifier) return null;
+    return objects.getPtr(module.analysis.node_map[node]);
+}
+
+//
+// Marks escaped the object whose member the callee `callee` is, which the call gets as `this`.
+//
+fn mark_called(module: *const ModuleLowering, objects: *std.AutoHashMapUnmanaged(u32, OwnObject), callee: NodeIndex) void {
+    var node = callee;
+    if (syntax_tree.node_at(module.tree, node).data == .chain_expression) node = syntax_tree.node_at(module.tree, node).data.chain_expression;
+    const data = syntax_tree.node_at(module.tree, node).data;
+    if (data != .member_expression) return;
+    if (own_object_of(module, objects, data.member_expression.object)) |object| object.is_escaped = true;
+}
+
+//
+// The name of a non-computed member's property: an identifier's text, or empty for a private
+// name.
+//
+fn member_name(module: *const ModuleLowering, property: NodeIndex) []const u8 {
+    return switch (syntax_tree.node_at(module.tree, property).data) {
+        .identifier => |text| syntax_tree.string_bytes(module.tree, text),
+        else => "",
+    };
+}
+
+//
+// The literal the initializer `node` is, as resolve_own_object_keys narrows it: an array
+// literal, or an object literal with no getter or setter whose only `__proto__: value` gives
+// null.
+//
+fn own_literal_of(module: *const ModuleLowering, node: NodeIndex) OwnLiteral {
+    const tree = module.tree;
+    switch (syntax_tree.node_at(tree, node).data) {
+        .array_expression => return .array,
+        .object_expression => |list| {
+            var literal: OwnLiteral = .object;
+            for (syntax_tree.node_list_items(tree, list)) |item| {
+                const property = switch (syntax_tree.node_at(tree, item).data) {
+                    .property => |fields| fields,
+                    else => continue,
+                };
+                if (property.kind != .init) return .none;
+                if (property.is_computed or property.is_shorthand or property.is_method) continue;
+                const name = switch (syntax_tree.node_at(tree, property.key).data) {
+                    .identifier, .string_literal => |text| syntax_tree.string_bytes(tree, text),
+                    else => continue,
+                };
+                if (!std.mem.eql(u8, name, "__proto__")) continue;
+                if (syntax_tree.node_at(tree, property.value).data != .null_literal) return .none;
+                literal = .null_object;
+            }
+            return literal;
+        },
+        else => return .none,
     }
 }
 
@@ -550,6 +1132,14 @@ pub fn deinit_module_lowering(gpa: Allocator, module: *ModuleLowering) void {
     module.string_store_bindings.deinit(gpa);
     module.numeric_store_edges.deinit(gpa);
     module.numeric_store_scratch.deinit(gpa);
+    module.numeric_store_prefixes.deinit(gpa);
+    module.prefix_stores.deinit(gpa);
+    module.iteration_store_bindings.deinit(gpa);
+    module.key_prefixes.deinit(gpa);
+    module.key_prefix_scratch.deinit(gpa);
+    module.computed_reads.deinit(gpa);
+    module.own_object_keys.deinit(gpa);
+    module.own_key_reads.deinit(gpa);
 
     for (module.functions.items) |lowered| {
         gpa.free(lowered.function.instructions);

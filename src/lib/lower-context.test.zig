@@ -902,6 +902,126 @@ test "a key that is a number or a string constant as long as the bindings it rea
     }
 }
 
+test "a key that is one of a fixed list of strings names only the strings" {
+    const cases = [_]struct { source: []const u8, uses_computed_keys: bool }{
+        .{ .source = "let f = 0;\nconsole[f ? 'log' : 'warn']('x');\n", .uses_computed_keys = false },
+        .{ .source = "let f = 0;\nconsole[f || 'log']('x');\n", .uses_computed_keys = false },
+        .{ .source = "let f = 'warn';\nconsole[f ?? 'log']('x');\nconsole[f && 'log']('y');\n", .uses_computed_keys = false },
+        .{ .source = "let f = 0;\nconsole[`log`]('x');\nconsole[f ? `log` : 'warn']('y');\n", .uses_computed_keys = false },
+        .{ .source = "function g(p) {\n  return console[p || 'log'];\n}\ng();\n", .uses_computed_keys = true },
+        .{ .source = "let f = 0;\nconsole[f && String(f)];\n", .uses_computed_keys = true },
+        .{ .source = "let name = 'log';\nif (Math.random() > 2) name = 'warn';\nconsole[name]('x');\n", .uses_computed_keys = false },
+        .{ .source = "for (const name of ['log', 'warn']) console[name]('x');\n", .uses_computed_keys = false },
+        .{ .source = "let name;\nfor (name of ['log', 1]) console[name];\n", .uses_computed_keys = false },
+        .{ .source = "for (const name of ['log', String(1)]) console[name];\n", .uses_computed_keys = true },
+        .{ .source = "for (const name of ['log', , 'warn']) console[name];\n", .uses_computed_keys = true },
+        .{ .source = "const more = ['x'];\nfor (const name of ['log', ...more]) console[name];\n", .uses_computed_keys = true },
+        .{ .source = "const list = ['log'];\nfor (const name of list) console[name];\n", .uses_computed_keys = true },
+        .{ .source = "for (const [name] of [['log']]) console[name];\n", .uses_computed_keys = true },
+    };
+    for (cases) |case| {
+        var lowered: lower_module.LoweredModule = undefined;
+        try fixture_module.lower_source(std.testing.allocator, case.source, &lowered);
+        defer lower_module.free_lowered_module(std.testing.allocator, &lowered);
+        expectEqual(case.uses_computed_keys, lowered.uses_computed_keys) catch |err| {
+            std.debug.print("source:\n{s}\n", .{case.source});
+            return err;
+        };
+        try expectEqual(0, lowered.key_prefixes.len);
+    }
+}
+
+test "a key taken from the iteration of an array literal is marked as one" {
+    const cases = [_]struct { source: []const u8, from_iteration: bool }{
+        .{ .source = "for (const name of ['log', 'warn']) console[name]('x');\n", .from_iteration = true },
+        .{ .source = "let other;\nfor (const name of ['log']) {\n  other = name;\n}\nconsole[other];\n", .from_iteration = true },
+        .{ .source = "for (const name of ['log', 'warn']) console.log(name);\n", .from_iteration = false },
+        .{ .source = "const k = 'log';\nconsole[k];\n", .from_iteration = false },
+    };
+    for (cases) |case| {
+        var lowered: lower_module.LoweredModule = undefined;
+        try fixture_module.lower_source(std.testing.allocator, case.source, &lowered);
+        defer lower_module.free_lowered_module(std.testing.allocator, &lowered);
+        try expectEqual(false, lowered.uses_computed_keys);
+        expectEqual(case.from_iteration, lowered.keys_from_array_iteration) catch |err| {
+            std.debug.print("source:\n{s}\n", .{case.source});
+            return err;
+        };
+    }
+}
+
+test "a key with a fixed start names the members that start with it" {
+    const cases = [_]struct { source: []const u8, uses_computed_keys: bool, prefixes: []const []const u8 }{
+        .{ .source = "function f(part) {\n  return Math['si' + part];\n}\nf('n');\n", .uses_computed_keys = false, .prefixes = &.{"si"} },
+        .{ .source = "function f(part) {\n  return Math[`co${part}`];\n}\nf('s');\n", .uses_computed_keys = false, .prefixes = &.{"co"} },
+        .{ .source = "function f(a, b) {\n  return Math['a' + a + b];\n}\nf();\n", .uses_computed_keys = false, .prefixes = &.{"a"} },
+        .{ .source = "function f(a) {\n  return Math[`as` + a];\n}\nf();\n", .uses_computed_keys = false, .prefixes = &.{"as"} },
+        .{ .source = "function f(p, q) {\n  return Math[q ? 'ab' + p : 'cd' + p];\n}\nf();\n", .uses_computed_keys = false, .prefixes = &.{ "ab", "cd" } },
+        .{ .source = "function f(part) {\n  const name = 'get' + part;\n  return Date.prototype[name];\n}\nf('Day');\n", .uses_computed_keys = false, .prefixes = &.{"get"} },
+        .{ .source = "function f(part) {\n  const name = 'get' + part;\n  return name;\n}\nf('Day');\n", .uses_computed_keys = false, .prefixes = &.{} },
+        .{ .source = "function f(part) {\n  return Math[part + 'n'];\n}\nf('si');\n", .uses_computed_keys = true, .prefixes = &.{} },
+        .{ .source = "function f(part) {\n  return Math['' + part];\n}\nf('sin');\n", .uses_computed_keys = true, .prefixes = &.{} },
+        .{ .source = "function f(part) {\n  return Math[`${part}n`];\n}\nf('si');\n", .uses_computed_keys = true, .prefixes = &.{} },
+        .{ .source = "function f(part) {\n  let i = 'si' + part;\n  return [1][i + 1];\n}\nf('n');\n", .uses_computed_keys = true, .prefixes = &.{} },
+    };
+    for (cases) |case| {
+        var lowered: lower_module.LoweredModule = undefined;
+        try fixture_module.lower_source(std.testing.allocator, case.source, &lowered);
+        defer lower_module.free_lowered_module(std.testing.allocator, &lowered);
+        expectEqual(case.uses_computed_keys, lowered.uses_computed_keys) catch |err| {
+            std.debug.print("source:\n{s}\n", .{case.source});
+            return err;
+        };
+        if (case.uses_computed_keys) continue;
+        expectEqual(case.prefixes.len, lowered.key_prefixes.len) catch |err| {
+            std.debug.print("source:\n{s}\n", .{case.source});
+            return err;
+        };
+        for (case.prefixes, lowered.key_prefixes) |want, got| try std.testing.expectEqualStrings(want, got);
+    }
+}
+
+test "a key on an object of the program's own reaches only its prototype chain" {
+    const cases = [_]struct { source: []const u8, uses_computed_keys: bool, object: bool = false, array: bool = false }{
+        .{ .source = "const table = { a: 1 };\nfunction f(k) {\n  return k in table;\n}\nf('a');\n", .uses_computed_keys = false, .object = true },
+        .{ .source = "const list = [1];\nfunction f(k) {\n  return k in list;\n}\nf('a');\n", .uses_computed_keys = false, .object = true, .array = true },
+        .{ .source = "const table = { __proto__: null, a: 1 };\nfunction f(k) {\n  return table[k];\n}\nf('a');\nf(0) in table;\n", .uses_computed_keys = false },
+        .{ .source = "const table = { __proto__: null, a: 1 };\nfunction f(k) {\n  return k in table && table[k];\n}\nf('a');\ntable.b = 2;\n", .uses_computed_keys = false },
+        .{ .source = "const table = { a: 1 };\nfunction f(k) {\n  return table[k];\n}\nf('a');\n", .uses_computed_keys = true },
+        .{ .source = "const table = { __proto__: null };\nfunction f(k) {\n  return table[k];\n}\ntable.f();\n", .uses_computed_keys = true },
+        .{ .source = "const table = { __proto__: null };\nfunction f(k) {\n  table[k] = 1;\n  return table[k];\n}\nf('a');\n", .uses_computed_keys = true },
+        .{ .source = "const table = { __proto__: null };\nconst k = '__proto__';\ntable[k] = Math;\nfunction f(p) {\n  return table[p];\n}\nf('a');\n", .uses_computed_keys = true },
+        .{ .source = "const table = { __proto__: null };\ntable.__proto__ = Math;\nfunction f(p) {\n  return table[p];\n}\nf('a');\n", .uses_computed_keys = true },
+        .{ .source = "const table = { __proto__: null };\nObject.setPrototypeOf(table, Math);\nfunction f(p) {\n  return table[p];\n}\nf('a');\n", .uses_computed_keys = true },
+        .{ .source = "const table = { __proto__: Math };\nfunction f(p) {\n  return p in table;\n}\nf('a');\n", .uses_computed_keys = true },
+        .{ .source = "const table = { get a() { return 1; } };\nfunction f(p) {\n  return p in table;\n}\nf('a');\n", .uses_computed_keys = true },
+        .{ .source = "export const table = { __proto__: null };\nexport function f(p) {\n  return table[p];\n}\n", .uses_computed_keys = true },
+        .{ .source = "const table = { __proto__: null };\nexport { table };\nexport function f(p) {\n  return table[p];\n}\n", .uses_computed_keys = true },
+        .{ .source = "const table = Object.create(null);\nfunction f(p) {\n  return table[p];\n}\nf('a');\n", .uses_computed_keys = true },
+        .{ .source = "let table = { __proto__: null };\nfunction f(p) {\n  return table[p];\n}\nf('a');\n", .uses_computed_keys = true },
+        .{ .source = "const table = { __proto__: null };\nfunction f(p) {\n  return table[p]();\n}\nf('a');\n", .uses_computed_keys = true },
+        .{ .source = "const table = { __proto__: null };\nconst copy = table;\nfunction f(p) {\n  return table[p];\n}\nf('a');\n", .uses_computed_keys = true },
+    };
+    for (cases) |case| {
+        var lowered: lower_module.LoweredModule = undefined;
+        try fixture_module.lower_source(std.testing.allocator, case.source, &lowered);
+        defer lower_module.free_lowered_module(std.testing.allocator, &lowered);
+        expectEqual(case.uses_computed_keys, lowered.uses_computed_keys) catch |err| {
+            std.debug.print("source:\n{s}\n", .{case.source});
+            return err;
+        };
+        if (case.uses_computed_keys) continue;
+        try expectEqual(case.object, lowered.prototype_members.object);
+        try expectEqual(case.array, lowered.prototype_members.array);
+    }
+}
+
+test "narrowing keys by fixed starts, iterations and objects of the program's own frees what it took when an allocation fails" {
+    try fixture_module.check_allocation_failures(
+        "const t = { __proto__: null };\nfunction f(p) {\n  const n = 'get' + p;\n  for (const k of ['a', 'b']) t[k];\n  return p in t && t[n] && Math[`x${p}`];\n}\nf();\n",
+    );
+}
+
 test "working out whether keys are numbers frees what it took when an allocation fails" {
     try fixture_module.check_allocation_failures(
         "let i = 0, j = 0;\ni = j + 1;\nj += i;\ni++;\n[1][i];\n[1][j];\n",

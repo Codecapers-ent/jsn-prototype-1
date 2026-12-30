@@ -54,6 +54,17 @@ pub fn create_array(rt: *Runtime, capacity: u64) Value {
 }
 
 //
+// Makes an empty array with no prototype, for a list the runtime keeps for itself and never hands
+// to a program, such as the queue of async destroy hooks: it needs no Array.prototype, so the
+// runtime code that keeps one keeps no Array built-ins (docs/tree-shaking.md).
+//
+pub fn create_internal_array(rt: *Runtime) Value {
+    const made = object.allocate_object(rt, ArrayObject, .array, value_module.null_value);
+    made.object.header.flags |= object_flag.dense_elements;
+    return object_layout.value_of_object(&made.object);
+}
+
+//
 // Makes an array holding a copy of `values`.
 //
 pub fn create_array_from(rt: *Runtime, values: []const Value) Value {
@@ -189,10 +200,12 @@ pub fn set_element_fast(rt: *Runtime, array: Value, key: Value, value: Value) bo
 
 //
 // Returns whether any object on a prototype chain may have an index property: true unless the
-// chain is Array.prototype then Object.prototype and neither has that index.
+// chain is Array.prototype then Object.prototype and neither has that index. It only compares
+// the chain with Array.prototype, so it keeps no Array built-ins: where the executable holds
+// none, no chain is Array.prototype's and the answer is the safe true (docs/tree-shaking.md).
 //
 pub fn __is_index_on_prototypes(rt: *Runtime, prototype: Value, key: Value) bool {
-    if (prototype != runtime_state.intrinsic(rt, .array_prototype)) {
+    if (prototype != runtime_state.intrinsic_if_present(rt, .array_prototype)) {
         return true;
     }
     const array_prototype = object_layout.object_of(prototype);

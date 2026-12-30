@@ -589,7 +589,8 @@ pub fn run_reaction_job_inner(rt: *Runtime, reaction: Value, argument: Value) Th
     if (layout.awaiting != undefined_value) {
         const thrown = layout.reaction_type == reaction_type.reject;
         const derived = layout.capability_promise;
-        async_function.resume_after_await(rt, layout.awaiting, argument, thrown);
+        // Only a coroutine awaits, so the coroutine functions are there (function.coroutines).
+        function.coroutine_calls().resume_after_await(rt, layout.awaiting, argument, thrown);
         if (derived != undefined_value and is_promise(derived)) {
             if (promise_of(derived).state == promise_state.pending) {
                 settle_promise(rt, derived, promise_state.fulfilled, undefined_value);

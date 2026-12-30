@@ -5261,6 +5261,27 @@ pub fn make_web_class(
 }
 
 //
+// make_web_class for a class whose constructor's code the executable keeps only when something
+// names the class (node_shared.create_kept_class). `name` is stored as a label, which names
+// nothing; `place` is the caller's @src().
+//
+pub inline fn make_kept_web_class(
+    rt: *Runtime,
+    state: Value,
+    comptime body: define.NativeBody,
+    comptime name: []const u8,
+    length: u32,
+    comptime place: std.builtin.SourceLocation,
+) Thrown!Value {
+    const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
+    const prototype = object.create_object(rt, object_prototype);
+    const constructor = node_shared.create_kept_class(rt, body, name, length, prototype, 0, state, place);
+    node_shared.state_set(rt, state, runtime_state.label(name), constructor);
+    assert(value_module.is_object(constructor));
+    return constructor;
+}
+
+//
 // Returns the prototype of the class kept in the shared state under `name`.
 //
 pub fn prototype_of_class(rt: *Runtime, state: Value, name: []const u8) Thrown!Value {
@@ -5293,14 +5314,10 @@ pub fn create_classes(rt: *Runtime, state: Value) Thrown!void {
     _ = try make_web_class(rt, state, text_encoder_stream_constructor, "TextEncoderStream", 0);
     _ = try make_web_class(rt, state, text_decoder_stream_constructor, "TextDecoderStream", 0);
     _ = try make_web_class(rt, state, blob_constructor, "Blob", 0);
-    _ = try make_web_class(rt, state, compression_stream_constructor, "CompressionStream", 1);
-    _ = try make_web_class(
-        rt,
-        state,
-        decompression_stream_constructor,
-        "DecompressionStream",
-        1,
-    );
+    // The compression classes' constructors, which bring in zlib, brotli and zstd, are kept
+    // only when something names the class (node_shared.create_kept_class).
+    _ = try make_kept_web_class(rt, state, compression_stream_constructor, "CompressionStream", 1, @src());
+    _ = try make_kept_web_class(rt, state, decompression_stream_constructor, "DecompressionStream", 1, @src());
     try create_file_class(rt, state);
     try define_prototypes(rt, state);
     try define_blob_inspect(rt, state);
@@ -5638,7 +5655,7 @@ pub fn define_prototypes(rt: *Runtime, state: Value) Thrown!void {
     node_shared.define_kept_method(rt, prototype, "textStream", blob_text_stream_method, 0, state, true, @src());
     node_shared.define_tag(rt, prototype, "Blob");
 
-    prototype = try prototype_of_class(rt, state, "CompressionStream");
+    prototype = try prototype_of_class(rt, state, runtime_state.label("CompressionStream"));
     node_shared.define_accessor_on(rt, prototype, "readable", transform_get_readable, null,
         state,
         true,
@@ -5647,9 +5664,9 @@ pub fn define_prototypes(rt: *Runtime, state: Value) Thrown!void {
         state,
         true,
     );
-    node_shared.define_tag(rt, prototype, "CompressionStream");
+    node_shared.define_tag(rt, prototype, runtime_state.label("CompressionStream"));
 
-    prototype = try prototype_of_class(rt, state, "DecompressionStream");
+    prototype = try prototype_of_class(rt, state, runtime_state.label("DecompressionStream"));
     node_shared.define_accessor_on(rt, prototype, "readable", transform_get_readable, null,
         state,
         true,
@@ -5658,7 +5675,7 @@ pub fn define_prototypes(rt: *Runtime, state: Value) Thrown!void {
         state,
         true,
     );
-    node_shared.define_tag(rt, prototype, "DecompressionStream");
+    node_shared.define_tag(rt, prototype, runtime_state.label("DecompressionStream"));
 
     prototype = try prototype_of_class(rt, state, "File");
     node_shared.define_accessor_on(rt, prototype, "name", file_get_name, null, state, true);
@@ -5692,8 +5709,10 @@ pub const class_names = [_][]const u8{
     "TextDecoderStream",
     "Blob",
     "File",
-    "CompressionStream",
-    "DecompressionStream",
+    // Labels, which name nothing, so the compression classes' constructors are kept only when
+    // something else names them (make_kept_web_class).
+    runtime_state.label("CompressionStream"),
+    runtime_state.label("DecompressionStream"),
 };
 
 //
@@ -5775,8 +5794,8 @@ pub fn evaluate_stream_web(rt: *Runtime, index: u64) Thrown!void {
         "CountQueuingStrategy",
         "TextEncoderStream",
         "TextDecoderStream",
-        "CompressionStream",
-        "DecompressionStream",
+        runtime_state.label("CompressionStream"),
+        runtime_state.label("DecompressionStream"),
     };
     const made = object.create_plain_object(rt);
     try node_modules.set_export(rt, index, "default", made);

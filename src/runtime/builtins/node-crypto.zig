@@ -56,7 +56,9 @@ const undefined_value = value_module.undefined_value;
 // their cells in. The deprecated fips, prng, pseudoRandomBytes and rng are
 // left out, as node deprecates them (DEP0093, DEP0115, DEP0116).
 //
-pub const export_names = [_][]const u8{
+// Labels, which name nothing, so each function is kept only when something else names it
+// (define_module_function).
+pub const export_names = node_shared.labels(&.{
     "argon2",           "argon2Sync",       "checkPrime",       "checkPrimeSync",
     "createCipheriv",   "createDecipheriv", "createDiffieHellman",
     "createDiffieHellmanGroup", "createECDH", "createHash",     "createHmac",
@@ -76,7 +78,7 @@ pub const export_names = [_][]const u8{
     "Hmac",             "KeyObject",        "Sign",             "Verify",
     "X509Certificate",  "secureHeapUsed",   "constants",        "webcrypto",
     "subtle",           "getRandomValues",
-};
+});
 
 //
 // Makes a record: a null-prototype object holding named fields, which is how
@@ -6034,21 +6036,41 @@ pub fn certificate_constructor_body(rt: *Runtime, call: *const NativeCall) Throw
 //
 // Defines a module function on the crypto object: a plain function as node's
 // are, holding the shared state in its first slot, enumerable as node's
-// module properties are. Returns the function.
+// module properties are. Returns the function. Its code is kept only when the
+// program or kept runtime code names it by `name` (define_module_function_of_names).
 //
-pub fn define_module_function(
+pub inline fn define_module_function(
     rt: *Runtime,
     target: Value,
     state: Value,
-    name: []const u8,
+    comptime name: []const u8,
     comptime body: define.NativeBody,
-    function_name: []const u8,
+    comptime function_name: []const u8,
     length: u32,
 ) Value {
-    assert(name.len > 0);
+    return define_module_function_of_names(rt, target, state, name, &.{name}, body, function_name, length);
+}
+
+//
+// define_module_function for a function the module object holds under more than one name, as
+// it holds createDiffieHellmanGroup under getDiffieHellman too: its code is kept when
+// something names it by any of `names` (node_shared.make_kept_function, docs/tree-shaking.md).
+// Defining it names nothing, so `name` is a label here.
+//
+pub inline fn define_module_function_of_names(
+    rt: *Runtime,
+    target: Value,
+    state: Value,
+    comptime name: []const u8,
+    comptime names: []const []const u8,
+    comptime body: define.NativeBody,
+    comptime function_name: []const u8,
+    length: u32,
+) Value {
+    comptime assert(name.len > 0);
     assert(value_module.is_object(target));
-    const made = node_shared.make_plain_function(rt, body, function_name, length, state);
-    node_shared.define_data(rt, target, name, made, attribute.default_data);
+    const made = node_shared.make_kept_function(rt, function_name, names, body, length, state, @src());
+    node_shared.define_data(rt, target, runtime_state.label(name), made, attribute.default_data);
     assert(value_module.is_object(made));
     return made;
 }
@@ -6634,11 +6656,12 @@ pub fn evaluate_crypto(rt: *Runtime, index: u64) Thrown!void {
         4,
     );
     _ = define_module_function(rt, made, state, "createDiffieHellman", crypto_dh.create_diffie_hellman_body, "createDiffieHellman", 4);
-    const create_group = define_module_function(
+    const create_group = define_module_function_of_names(
         rt,
         made,
         state,
         "createDiffieHellmanGroup",
+        &.{ "createDiffieHellmanGroup", "getDiffieHellman" },
         crypto_dh.create_diffie_hellman_group_body,
         "createDiffieHellmanGroup",
         1,
@@ -6675,7 +6698,7 @@ pub fn evaluate_crypto(rt: *Runtime, index: u64) Thrown!void {
     );
     _ = define_module_function(rt, made, state, "getCurves", get_curves_body, "", 0);
     // node's crypto.js exports createDiffieHellmanGroup as getDiffieHellman too.
-    node_shared.define_data(rt, made, "getDiffieHellman", create_group, attribute.default_data);
+    node_shared.define_data(rt, made, runtime_state.label("getDiffieHellman"), create_group, attribute.default_data);
     _ = define_module_function(rt, made, state, "getHashes", get_hashes_body, "", 0);
     _ = define_module_function(rt, made, state, "getMacs", get_macs_body, "", 0);
     _ = define_module_function(rt, made, state, "hkdf", hkdf_body, "hkdf", 6);

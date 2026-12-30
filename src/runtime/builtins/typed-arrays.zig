@@ -110,8 +110,8 @@ pub fn install_typed_arrays(rt: *Runtime) void {
         const name = elements.constructor_name(element_type);
         const made = define.create_constructor(rt, constructor_body(element_type), name, 3, own_prototype, abstract);
         const size = value_module.from_number(@floatFromInt(elements.element_size(element_type)));
-        define.named_value(rt, made, "BYTES_PER_ELEMENT", size, 0);
-        define.named_value(rt, own_prototype, "BYTES_PER_ELEMENT", size, 0);
+        define.member_value(rt, made, "BYTES_PER_ELEMENT", size, 0, @src());
+        define.member_value(rt, own_prototype, "BYTES_PER_ELEMENT", size, 0, @src());
         if (element_type == .uint8) uint8_base64.install(rt, made, own_prototype);
         define.define_value(rt, global, name, made, property_attributes);
     }

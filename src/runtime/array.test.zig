@@ -173,3 +173,22 @@ test "a length up to dense_length_max keeps an array's elements in place, and a 
     try testing.expect(array.truncate(rt, far, array.dense_length_max + 1));
     try testing.expect(!array.is_dense(far));
 }
+
+test "an internal array has no prototype and holds what is appended" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const list = array.create_internal_array(rt);
+    try testing.expectEqual(value_module.null_value, try object.get_prototype_of(rt, list));
+    try testing.expect(array.is_dense(list));
+    try testing.expectEqual(@as(u64, 0), array.length_of(list));
+    array.append(rt, list, number(7));
+    array.append(rt, list, number(8));
+    try testing.expectEqual(@as(u64, 2), array.length_of(list));
+    try testing.expectEqual(number(8), try object.get_property(rt, list, object.index_key(1)));
+    // Nothing is inherited: Array.prototype's methods are not there.
+    try testing.expectEqual(value_module.undefined_value, try object.get_property(rt, list, object.key_from_bytes(rt, "push")));
+    try testing.expect(array.truncate(rt, list, 0));
+    try testing.expectEqual(@as(u64, 0), array.length_of(list));
+}

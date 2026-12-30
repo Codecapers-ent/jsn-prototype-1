@@ -54,6 +54,8 @@ pub fn create_coroutine_object(rt: *Runtime, class: ObjectClass, prototype: Valu
 // the promise its completion settles.
 //
 pub fn start_async_function(rt: *Runtime, callee: Value, this: Value, arguments: []const Value) Thrown!Value {
+    // Code that starts an async function keeps the coroutine functions its awaits resume through.
+    std.mem.doNotOptimizeAway(&function.kept_coroutines);
     const made = create_coroutine_object(rt, .async_function, value_module.null_value, callee, this, arguments);
     made.promise = promise.create_intrinsic_promise(rt);
     made.state = generator_state.executing;

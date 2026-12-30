@@ -129,7 +129,7 @@ fn setup_diagnostics(rt: *Runtime, state: Value) Thrown!void {
     node_shared.state_set(rt, state, "channels", channels);
     const node_util = try u.held(rt, state, "util");
     const undici_log = try u.call(rt, node_util, "debuglog", &.{u.text(rt, "undici")});
-    const fetch_log = try u.call(rt, node_util, "debuglog", &.{u.text(rt, "fetch")});
+    const fetch_log = try u.call(rt, node_util, "debuglog", &.{u.text(rt, runtime_state.label("fetch"))});
     const websocket_log = try u.call(rt, node_util, "debuglog", &.{u.text(rt, "websocket")});
     node_shared.state_set(rt, state, "trackingClientEvents", false_value);
     node_shared.state_set(rt, state, "trackingRequestEvents", false_value);

@@ -68,8 +68,8 @@ pub fn install(rt: *Runtime) void {
     define.method(rt, prototype, "trim", trim, 0, @src());
     const trim_start_function = define.define_method(rt, prototype, "trimStart", trim_start, 0);
     const trim_end_function = define.define_method(rt, prototype, "trimEnd", trim_end, 0);
-    define.named_value(rt, prototype, "trimLeft", trim_start_function, writable_configurable);
-    define.named_value(rt, prototype, "trimRight", trim_end_function, writable_configurable);
+    define.member_value(rt, prototype, "trimLeft", trim_start_function, writable_configurable, @src());
+    define.member_value(rt, prototype, "trimRight", trim_end_function, writable_configurable, @src());
     install_html_methods(rt, prototype);
 }
 

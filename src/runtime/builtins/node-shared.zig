@@ -392,6 +392,41 @@ pub fn create_class(
 }
 
 //
+// create_class for a class whose constructor's code the executable keeps only when the program
+// or kept runtime code names the class by `name` (define.kept_code, docs/tree-shaking.md). An
+// instance, and so the prototype's `constructor`, can come only from a call of the
+// constructor, which needs the class itself, so the class's name is the one name it is reached
+// by. Making the class names nothing: its name is a label. `place` is the caller's @src().
+//
+pub inline fn create_kept_class(
+    rt: *Runtime,
+    comptime body: define.NativeBody,
+    comptime name: []const u8,
+    length: u32,
+    prototype: Value,
+    parent: Value,
+    state: Value,
+    comptime place: std.builtin.SourceLocation,
+) Value {
+    comptime assert(name.len > 0);
+    assert(value_module.is_object(prototype));
+    assert(value_module.is_object(state));
+    // As define.create_constructor makes a constructor, with the kept code.
+    const constructor = function.create_native_function(
+        rt,
+        define.kept_code(name, body, place),
+        define.key_of(rt, runtime_state.label(name)),
+        length,
+        .{ .constructor = true, .prototype = parent },
+    );
+    object.define_property_with_attributes(rt, constructor, runtime_state.name_value(rt, .prototype), prototype, 0);
+    object.define_builtin_property(rt, prototype, runtime_state.name_value(rt, .constructor), constructor);
+    define.slots_of(constructor)[0] = state;
+    assert(define.slots_of(constructor)[0] == state);
+    return constructor;
+}
+
+//
 // Throws the TypeError a class constructor throws when called without `new`, naming the
 // class `name`, and returns normally when the call has a new.target.
 //
@@ -727,13 +762,26 @@ pub fn make_async_function(
     length: u32,
     state: Value,
 ) Value {
+    return make_async_function_of_code(rt, define.native_code(body), name, length, state);
+}
+
+//
+// make_async_function with the code `code`, such as the code define.kept_codes_of_names gives a
+// function the executable keeps only when something names it (docs/tree-shaking.md).
+//
+pub fn make_async_function_of_code(
+    rt: *Runtime,
+    code: define.CompiledFunction,
+    name: []const u8,
+    length: u32,
+    state: Value,
+) Value {
     assert(name.len > 0);
     assert(value_module.is_object(state));
     const prototype = runtime_state.intrinsic(rt, .async_function_prototype);
     const options: function.NativeOptions = .{
         .prototype = prototype,
     };
-    const code = define.native_code(body);
     const name_key = define.key_of(rt, name);
     const made = function.create_native_function(rt, code, name_key, length, options);
     define.slots_of(made)[0] = state;
@@ -788,6 +836,43 @@ pub fn make_plain_function_of_code(
     object.define_builtin_property(rt, prototype, runtime_state.name_value(rt, .constructor), made);
     define.slots_of(made)[0] = state;
     assert(define.slots_of(made)[0] == state);
+    return made;
+}
+
+//
+// make_plain_function for a function a module exports or stores on an object under `name`,
+// whose code the executable keeps only when the program or kept runtime code names it under
+// one of `names` (define.kept_code_of_names, docs/tree-shaking.md). The function's own name is
+// a label, since making it names nothing; `place` is the caller's @src(), which tells it apart
+// from other functions of the same name. A function reached under more than its own name lists
+// each name in `names`.
+//
+pub inline fn make_kept_function(
+    rt: *Runtime,
+    comptime name: []const u8,
+    comptime names: []const []const u8,
+    comptime body: define.NativeBody,
+    length: u32,
+    state: Value,
+    comptime place: std.builtin.SourceLocation,
+) Value {
+    return make_plain_function_of_code(
+        rt,
+        define.kept_code_of_names(names, body, place),
+        runtime_state.label(name),
+        length,
+        state,
+    );
+}
+
+//
+// `names`, each as a label (runtime_state.label), for a table of export names or state keys
+// that must name nothing, so the linker keeps a function of one of those names only when
+// something else names it.
+//
+pub fn labels(comptime names: []const []const u8) [names.len][]const u8 {
+    comptime var made: [names.len][]const u8 = undefined;
+    inline for (names, 0..) |name, index| made[index] = comptime runtime_state.label(name);
     return made;
 }
 

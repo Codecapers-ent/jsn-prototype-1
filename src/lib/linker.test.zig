@@ -19,6 +19,7 @@ const module_linker = @import("module-linker.zig");
 const os_imports = @import("os-imports.zig");
 const pe_file = @import("pe-file.zig");
 const runtime_image = @import("runtime-image.zig");
+const runtime_shake = @import("runtime-shake.zig");
 const startup_stub = @import("startup-stub.zig");
 const target_module = @import("target.zig");
 const x86_64_backend = @import("x86-64-backend.zig");
@@ -2176,4 +2177,167 @@ test "position_at finds the source position of the code at an offset" {
     try testing.expectEqual(@as(u32, 2), linker.position_at(&positions, 59).?.line);
     try testing.expectEqual(@as(u32, 7), linker.position_at(&positions, 1000).?.line);
     try testing.expect(linker.position_at(&.{}, 5) == null);
+}
+
+//
+// A module whose lowered record is `lowered` and whose code is empty, for the tests of what the
+// linker gathers from lowered modules.
+//
+fn module_code_of(lowered: lower_module.LoweredModule) linker.ModuleCode {
+    return .{
+        .lowered = lowered,
+        .code = &.{},
+        .function_offsets = &.{},
+        .frame_sizes = &.{},
+        .positions = &.{},
+        .function_infos = &.{},
+        .code_relocations = &.{},
+        .rodata = &.{},
+        .data = &.{},
+        .blob_places = &.{},
+        .data_relocations = &.{},
+    };
+}
+
+test "gather_key_narrowings passes on fixed starts and holders, and keeps every member when the program can undo a narrowing" {
+    const gpa = testing.allocator;
+    var first = lowered_with_requests(&.{});
+    first.key_prefixes = &.{ "getUTC", "setUTC" };
+    first.prototype_members = .{ .object = true };
+    var second = lowered_with_requests(&.{});
+    second.keys_from_array_iteration = true;
+    second.prototype_members = .{ .object = true, .array = true };
+    const codes = [_]linker.ModuleCode{ module_code_of(first), module_code_of(second) };
+    var modules = [_]LinkModule{
+        .{ .path = "a.js", .module_code = &codes[0], .request_modules = &.{} },
+        .{ .path = "b.js", .module_code = &codes[1], .request_modules = &.{} },
+    };
+    var names: runtime_shake.ProgramNames = .{};
+    var prefixes: std.ArrayList([]const u8) = .empty;
+    defer prefixes.deinit(gpa);
+    var holders: std.ArrayList([]const u8) = .empty;
+    defer holders.deinit(gpa);
+    try linker.gather_key_narrowings(gpa, &modules, &names, &prefixes, &holders);
+    try testing.expect(!names.all);
+    try testing.expectEqual(@as(usize, 2), names.prefixes.len);
+    try testing.expectEqualStrings("getUTC", names.prefixes[0]);
+    try testing.expectEqualStrings("setUTC", names.prefixes[1]);
+    try testing.expectEqual(@as(usize, 3), names.holders.len);
+    try testing.expectEqualStrings("object_prototype", names.holders[0]);
+    try testing.expectEqualStrings("object_prototype", names.holders[1]);
+    try testing.expectEqualStrings("array_prototype", names.holders[2]);
+    try testing.expect(!linker.wants_call_sites(&modules));
+
+    // A module that names `next` can replace the array iterator's next, so a key taken from an
+    // iteration of an array literal could be anything.
+    var third = lowered_with_requests(&.{});
+    third.string_names = &.{"next"};
+    const more_codes = [_]linker.ModuleCode{ module_code_of(second), module_code_of(third) };
+    const more = [_]LinkModule{
+        .{ .path = "b.js", .module_code = &more_codes[0], .request_modules = &.{} },
+        .{ .path = "c.js", .module_code = &more_codes[1], .request_modules = &.{} },
+    };
+    var all_names: runtime_shake.ProgramNames = .{};
+    prefixes.clearRetainingCapacity();
+    holders.clearRetainingCapacity();
+    try linker.gather_key_narrowings(gpa, &more, &all_names, &prefixes, &holders);
+    try testing.expect(all_names.all);
+    try testing.expect(linker.wants_call_sites(&more));
+    // Without the iteration, naming next keeps nothing more.
+    const alone = [_]LinkModule{.{ .path = "c.js", .module_code = &more_codes[1], .request_modules = &.{} }};
+    var some_names: runtime_shake.ProgramNames = .{};
+    try linker.gather_key_narrowings(gpa, &alone, &some_names, &prefixes, &holders);
+    try testing.expect(!some_names.all);
+    try testing.expect(!linker.wants_call_sites(&alone));
+
+    // A key that starts with "get" can name getOwnPropertyNames, which lists keys it is given; one
+    // that starts with "__" can name __proto__, which can change Array.prototype's prototype, and
+    // a key on an array of the program's own then reaches anything.
+    const Case = struct { prefix: []const u8, array: bool, all: bool };
+    for ([_]Case{
+        .{ .prefix = "get", .array = false, .all = true },
+        .{ .prefix = "def", .array = false, .all = true },
+        .{ .prefix = "__", .array = false, .all = true },
+        .{ .prefix = "setP", .array = false, .all = false },
+        .{ .prefix = "setP", .array = true, .all = true },
+        .{ .prefix = "ne", .array = false, .all = false },
+    }) |case| {
+        var lowered = lowered_with_requests(&.{});
+        const one = [_][]const u8{case.prefix};
+        lowered.key_prefixes = &one;
+        lowered.prototype_members = .{ .object = true, .array = case.array };
+        const case_codes = [_]linker.ModuleCode{module_code_of(lowered)};
+        const case_modules = [_]LinkModule{.{ .path = "d.js", .module_code = &case_codes[0], .request_modules = &.{} }};
+        var case_names: runtime_shake.ProgramNames = .{};
+        prefixes.clearRetainingCapacity();
+        holders.clearRetainingCapacity();
+        try linker.gather_key_narrowings(gpa, &case_modules, &case_names, &prefixes, &holders);
+        try testing.expectEqual(case.all, case_names.all);
+    }
+}
+
+test "wants_call_sites counts a key whose fixed start begins prepareStackTrace" {
+    var lowered = lowered_with_requests(&.{});
+    lowered.key_prefixes = &.{"prepare"};
+    const codes = [_]linker.ModuleCode{module_code_of(lowered)};
+    const modules = [_]LinkModule{.{ .path = "a.js", .module_code = &codes[0], .request_modules = &.{} }};
+    try testing.expect(linker.wants_call_sites(&modules));
+    var other = lowered_with_requests(&.{});
+    other.key_prefixes = &.{"prepared"};
+    const other_codes = [_]linker.ModuleCode{module_code_of(other)};
+    const other_modules = [_]LinkModule{.{ .path = "a.js", .module_code = &other_codes[0], .request_modules = &.{} }};
+    try testing.expect(!linker.wants_call_sites(&other_modules));
+}
+
+//
+// Checks that append_module_function_names adds the globals a module names, the names it
+// imports and the names it exports from another module, and the listed functions' name once
+// when its strings name Object.values or Object.entries, but nothing for a namespace import.
+//
+test "append_module_function_names names what reaches a Node.js module's functions" {
+    const gpa = testing.allocator;
+    var imported = "existsSync".*;
+    var exported_from = "readFileSync".*;
+    var exported_as = "read".*;
+    const bindings = [_]lower_module.ImportBinding{
+        .{ .request = 0, .import_name = &imported, .location = .{ .line = 1, .column = 1 } },
+        .{ .request = 0, .import_name = null, .location = .{ .line = 2, .column = 1 } },
+    };
+    const indirect = [_]lower_module.IndirectExport{
+        .{ .export_name = &exported_as, .request = 0, .import_name = &exported_from, .location = .{ .line = 3, .column = 1 } },
+    };
+    var module: LoweredModule = .{
+        .functions = &.{},
+        .data_blobs = &.{},
+        .global_count = 0,
+        .import_bindings = @constCast(&bindings),
+        .data_patches = &.{},
+        .instantiate_info = 0,
+        .body_info = 0,
+        .has_top_level_await = false,
+        .namespace_global = 0,
+        .requested_modules = &.{},
+        .local_exports = &.{},
+        .indirect_exports = @constCast(&indirect),
+        .star_exports = &.{},
+        .global_names = &.{"CompressionStream"},
+        .string_names = &.{ "log", "values", "entries" },
+    };
+    var names: std.ArrayList([]const u8) = .empty;
+    defer names.deinit(gpa);
+    try linker.append_module_function_names(gpa, &module, &names);
+    try testing.expectEqual(@as(usize, 4), names.items.len);
+    try testing.expectEqualStrings("CompressionStream", names.items[0]);
+    try testing.expectEqualStrings("existsSync", names.items[1]);
+    try testing.expectEqualStrings("readFileSync", names.items[2]);
+    try testing.expectEqualStrings(linker.listed_functions_name, names.items[3]);
+
+    names.clearRetainingCapacity();
+    module.string_names = &.{"log"};
+    module.global_names = &.{};
+    try linker.append_module_function_names(gpa, &module, &names);
+    try testing.expectEqual(@as(usize, 2), names.items.len);
+    try testing.expect(linker.is_listing_values_name("values"));
+    try testing.expect(linker.is_listing_values_name("entries"));
+    try testing.expect(!linker.is_listing_values_name("keys"));
 }

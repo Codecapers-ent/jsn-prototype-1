@@ -724,7 +724,9 @@ pub fn stringify(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 // each as a key, once.
 //
 pub fn property_list_of(rt: *Runtime, replacer: Value) Thrown!Value {
-    const list = array.create_array(rt, 0);
+    // The list is the serializer's own and never reaches the program, so it needs no
+    // Array.prototype (array.create_internal_array).
+    const list = array.create_internal_array(rt);
     const length = try conversions.length_of_array_like(rt, replacer);
     var index: f64 = 0;
     while (index < length) : (index += 1) {

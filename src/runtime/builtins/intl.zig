@@ -70,23 +70,28 @@ pub fn install(rt: *Runtime) void {
     define.method(rt, intl, "getCanonicalLocales", get_canonical_locales, 1, @src());
     define.method(rt, intl, "supportedValuesOf", supported_values_of, 1, @src());
     // In node's order.
-    define_service(rt, intl, "DateTimeFormat", date_time_format.install(rt));
-    define_service(rt, intl, "NumberFormat", number_format.install(rt));
-    define_service(rt, intl, "Collator", collator.install(rt));
-    define_service(rt, intl, "PluralRules", plural_rules.install(rt));
-    define_service(rt, intl, "RelativeTimeFormat", relative_time_format.install(rt));
-    define_service(rt, intl, "ListFormat", list_format.install(rt));
-    define_service(rt, intl, "Locale", locale_service.install(rt));
-    define_service(rt, intl, "DisplayNames", display_names.install(rt));
-    define_service(rt, intl, "Segmenter", segmenter.install(rt));
-    define_service(rt, intl, "DurationFormat", duration_format.install(rt));
+    define_service(rt, intl, "DateTimeFormat", date_time_format.install(rt), @src());
+    define_service(rt, intl, "NumberFormat", number_format.install(rt), @src());
+    define_service(rt, intl, "Collator", collator.install(rt), @src());
+    define_service(rt, intl, "PluralRules", plural_rules.install(rt), @src());
+    define_service(rt, intl, "RelativeTimeFormat", relative_time_format.install(rt), @src());
+    define_service(rt, intl, "ListFormat", list_format.install(rt), @src());
+    define_service(rt, intl, "Locale", locale_service.install(rt), @src());
+    define_service(rt, intl, "DisplayNames", display_names.install(rt), @src());
+    define_service(rt, intl, "Segmenter", segmenter.install(rt), @src());
+    define_service(rt, intl, "DurationFormat", duration_format.install(rt), @src());
     define.define_string_tag(rt, intl, "Intl");
     global_object.define_global(rt, "Intl", intl);
 }
 
-fn define_service(rt: *Runtime, intl: Value, name: []const u8, constructor: Value) void {
+//
+// Defines the service constructor `constructor` on Intl under `name`, when the executable holds
+// it: only when the program or kept runtime code names it (define.member_value). Its install runs
+// either way, since other built-ins reach the service through its intrinsics.
+//
+inline fn define_service(rt: *Runtime, intl: Value, comptime name: []const u8, constructor: Value, comptime place: std.builtin.SourceLocation) void {
     const attributes = property_table.attribute.writable | property_table.attribute.configurable;
-    define.define_value(rt, intl, name, constructor, attributes);
+    define.member_value(rt, intl, name, constructor, attributes, place);
 }
 
 fn out_of_memory(rt: *Runtime) noreturn {

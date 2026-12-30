@@ -48,6 +48,8 @@ pub const request_words: u64 = 3;
 // orders them.
 //
 pub fn create_generator(rt: *Runtime, callee: Value, this: Value, arguments: []const Value, is_async: bool) Thrown!Value {
+    // Code that makes a generator keeps the coroutine functions its awaits resume through.
+    std.mem.doNotOptimizeAway(&function.kept_coroutines);
     var fallback: runtime_state.Intrinsic = .generator_prototype;
     var class: object_layout.ObjectClass = .generator;
     if (is_async) {

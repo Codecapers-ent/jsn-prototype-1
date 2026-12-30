@@ -1274,16 +1274,16 @@ pub fn format_entries(rt: *Runtime, context: *Context, entries: *std.ArrayList(T
             format_array_buffer_contents(rt, entries, value);
             const buffer = typed_array_buffer.buffer_of(value);
             const byte_length: u64 = if (typed_array_buffer.is_detached(buffer)) 0 else buffer.byte_length;
-            try __append_hidden_entry(rt, context, entries, "byteLength", value_module.from_number(@floatFromInt(byte_length)), level);
+            try __append_hidden_entry(rt, context, entries, runtime_state.label("byteLength"), value_module.from_number(@floatFromInt(byte_length)), level);
         },
         .data_view => {
             const view = data_view.data_view_of(value);
             const out_of_bounds = data_view.is_out_of_bounds(view);
             const byte_length: u64 = if (out_of_bounds) 0 else data_view.view_byte_length(view);
             const byte_offset: u64 = if (out_of_bounds) 0 else view.byte_offset;
-            try __append_hidden_entry(rt, context, entries, "byteLength", value_module.from_number(@floatFromInt(byte_length)), level);
-            try __append_hidden_entry(rt, context, entries, "byteOffset", value_module.from_number(@floatFromInt(byte_offset)), level);
-            try __append_hidden_entry(rt, context, entries, "buffer", view.buffer, level);
+            try __append_hidden_entry(rt, context, entries, runtime_state.label("byteLength"), value_module.from_number(@floatFromInt(byte_length)), level);
+            try __append_hidden_entry(rt, context, entries, runtime_state.label("byteOffset"), value_module.from_number(@floatFromInt(byte_offset)), level);
+            try __append_hidden_entry(rt, context, entries, runtime_state.label("buffer"), view.buffer, level);
         },
         .weak_map, .weak_set => {
             var entry: Text = .empty;

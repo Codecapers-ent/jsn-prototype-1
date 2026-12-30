@@ -464,7 +464,8 @@ pub fn evaluate_util(rt: *Runtime, index: u64) Thrown!void {
     const default_object = try create_util(rt, state);
     assert(value_module.is_object(default_object));
     assert(try module_value(rt, state, "default") == default_object);
-    const export_names = [_][]const u8{
+    // Labels, which name nothing (make_kept_module_function).
+    const export_names = comptime node_shared.labels(&.{
         "inspect",          "format",         "formatWithOptions",
         "stripVTControlCharacters",           "styleText",
         "inherits",         "callbackify",    "promisify",
@@ -479,7 +480,8 @@ pub fn evaluate_util(rt: *Runtime, index: u64) Thrown!void {
         "diff",             "TextEncoder",    "TextDecoder",
         "getCallSites",     "setTraceSigInt", "_errnoException",
         "_exceptionWithHostPort",             "default",
-    };
+    });
+
     for (export_names) |name| {
         const value = try module_value(rt, state, name);
         assert(value != value_module.empty_value);
@@ -513,6 +515,26 @@ pub fn held_value(rt: *Runtime, held: Value, name: []const u8) Thrown!Value {
     assert(value_module.is_object(held));
     assert(name.len > 0);
     return node_shared.state_get(rt, held, name);
+}
+
+//
+// Makes one of node:util's exported functions, a plain function holding the shared state, and
+// keeps it in the shared state under `name`. Its code is kept only when the program or kept
+// runtime code names it by one of `names`, its own name and, for debuglog, `debug` too
+// (node_shared.make_kept_function, docs/tree-shaking.md). Making it names nothing, so its name
+// is a label here, as are the tables evaluate_util and make_default_object export it by.
+//
+pub inline fn make_kept_module_function(
+    rt: *Runtime,
+    state: Value,
+    comptime name: []const u8,
+    comptime names: []const []const u8,
+    comptime body: define.NativeBody,
+    length: u32,
+) Value {
+    const made = node_shared.make_kept_function(rt, name, names, body, length, state, @src());
+    set_state_value(rt, state, runtime_state.label(name), made);
+    return made;
 }
 
 //
@@ -741,30 +763,13 @@ pub fn create_util(rt: *Runtime, state: Value) Thrown!Value {
     try create_inspect(rt, state);
     try create_colors(rt, state);
     try create_styles(rt, state);
-    const format = node_shared.make_plain_function(rt, format_body, "format", 0, state);
-    set_state_value(rt, state, "format", format);
-    const format_with_options = node_shared.make_plain_function(
-        rt,
-        format_with_options_body,
-        "formatWithOptions",
-        1,
-        state,
-    );
-    set_state_value(rt, state, "formatWithOptions", format_with_options);
+    _ = make_kept_module_function(rt, state, "format", &.{"format"}, format_body, 0);
+    _ = make_kept_module_function(rt, state, "formatWithOptions", &.{"formatWithOptions"}, format_with_options_body, 1);
     try create_ansi_pattern(rt, state);
-    const strip = node_shared.make_plain_function(
-        rt,
-        strip_vt_control_characters_body,
-        "stripVTControlCharacters",
-        1,
-        state,
-    );
-    set_state_value(rt, state, "stripVTControlCharacters", strip);
+    _ = make_kept_module_function(rt, state, "stripVTControlCharacters", &.{"stripVTControlCharacters"}, strip_vt_control_characters_body, 1);
     try create_hex_pattern(rt, state);
-    const style_text = node_shared.make_plain_function(rt, style_text_body, "styleText", 3, state);
-    set_state_value(rt, state, "styleText", style_text);
-    const inherits = node_shared.make_plain_function(rt, inherits_body, "inherits", 2, state);
-    set_state_value(rt, state, "inherits", inherits);
+    _ = make_kept_module_function(rt, state, "styleText", &.{"styleText"}, style_text_body, 3);
+    _ = make_kept_module_function(rt, state, "inherits", &.{"inherits"}, inherits_body, 2);
     const on_rejected = make_closure_function(
         rt,
         callbackify_on_rejected_body,
@@ -773,14 +778,7 @@ pub fn create_util(rt: *Runtime, state: Value) Thrown!Value {
         state,
     );
     set_state_value(rt, state, "callbackifyOnRejected", on_rejected);
-    const callbackify = node_shared.make_plain_function(
-        rt,
-        callbackify_body,
-        "callbackify",
-        1,
-        state,
-    );
-    set_state_value(rt, state, "callbackify", callbackify);
+    _ = make_kept_module_function(rt, state, "callbackify", &.{"callbackify"}, callbackify_body, 1);
     const signals = node_os.make_constant_group(rt, rt.platform.os, &node_os.signal_constants);
     _ = try object.set_integrity_level(rt, signals, true);
     set_state_value(rt, state, "signals", signals);
@@ -788,76 +786,18 @@ pub fn create_util(rt: *Runtime, state: Value) Thrown!Value {
     const keys_key = define.key_of(rt, "keys");
     const object_keys = try conversions.get_value_property(rt, object_constructor, keys_key);
     set_state_value(rt, state, "ObjectKeys", object_keys);
-    const convert = node_shared.make_plain_function(
-        rt,
-        convert_process_signal_to_exit_code_body,
-        "convertProcessSignalToExitCode",
-        1,
-        state,
-    );
-    set_state_value(rt, state, "convertProcessSignalToExitCode", convert);
-    const parse_env = node_shared.make_plain_function(rt, parse_env_body, "parseEnv", 1, state);
-    set_state_value(rt, state, "parseEnv", parse_env);
-    const call_sites = node_shared.make_plain_function(
-        rt,
-        get_call_sites_body,
-        "getCallSites",
-        0,
-        state,
-    );
-    set_state_value(rt, state, "getCallSites", call_sites);
-    const trace_sig_int = node_shared.make_plain_function(
-        rt,
-        set_trace_sig_int_body,
-        "setTraceSigInt",
-        1,
-        state,
-    );
-    set_state_value(rt, state, "setTraceSigInt", trace_sig_int);
-    const errno_exception_fn = node_shared.make_plain_function(
-        rt,
-        errno_exception_body,
-        "_errnoException",
-        0,
-        state,
-    );
-    set_state_value(rt, state, "_errnoException", errno_exception_fn);
-    const host_port_fn = node_shared.make_plain_function(
-        rt,
-        exception_with_host_port_body,
-        "_exceptionWithHostPort",
-        0,
-        state,
-    );
-    set_state_value(rt, state, "_exceptionWithHostPort", host_port_fn);
-    const error_map = node_shared.make_plain_function(
-        rt,
-        get_system_error_map_body,
-        "getSystemErrorMap",
-        0,
-        state,
-    );
-    set_state_value(rt, state, "getSystemErrorMap", error_map);
-    const error_name = node_shared.make_plain_function(
-        rt,
-        get_system_error_name_body,
-        "getSystemErrorName",
-        1,
-        state,
-    );
-    set_state_value(rt, state, "getSystemErrorName", error_name);
-    const error_message = node_shared.make_plain_function(
-        rt,
-        get_system_error_message_body,
-        "getSystemErrorMessage",
-        1,
-        state,
-    );
-    set_state_value(rt, state, "getSystemErrorMessage", error_message);
+    _ = make_kept_module_function(rt, state, "convertProcessSignalToExitCode", &.{"convertProcessSignalToExitCode"}, convert_process_signal_to_exit_code_body, 1);
+    _ = make_kept_module_function(rt, state, "parseEnv", &.{"parseEnv"}, parse_env_body, 1);
+    _ = make_kept_module_function(rt, state, "getCallSites", &.{"getCallSites"}, get_call_sites_body, 0);
+    _ = make_kept_module_function(rt, state, "setTraceSigInt", &.{"setTraceSigInt"}, set_trace_sig_int_body, 1);
+    _ = make_kept_module_function(rt, state, "_errnoException", &.{"_errnoException"}, errno_exception_body, 0);
+    _ = make_kept_module_function(rt, state, "_exceptionWithHostPort", &.{"_exceptionWithHostPort"}, exception_with_host_port_body, 0);
+    _ = make_kept_module_function(rt, state, "getSystemErrorMap", &.{"getSystemErrorMap"}, get_system_error_map_body, 0);
+    _ = make_kept_module_function(rt, state, "getSystemErrorName", &.{"getSystemErrorName"}, get_system_error_name_body, 1);
+    _ = make_kept_module_function(rt, state, "getSystemErrorMessage", &.{"getSystemErrorMessage"}, get_system_error_message_body, 1);
     try create_promisify(rt, state);
     try create_codes_warned(rt, state);
-    const deprecate = node_shared.make_plain_function(rt, deprecate_body, "deprecate", 3, state);
-    set_state_value(rt, state, "deprecate", deprecate);
+    _ = make_kept_module_function(rt, state, "deprecate", &.{"deprecate"}, deprecate_body, 3);
     try initialize_debug_env_from_platform(rt, state);
     const string_prototype = runtime_state.intrinsic(rt, .string_prototype);
     const upper_key = define.key_of(rt, "toUpperCase");
@@ -865,33 +805,11 @@ pub fn create_util(rt: *Runtime, state: Value) Thrown!Value {
     set_state_value(rt, state, "stringToUpperCase", to_upper_case);
     const noop = make_closure_function(rt, debug_noop_body, "noop", 0, state);
     set_state_value(rt, state, "debugNoop", noop);
-    const debuglog = node_shared.make_plain_function(rt, debuglog_body, "debuglog", 2, state);
-    set_state_value(rt, state, "debuglog", debuglog);
-    set_state_value(rt, state, "debug", debuglog);
-    const deep = node_shared.make_plain_function(
-        rt,
-        is_deep_strict_equal_body,
-        "isDeepStrictEqual",
-        3,
-        state,
-    );
-    set_state_value(rt, state, "isDeepStrictEqual", deep);
-    const partial = node_shared.make_plain_function(
-        rt,
-        is_partial_deep_strict_equal_body,
-        "isPartialDeepStrictEqual",
-        2,
-        state,
-    );
-    set_state_value(rt, state, "isPartialDeepStrictEqual", partial);
-    const mark = node_shared.make_plain_function(
-        rt,
-        mark_promise_as_handled_body,
-        "markPromiseAsHandled",
-        1,
-        state,
-    );
-    set_state_value(rt, state, "markPromiseAsHandled", mark);
+    const debuglog = make_kept_module_function(rt, state, "debuglog", &.{ "debuglog", "debug" }, debuglog_body, 2);
+    set_state_value(rt, state, runtime_state.label("debug"), debuglog);
+    _ = make_kept_module_function(rt, state, "isDeepStrictEqual", &.{"isDeepStrictEqual"}, is_deep_strict_equal_body, 3);
+    _ = make_kept_module_function(rt, state, "isPartialDeepStrictEqual", &.{"isPartialDeepStrictEqual"}, is_partial_deep_strict_equal_body, 2);
+    _ = make_kept_module_function(rt, state, "markPromiseAsHandled", &.{"markPromiseAsHandled"}, mark_promise_as_handled_body, 1);
     const default_object = try make_default_object(rt, state);
     assert(value_module.is_object(default_object));
     set_state_value(rt, state, "default", default_object);
@@ -2078,8 +1996,7 @@ pub fn next_tick(rt: *Runtime, arguments: []const Value) Thrown!Value {
 //
 pub fn create_promisify(rt: *Runtime, state: Value) Thrown!void {
     assert(value_module.is_object(state));
-    const promisify = node_shared.make_plain_function(rt, promisify_body, "promisify", 1, state);
-    set_state_value(rt, state, "promisify", promisify);
+    const promisify = make_kept_module_function(rt, state, "promisify", &.{"promisify"}, promisify_body, 1);
     const custom_symbol = try module_value(rt, state, "kCustomPromisifiedSymbol");
     try assign_named(rt, promisify, "custom", custom_symbol);
     assert(object.is_callable(promisify));
@@ -3300,7 +3217,8 @@ pub fn get_call_sites_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn make_default_object(rt: *Runtime, state: Value) Thrown!Value {
     assert(value_module.is_object(state));
     const default_object = object.create_plain_object(rt);
-    const names = [_][]const u8{
+    // Labels, which name nothing (make_kept_module_function).
+    const names = comptime node_shared.labels(&.{
         "_errnoException",   "_exceptionWithHostPort",
         "callbackify",       "convertProcessSignalToExitCode",
         "debug",             "debuglog",
@@ -3316,7 +3234,8 @@ pub fn make_default_object(rt: *Runtime, state: Value) Thrown!Value {
         "TextDecoder",       "TextEncoder",    "MIMEType",
         "MIMEParams",        "diff",           "debounce",
         "throttle",          "setTraceSigInt",
-    };
+    });
+
     for (names) |name| {
         const value = try module_value(rt, state, name);
         assert(value != value_module.empty_value);

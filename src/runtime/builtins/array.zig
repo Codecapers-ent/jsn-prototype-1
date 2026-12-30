@@ -59,50 +59,50 @@ pub fn install(rt: *Runtime) void {
     define.method(rt, constructor, "from", array_from, 1, @src());
     define.method(rt, constructor, "fromAsync", array_from_async, 1, @src());
     define.define_getter(rt, constructor, runtime_state.well_known_symbol(rt, .species), species_getter, null);
-    define.method(rt, prototype, "at", at, 1, @src());
-    define.method(rt, prototype, "concat", concat, 1, @src());
-    define.method(rt, prototype, "entries", entries, 0, @src());
-    define.method(rt, prototype, "every", every, 1, @src());
-    define.method(rt, prototype, "fill", fill, 1, @src());
-    define.method(rt, prototype, "filter", filter, 1, @src());
-    define.method(rt, prototype, "find", find, 1, @src());
-    define.method(rt, prototype, "findIndex", find_index, 1, @src());
-    define.method(rt, prototype, "findLast", find_last, 1, @src());
-    define.method(rt, prototype, "findLastIndex", find_last_index, 1, @src());
-    define.method(rt, prototype, "flat", flat, 0, @src());
-    define.method(rt, prototype, "forEach", for_each, 1, @src());
-    define.method(rt, prototype, "includes", includes, 1, @src());
-    define.method(rt, prototype, "indexOf", index_of, 1, @src());
-    define.method(rt, prototype, "join", join, 1, @src());
-    define.method(rt, prototype, "keys", keys, 0, @src());
-    define.method(rt, prototype, "lastIndexOf", last_index_of, 1, @src());
-    define.method(rt, prototype, "map", map, 1, @src());
-    define.method(rt, prototype, "pop", pop, 0, @src());
-    define.method(rt, prototype, "push", push, 1, @src());
-    define.method(rt, prototype, "reduce", reduce, 1, @src());
-    define.method(rt, prototype, "reduceRight", reduce_right, 1, @src());
-    define.method(rt, prototype, "reverse", reverse, 0, @src());
-    define.method(rt, prototype, "shift", shift, 0, @src());
-    define.method(rt, prototype, "slice", slice, 2, @src());
-    define.method(rt, prototype, "some", some, 1, @src());
-    define.method(rt, prototype, "sort", sort, 1, @src());
-    define.method(rt, prototype, "splice", splice, 2, @src());
-    define.method(rt, prototype, "toString", to_string, 0, @src());
-    define.method(rt, prototype, "unshift", unshift, 1, @src());
-    define.method(rt, prototype, "copyWithin", copy_within, 2, @src());
-    define.method(rt, prototype, "flatMap", flat_map, 1, @src());
-    define.method(rt, prototype, "toLocaleString", to_locale_string, 0, @src());
-    define.method(rt, prototype, "toReversed", to_reversed, 0, @src());
-    define.method(rt, prototype, "toSorted", to_sorted, 1, @src());
-    define.method(rt, prototype, "toSpliced", to_spliced, 2, @src());
-    define.method(rt, prototype, "with", with, 2, @src());
+    define.held_method(rt, prototype, .array_prototype, "at", at, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "concat", concat, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "entries", entries, 0, @src());
+    define.held_method(rt, prototype, .array_prototype, "every", every, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "fill", fill, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "filter", filter, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "find", find, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "findIndex", find_index, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "findLast", find_last, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "findLastIndex", find_last_index, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "flat", flat, 0, @src());
+    define.held_method(rt, prototype, .array_prototype, "forEach", for_each, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "includes", includes, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "indexOf", index_of, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "join", join, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "keys", keys, 0, @src());
+    define.held_method(rt, prototype, .array_prototype, "lastIndexOf", last_index_of, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "map", map, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "pop", pop, 0, @src());
+    define.held_method(rt, prototype, .array_prototype, "push", push, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "reduce", reduce, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "reduceRight", reduce_right, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "reverse", reverse, 0, @src());
+    define.held_method(rt, prototype, .array_prototype, "shift", shift, 0, @src());
+    define.held_method(rt, prototype, .array_prototype, "slice", slice, 2, @src());
+    define.held_method(rt, prototype, .array_prototype, "some", some, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "sort", sort, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "splice", splice, 2, @src());
+    define.held_method(rt, prototype, .array_prototype, "toString", to_string, 0, @src());
+    define.held_method(rt, prototype, .array_prototype, "unshift", unshift, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "copyWithin", copy_within, 2, @src());
+    define.held_method(rt, prototype, .array_prototype, "flatMap", flat_map, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "toLocaleString", to_locale_string, 0, @src());
+    define.held_method(rt, prototype, .array_prototype, "toReversed", to_reversed, 0, @src());
+    define.held_method(rt, prototype, .array_prototype, "toSorted", to_sorted, 1, @src());
+    define.held_method(rt, prototype, .array_prototype, "toSpliced", to_spliced, 2, @src());
+    define.held_method(rt, prototype, .array_prototype, "with", with, 2, @src());
     const values_function = define.define_method(rt, prototype, "values", values, 0);
     define.set_intrinsic(rt, .array_prototype_values, values_function);
     const iterator_key = runtime_state.well_known_symbol(rt, .iterator);
     object.define_builtin_property(rt, prototype, iterator_key, values_function);
-    const unscopables_key = runtime_state.well_known_symbol(rt, .unscopables);
-    const unscopables = unscopables_list(rt);
-    object.define_property_with_attributes(rt, prototype, unscopables_key, unscopables, attribute.configurable);
+    // Made only when the executable holds it: when kept runtime code looks a property up by
+    // Symbol.unscopables, as a `with` statement's lookups do, or the program names the symbol.
+    define.symbol_value(rt, prototype, .array_prototype, .unscopables, unscopables_list, attribute.configurable, @src());
 }
 
 //
@@ -119,8 +119,10 @@ pub const unscopable_names = [_][]const u8{
 //
 pub fn unscopables_list(rt: *Runtime) Value {
     const list = object.create_object(rt, value_module.null_value);
-    for (unscopable_names) |name| {
-        define.define_value(rt, list, name, value_module.true_value, attribute.default_data);
+    // Unrolled, so each name is defined from text kept apart from the runtime's strings: a
+    // reference to a string of a method's name keeps the method (docs/tree-shaking.md).
+    inline for (unscopable_names) |name| {
+        define.named_value(rt, list, name, value_module.true_value, attribute.default_data);
     }
     return list;
 }

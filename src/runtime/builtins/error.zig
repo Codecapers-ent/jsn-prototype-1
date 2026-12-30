@@ -102,18 +102,6 @@ pub fn install(rt: *Runtime) void {
         define.set_intrinsic(rt, errors.prototype_of_kind(error_type.kind), prototype);
         define.set_intrinsic(rt, constructor_of_kind(error_type.kind), constructor);
     }
-    const aggregate_prototype = object.create_object(rt, error_prototype);
-    const aggregate_constructor = define.create_constructor(
-        rt,
-        aggregate_error_body,
-        "AggregateError",
-        2,
-        aggregate_prototype,
-        error_constructor,
-    );
-    define_name_and_message(rt, aggregate_prototype, "AggregateError");
-    define.set_intrinsic(rt, .aggregate_error_prototype, aggregate_prototype);
-    define.set_intrinsic(rt, .aggregate_error_constructor, aggregate_constructor);
     const suppressed_prototype = object.create_object(rt, error_prototype);
     const suppressed_constructor = define.create_constructor(
         rt,
@@ -126,6 +114,31 @@ pub fn install(rt: *Runtime) void {
     define_name_and_message(rt, suppressed_prototype, "SuppressedError");
     define.set_intrinsic(rt, .suppressed_error_prototype, suppressed_prototype);
     define.set_intrinsic(rt, .suppressed_error_constructor, suppressed_constructor);
+}
+
+//
+// Installs AggregateError and AggregateError.prototype, an area of their own: the AggregateError
+// constructor iterates its argument, which needs the iterator and Array built-ins, and every
+// program keeps the other errors, which the runtime throws. The constructor and its prototype are
+// kept when the program names AggregateError, or runtime code makes one, as Promise.any does
+// through the intrinsic (docs/tree-shaking.md). The global is defined with the others, in V8's
+// order (global_object.constructor_globals).
+//
+pub fn install_aggregate_error(rt: *Runtime) void {
+    const error_prototype = runtime_state.intrinsic(rt, .error_prototype);
+    const error_constructor = runtime_state.intrinsic(rt, .error_constructor);
+    const aggregate_prototype = object.create_object(rt, error_prototype);
+    const aggregate_constructor = define.create_constructor(
+        rt,
+        aggregate_error_body,
+        "AggregateError",
+        2,
+        aggregate_prototype,
+        error_constructor,
+    );
+    define_name_and_message(rt, aggregate_prototype, "AggregateError");
+    define.set_intrinsic(rt, .aggregate_error_prototype, aggregate_prototype);
+    define.set_intrinsic(rt, .aggregate_error_constructor, aggregate_constructor);
 }
 
 //
@@ -161,12 +174,15 @@ comptime {
 // Makes the error object of a constructor call: from new.target's prototype (the active
 // function's when called without new), with the message and the cause option.
 //
-pub fn create_from_call(rt: *Runtime, call: *const NativeCall, kind: ErrorKind, message_index: usize) Thrown!Value {
+pub fn create_from_call(rt: *Runtime, call: *const NativeCall, comptime kind: ErrorKind, message_index: usize) Thrown!Value {
     var new_target = call.new_target;
     if (new_target == undefined_value) {
         new_target = call.callee;
     }
-    const prototype = try function.prototype_from_constructor_in(rt, new_target, .@"error", errors.prototype_of_kind(kind));
+    // The kind is known when this is compiled, so only its own area is kept: AggregateError is
+    // an area apart from the other errors.
+    const default = comptime errors.prototype_of_kind(kind);
+    const prototype = try function.prototype_from_constructor_in(rt, new_target, comptime runtime_state.area_of(default), default);
     const made = object.allocate_object(rt, object_layout.Object, .@"error", prototype);
     const error_value = object_layout.value_of_object(made);
     try errors.install_stack(rt, error_value);

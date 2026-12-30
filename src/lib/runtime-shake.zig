@@ -67,6 +67,19 @@ pub const ProgramNames = struct {
     // Whether the program can name any property, so every built-in method is kept.
     //
     all: bool = false,
+
+    //
+    // The fixed starts of keys the program works out as it runs, as "get" in `value["get" +
+    // part]`: each keeps the built-in members whose names start with it.
+    //
+    prefixes: []const []const u8 = &.{},
+
+    //
+    // The holders, as define.Holder names them (`object_prototype`, `array_prototype`), whose
+    // every member the program can ask for by a key worked out as it runs, as `key in table`
+    // does for an object of its own.
+    //
+    holders: []const []const u8 = &.{},
 };
 
 //
@@ -147,6 +160,8 @@ pub fn shake_runtime_with_names(
     defer walk.named.deinit(gpa);
     if (names.all) try walk.make_all_live();
     for (names.names) |name| try walk.make_live(name, runtime_image.not_kept);
+    try walk.make_prefixes_live(names.prefixes);
+    try walk.make_holders_live(names.holders);
     var next: usize = 0;
     while (next < queue.items.len) : (next += 1) {
         const node = queue.items[next];
@@ -492,6 +507,12 @@ const Members = struct {
     name_of_slot: std.AutoHashMapUnmanaged(u32, []const u8) = .empty,
 
     //
+    // The holder of each slot node that has one, the name after the `@` at the end of its
+    // section name (define.Holder).
+    //
+    holder_of_slot: std.AutoHashMapUnmanaged(u32, []const u8) = .empty,
+
+    //
     // The marker node of the built-in area that makes each global, by the global's name, from
     // the package's symbols jsn_global_ and the name (src/runtime/builtins/registry.zig).
     //
@@ -513,11 +534,18 @@ const Members = struct {
             const name = runtime_pack.node_name_of(pack, node);
             if (!std.mem.startsWith(u8, name, member_slot_prefix)) continue;
             const rest = name[member_slot_prefix.len..];
-            const method = rest[0 .. std.mem.lastIndexOfScalar(u8, rest, ':') orelse rest.len];
+            const colon = std.mem.lastIndexOfScalar(u8, rest, ':') orelse rest.len;
+            const method = rest[0..colon];
             const entry = try members.slots.getOrPut(gpa, method);
             if (!entry.found_existing) entry.value_ptr.* = .empty;
             try entry.value_ptr.append(gpa, node);
             try members.name_of_slot.put(gpa, node, method);
+            // The tag after the colon ends with `@` and the holder's name for a member of a
+            // holder's object.
+            if (colon < rest.len) {
+                const tag = rest[colon + 1 ..];
+                if (std.mem.indexOfScalar(u8, tag, '@')) |at| try members.holder_of_slot.put(gpa, node, tag[at + 1 ..]);
+            }
         }
         for (pack.symbols) |symbol| {
             const name = runtime_pack.name_at(pack, symbol.name);
@@ -557,6 +585,7 @@ const Members = struct {
         while (lists.next()) |list| list.deinit(gpa);
         members.slots.deinit(gpa);
         members.name_of_slot.deinit(gpa);
+        members.holder_of_slot.deinit(gpa);
         members.global_markers.deinit(gpa);
         members.symbol_markers.deinit(gpa);
     }
@@ -635,6 +664,36 @@ const Walk = struct {
         entry.value_ptr.* = by;
         for (slots.items) |slot| {
             if (walk.reached.isSet(slot)) try walk.reach_entries(slot, by);
+        }
+    }
+
+    //
+    // Marks used, by the program, every member whose name starts with one of `prefixes`.
+    //
+    fn make_prefixes_live(walk: *Walk, prefixes: []const []const u8) Allocator.Error!void {
+        if (prefixes.len == 0) return;
+        var names = walk.members.slots.keyIterator();
+        while (names.next()) |name| {
+            for (prefixes) |prefix| {
+                if (!std.mem.startsWith(u8, name.*, prefix)) continue;
+                try walk.make_live(name.*, runtime_image.not_kept);
+                break;
+            }
+        }
+    }
+
+    //
+    // Marks used, by the program, every member of the holders `holders` names.
+    //
+    fn make_holders_live(walk: *Walk, holders: []const []const u8) Allocator.Error!void {
+        if (holders.len == 0) return;
+        var slots = walk.members.holder_of_slot.iterator();
+        while (slots.next()) |entry| {
+            for (holders) |holder| {
+                if (!std.mem.eql(u8, entry.value_ptr.*, holder)) continue;
+                try walk.make_live(walk.members.name_of_slot.get(entry.key_ptr.*).?, runtime_image.not_kept);
+                break;
+            }
         }
     }
 

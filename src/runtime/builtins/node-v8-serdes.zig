@@ -1994,9 +1994,11 @@ pub const Reader = struct {
             .{ .sub_tag = error_tag.type_error, .prototype = .type_error_prototype },
             .{ .sub_tag = error_tag.uri_error, .prototype = .uri_error_prototype },
         };
-        for (kinds) |kind| {
+        // Unrolled, so each prototype is named at compile time and keeps only its own area
+        // (runtime_state.intrinsic), where intrinsic_of would keep every built-in area.
+        inline for (kinds) |kind| {
             if (sub_tag == kind.sub_tag) {
-                prototype = runtime_state.intrinsic_of(rt, kind.prototype);
+                prototype = runtime_state.intrinsic(rt, kind.prototype);
                 sub_tag = @intCast(self.read_varint(8) orelse return null);
                 break;
             }

@@ -927,3 +927,48 @@ test "the Console constructor options and errors" {
         "ERR_INVALID_ARG_TYPE",
     );
 }
+
+test "a console's Maps: the timers and counts each console holds, and the inspect options the first console with options makes" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const object = @import("../object.zig");
+    const object_layout = @import("../object-layout.zig");
+    const undef = value_module.undefined_value;
+    const state = console.shared_state(rt);
+    const global_console = test_runtime.lookup(rt, "console");
+    // The global console's timers and counts are Maps; no console has inspect options yet, so
+    // there is no Map of them.
+    try std.testing.expectEqual(object_layout.ObjectClass.map, object_layout.class_of(try console.times_of(rt, global_console)));
+    try std.testing.expectEqual(object_layout.ObjectClass.map, object_layout.class_of(try console.counts_of(rt, global_console)));
+    try std.testing.expectEqual(undef, try console.state_get(rt, state, "inspectOptionsMap"));
+    try std.testing.expectEqual(undef, try console.inspect_options_of(rt, global_console));
+    // A console made without inspect options makes no Map of them either.
+    const stream = object.create_plain_object(rt);
+    const noop = test_runtime.lookup(rt, "Object.is");
+    for ([_][]const u8{ "write", "on", "removeListener" }) |name| {
+        try object.set_property(rt, stream, define.key_of(rt, name), noop);
+    }
+    const plain_options = object.create_plain_object(rt);
+    try object.set_property(rt, plain_options, define.key_of(rt, "stdout"), stream);
+    const plain = try test_runtime.call_value(rt, "console.Console", undef, &.{plain_options});
+    try std.testing.expectEqual(object_layout.ObjectClass.map, object_layout.class_of(try console.times_of(rt, plain)));
+    try std.testing.expectEqual(object_layout.ObjectClass.map, object_layout.class_of(try console.counts_of(rt, plain)));
+    try std.testing.expectEqual(undef, try console.state_get(rt, state, "inspectOptionsMap"));
+    // The first console with inspect options makes the Map and records them there.
+    const inspect_options = object.create_plain_object(rt);
+    try object.set_property(rt, inspect_options, define.key_of(rt, "depth"), test_runtime.number(1));
+    const options = object.create_plain_object(rt);
+    try object.set_property(rt, options, define.key_of(rt, "stdout"), stream);
+    try object.set_property(rt, options, define.key_of(rt, "inspectOptions"), inspect_options);
+    const made = try test_runtime.call_value(rt, "console.Console", undef, &.{options});
+    const map = try console.state_get(rt, state, "inspectOptionsMap");
+    try std.testing.expectEqual(object_layout.ObjectClass.map, object_layout.class_of(map));
+    try std.testing.expectEqual(inspect_options, try console.inspect_options_of(rt, made));
+    try std.testing.expectEqual(undef, try console.inspect_options_of(rt, plain));
+    // A second one adds to the same Map.
+    const second = try test_runtime.call_value(rt, "console.Console", undef, &.{options});
+    try std.testing.expectEqual(map, try console.state_get(rt, state, "inspectOptionsMap"));
+    try std.testing.expectEqual(inspect_options, try console.inspect_options_of(rt, second));
+}

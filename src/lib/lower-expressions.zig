@@ -986,6 +986,8 @@ pub fn branch_if_nullish(
 // Appends code that evaluates a member expression's object into `object` and its key into `key`
 // (a string for `.name`, the value for `[expression]`; for `super.name` the object is `this`).
 // Returns whether it is a super property. A private name puts the private name value in `key`.
+// `is_read` says that the member is only read, not written, deleted or called, so a computed key
+// on an object of the program's own is narrowed as such a read (note_member_read_key).
 //
 pub fn lower_member_parts(
     gpa: Allocator,
@@ -993,6 +995,7 @@ pub fn lower_member_parts(
     fields: syntax_tree.Member,
     object: ir.Slot,
     key: ir.Slot,
+    is_read: bool,
 ) Allocator.Error!bool {
     const object_node = lower_context.node_of(function, fields.object);
     var is_super = false;
@@ -1006,7 +1009,11 @@ pub fn lower_member_parts(
         }
     }
     if (fields.is_computed) {
-        try lower_context.note_property_key(gpa, function.module, fields.property);
+        if (is_read and !is_super) {
+            try lower_context.note_member_read_key(gpa, function.module, fields.object, fields.property);
+        } else {
+            try lower_context.note_property_key(gpa, function.module, fields.property);
+        }
         try lower_expression(gpa, function, fields.property, key);
         return is_super;
     }
@@ -1079,7 +1086,7 @@ pub fn lower_member(
     const mark = slot_mark(function);
     const object = new_slot(function);
     const key = new_slot(function);
-    const is_super = try lower_member_parts(gpa, function, fields, object, key);
+    const is_super = try lower_member_parts(gpa, function, fields, object, key, true);
     const is_private = is_private_member(function, fields);
     try emit_member_get(gpa, function, is_super, is_private, object, key, destination);
     release_slots(function, mark);
@@ -1101,7 +1108,7 @@ pub fn lower_callee(
         .member_expression => |fields| {
             const mark = slot_mark(function);
             const key = new_slot(function);
-            const is_super = try lower_member_parts(gpa, function, fields, this, key);
+            const is_super = try lower_member_parts(gpa, function, fields, this, key, false);
             const is_private = is_private_member(function, fields);
             try emit_member_get(gpa, function, is_super, is_private, this, key, callee);
             release_slots(function, mark);
@@ -1709,7 +1716,7 @@ pub fn lower_binary(
         release_slots(function, mark);
         return;
     }
-    if (fields.operator == .in) try lower_context.note_property_key(gpa, function.module, fields.left);
+    if (fields.operator == .in) try lower_context.note_in_key(gpa, function.module, fields.left, fields.right);
     try lower_expression(gpa, function, fields.left, left);
     try lower_expression(gpa, function, fields.right, right);
     const name = binary_operator_function(fields.operator);

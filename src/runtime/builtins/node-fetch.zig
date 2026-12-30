@@ -100,8 +100,10 @@ pub fn evaluate_fetch(rt: *Runtime, index: u64) Thrown!void {
     try node_fetch_index.create_inflate_class(rt, state);
     try node_undici.install(rt, state);
     const fetch = try node_fetch_index.create_fetch(rt, state);
-    node_shared.define_global(rt, "fetch", fetch, true);
-    try node_modules.set_export(rt, index, "fetch", fetch);
+    // By a label, which names nothing, so fetch's code is kept only when something else names
+    // it (node_fetch_index.create_fetch).
+    node_shared.define_global(rt, runtime_state.label("fetch"), fetch, true);
+    try node_modules.set_export(rt, index, runtime_state.label("fetch"), fetch);
     const websocket = try node_websocket.create_websocket_class(rt, state);
     node_shared.define_global(rt, "WebSocket", websocket, false);
     try node_modules.set_export(rt, index, "WebSocket", websocket);

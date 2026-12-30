@@ -15,6 +15,7 @@ const generator = @import("../generator.zig");
 const iteration = @import("../iteration.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
+const primitive = @import("primitive.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const typed_array_object = @import("../typed-array-object.zig");
@@ -52,6 +53,16 @@ pub fn install(rt: *Runtime) void {
     const next = define.define_method(rt, array_iterator_prototype, "next", array_iterator_next, 0);
     define.set_intrinsic(rt, .array_iterator_prototype_next, next);
     define.define_string_tag(rt, array_iterator_prototype, "Array Iterator");
+
+    // %StringIteratorPrototype%, the prototype of the iterators String.prototype[Symbol.iterator]
+    // makes. It is made here, not with String.prototype, so the String built-ins, which every
+    // property lookup on a primitive keeps, keep no iterator built-ins: the method's code, kept
+    // only when something names Symbol.iterator, keeps them through this intrinsic
+    // (docs/tree-shaking.md).
+    const string_iterator_prototype = object.create_object(rt, iterator_prototype);
+    define.set_intrinsic(rt, .string_iterator_prototype, string_iterator_prototype);
+    define.method(rt, string_iterator_prototype, "next", primitive.string_iterator_next, 0, @src());
+    define.define_string_tag(rt, string_iterator_prototype, "String Iterator");
 
     const generator_prototype = object.create_object(rt, iterator_prototype);
     define.set_intrinsic(rt, .generator_prototype, generator_prototype);

@@ -7,12 +7,14 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const async_function = @import("async-function.zig");
 const conversions = @import("conversions.zig");
 const errors = @import("errors.zig");
 const stack_limit = @import("stack-limit.zig");
 const function_info = @import("function-info.zig");
 const generator = @import("generator.zig");
+const module_records = @import("module-records.zig");
 const intern = @import("intern.zig");
 const object = @import("object.zig");
 const object_layout = @import("object-layout.zig");
@@ -157,6 +159,9 @@ pub inline fn create_closure(
         .generator => .generator_function_prototype,
         .async_generator => .async_generator_function_prototype,
     });
+    // A generator, async function or async generator is called through its coroutine, which the
+    // code that makes one keeps (coroutines).
+    if (group != .plain) std.mem.doNotOptimizeAway(&kept_coroutines);
     const made = allocate_function(rt, prototype, info.code_address, flags);
     made.info = @intFromPtr(info);
     made.environment = environment;
@@ -178,6 +183,107 @@ pub inline fn create_closure(
         object.define_property_with_attributes(rt, function_value, runtime_state.name_value(rt, .prototype), instance_prototype, attribute.writable);
     }
     return function_value;
+}
+
+//
+// Makes the closure of a module body with top-level await, an async function the runtime calls
+// itself and never hands to the program: a module's code has no `arguments` and its `this` is
+// undefined, so nothing can see the function object or its [[Prototype]]. It takes
+// Function.prototype rather than %AsyncFunction.prototype%, which keeps the iterator area.
+// call_module_function reaches it through `coroutines`, which the code of a module with
+// top-level await keeps, since every top-level await and `await using` calls jsn_module_await and
+// every `for await` calls jsn_get_async_iterator (docs/tree-shaking.md).
+//
+pub fn create_async_module_closure(rt: *Runtime, info: *const FunctionInfo) Value {
+    const kind = function_info.kind_of(info);
+    assert(closure_group_of(kind) == .async_function);
+    assert(!function_info.is_constructor_kind(kind));
+    const made = allocate_function(rt, runtime_state.intrinsic(rt, .function_prototype), info.code_address, 0);
+    made.info = @intFromPtr(info);
+    made.environment = 0;
+    made.home_object = value_module.undefined_value;
+    const function_value = object_layout.value_of_object(&made.object);
+    const name = object.key_from_bytes(rt, function_info.name_of(info));
+    define_length_and_name(rt, function_value, info.length, object.key_to_value(rt, name));
+    return function_value;
+}
+
+//
+// What a call of a generator, an async function or an async generator runs: it makes the
+// generator object, or starts the async function and gives its promise.
+//
+pub const Coroutines = struct {
+    //
+    // Makes a generator or async generator object for a call (generator.create_generator).
+    //
+    create_generator: *const @TypeOf(generator.create_generator),
+
+    //
+    // Starts an async function for a call (async_function.start_async_function).
+    //
+    start_async_function: *const @TypeOf(async_function.start_async_function),
+
+    //
+    // Resumes a coroutine waiting in an await, for the promise reaction job that settles it
+    // (async_function.resume_after_await).
+    //
+    resume_after_await: *const @TypeOf(async_function.resume_after_await),
+
+    //
+    // Makes the closure of a module body with top-level await (create_async_module_closure).
+    //
+    create_async_module_closure: *const @TypeOf(create_async_module_closure),
+
+    //
+    // ExecuteAsyncModule, which evaluating a module with top-level await, or one that imports
+    // such a module, runs (module_records.execute_async_module).
+    //
+    execute_async_module: *const @TypeOf(module_records.execute_async_module),
+};
+
+//
+// The coroutine functions, which the code that makes or runs a generator, an async function or an
+// async generator keeps: create_closure for those kinds, generator.create_generator,
+// async_function.start_async_function, and jsn_await, jsn_module_await and
+// jsn_get_async_iterator, which an async function's or an async module's code calls. A program
+// that makes none holds no generator objects, async functions or the promises and iterators they
+// make, though every call goes through call_function, every promise job through the reaction
+// jobs and every module's evaluation through module_records (docs/tree-shaking.md).
+//
+pub const kept_coroutines: Coroutines = .{
+    .create_generator = &generator.create_generator,
+    .start_async_function = &async_function.start_async_function,
+    .resume_after_await = &async_function.resume_after_await,
+    .create_async_module_closure = &create_async_module_closure,
+    .execute_async_module = &module_records.execute_async_module,
+};
+
+//
+// The coroutine functions, for call_function, in a section whose references keep nothing in the
+// runtime package, so the slot is null when the executable holds no code that makes such a
+// function, and then none exists. A var, so the compiler cannot read the value it starts with in
+// its place.
+//
+pub var coroutines: ?*const Coroutines linksection(coroutines_section) = &kept_coroutines;
+
+//
+// The section of `coroutines`.
+//
+const coroutines_section = if (builtin.os.tag == .freestanding) ".data.rel.ro.jsn_weak.coroutines" else switch (builtin.object_format) {
+    .macho => "__DATA,__data",
+    .coff => ".data",
+    else => ".data",
+};
+
+//
+// The coroutine functions, which exist whenever a generator, an async function or an async
+// generator does.
+//
+pub fn coroutine_calls() *const Coroutines {
+    // Read through a volatile pointer, so the optimizer cannot put the value the slot starts
+    // with in its place.
+    const slot: *const volatile ?*const Coroutines = &coroutines;
+    return slot.*.?;
 }
 
 //
@@ -284,13 +390,13 @@ pub fn call_function(rt: *Runtime, callee: Value, this: Value, arguments: []cons
     if (layout.info != 0) {
         const kind = function_info.kind_of(@ptrFromInt(layout.info));
         if (function_info.is_generator_kind(kind)) {
-            return generator.create_generator(rt, callee, this, arguments, false);
+            return coroutine_calls().create_generator(rt, callee, this, arguments, false);
         }
         if (function_info.is_async_generator_kind(kind)) {
-            return generator.create_generator(rt, callee, this, arguments, true);
+            return coroutine_calls().create_generator(rt, callee, this, arguments, true);
         }
         if (function_info.is_async_kind(kind)) {
-            return async_function.start_async_function(rt, callee, this, arguments);
+            return coroutine_calls().start_async_function(rt, callee, this, arguments);
         }
     }
     return invoke_code(rt, callee, this, arguments, value_module.undefined_value);

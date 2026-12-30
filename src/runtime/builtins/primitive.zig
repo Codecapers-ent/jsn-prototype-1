@@ -113,11 +113,9 @@ pub fn install_string(rt: *Runtime) void {
     define.method(rt, prototype, "toString", string_value_of, 0, @src());
     define.method(rt, prototype, "valueOf", string_value_of, 0, @src());
     const writable_configurable = attribute.writable | attribute.configurable;
+    // %StringIteratorPrototype% is the iterator area's (iterator.install), so String keeps no
+    // iterator built-ins; this method's code keeps them through the intrinsic it reads.
     define.symbol_method(rt, prototype, .iterator, string_iterator, 0, writable_configurable, @src());
-    const iterator_prototype = object.create_object(rt, runtime_state.intrinsic(rt, .iterator_prototype));
-    define.set_intrinsic(rt, .string_iterator_prototype, iterator_prototype);
-    define.method(rt, iterator_prototype, "next", string_iterator_next, 0, @src());
-    define.define_string_tag(rt, iterator_prototype, "String Iterator");
 }
 
 //
@@ -223,7 +221,7 @@ pub fn install_number(rt: *Runtime) void {
     define.set_intrinsic(rt, .number_prototype, prototype);
     const constructor = define.create_constructor(rt, number_constructor, "Number", 1, prototype, 0);
     define.set_intrinsic(rt, .number_constructor, constructor);
-    const constants = [_]struct { name: []const u8, value: f64 }{
+    const constants = comptime [_]struct { name: []const u8, value: f64 }{
         .{ .name = "EPSILON", .value = std.math.floatEps(f64) },
         .{ .name = "MAX_SAFE_INTEGER", .value = 9007199254740991 },
         .{ .name = "MAX_VALUE", .value = std.math.floatMax(f64) },
@@ -233,8 +231,10 @@ pub fn install_number(rt: *Runtime) void {
         .{ .name = "NEGATIVE_INFINITY", .value = -std.math.inf(f64) },
         .{ .name = "POSITIVE_INFINITY", .value = std.math.inf(f64) },
     };
-    for (constants) |constant| {
-        define.define_value(rt, constructor, constant.name, value_module.from_number(constant.value), 0);
+    // Unrolled, so each constant is a value of its own that the linker keeps only when it is
+    // named, with its name kept apart from the runtime's strings.
+    inline for (constants) |constant| {
+        define.member_value(rt, constructor, constant.name, value_module.from_number(constant.value), 0, @src());
     }
     define.method(rt, constructor, "isFinite", number_is_finite, 1, @src());
     define.method(rt, constructor, "isInteger", number_is_integer, 1, @src());

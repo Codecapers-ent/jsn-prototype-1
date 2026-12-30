@@ -912,6 +912,9 @@ pub export fn jsn_import_meta(rt: *Runtime, module_index: u64) callconv(.c) Valu
 }
 
 pub export fn jsn_module_await(rt: *Runtime, module_index: u64, value: Value, location: Value) callconv(.c) Value {
+    // A module with top-level await is made, evaluated and resumed through the coroutine
+    // functions (function.coroutines): every top-level await and `await using` calls this.
+    std.mem.doNotOptimizeAway(&function.kept_coroutines);
     return result_of(module_records.module_await(rt, module_index, value, location));
 }
 
@@ -937,6 +940,9 @@ pub export fn jsn_get_iterator(rt: *Runtime, value: Value) callconv(.c) Value {
 }
 
 pub export fn jsn_get_async_iterator(rt: *Runtime, value: Value) callconv(.c) Value {
+    // A `for await`, which at the top level makes a module async, keeps the coroutine functions
+    // as jsn_module_await does.
+    std.mem.doNotOptimizeAway(&function.kept_coroutines);
     return result_of(iteration.get_iterator(rt, value, true));
 }
 
@@ -1001,6 +1007,8 @@ pub fn __array_append_spread(rt: *Runtime, target: Value, iterable: Value) Throw
 }
 
 pub export fn jsn_await(rt: *Runtime, value: Value) callconv(.c) Value {
+    // An await resumes through the coroutine functions (function.coroutines).
+    std.mem.doNotOptimizeAway(&function.kept_coroutines);
     return result_of(async_function.await_value(rt, value));
 }
 

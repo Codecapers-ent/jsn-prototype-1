@@ -178,7 +178,8 @@ test "a relocation out of an instruction's reach is an error" {
 
 //
 // Packs an object whose jsn_runtime_start refers to the slots of four members, push, length,
-// @@iterator and unused, to the marker of Symbol.iterator and to the primordial's name
+// @@iterator and unused, of which push is Array.prototype's and unused Object.prototype's
+// (define.Holder), to the marker of Symbol.iterator and to the primordial's name
 // ArrayPrototypeGetLength, with a marker of the global Array, and shakes it with `names` as the
 // program's names, returning whether each member's code was kept.
 //
@@ -194,10 +195,10 @@ fn shake_members(names: runtime_shake.ProgramNames) ![4]bool {
         .{ .name = ".text.length_body", .flags = code_flags, .bytes = &code, .alignment = 16 },
         .{ .name = ".text.iterator_body", .flags = code_flags, .bytes = &code, .alignment = 16 },
         .{ .name = ".text.unused_body", .flags = code_flags, .bytes = &code, .alignment = 16 },
-        .{ .name = ".data.rel.ro.jsn_weak.member.push:1", .flags = slot_flags, .bytes = &slot, .alignment = 8 },
+        .{ .name = ".data.rel.ro.jsn_weak.member.push:1@array_prototype", .flags = slot_flags, .bytes = &slot, .alignment = 8 },
         .{ .name = ".data.rel.ro.jsn_weak.member.length:2", .flags = slot_flags, .bytes = &slot, .alignment = 8 },
         .{ .name = ".data.rel.ro.jsn_weak.member.@@iterator:3", .flags = slot_flags, .bytes = &slot, .alignment = 8 },
-        .{ .name = ".data.rel.ro.jsn_weak.member.unused:4", .flags = slot_flags, .bytes = &slot, .alignment = 8 },
+        .{ .name = ".data.rel.ro.jsn_weak.member.unused:4@object_prototype", .flags = slot_flags, .bytes = &slot, .alignment = 8 },
         .{ .name = ".rodata.jsn_symbol_marker.iterator", .flags = pack_runtime_test.rodata_flags, .bytes = "\x03", .alignment = 1 },
         .{ .name = ".rodata.jsn_area_array", .flags = pack_runtime_test.rodata_flags, .bytes = "\x00", .alignment = 1 },
         .{ .name = ".rodata.str1.1", .flags = pack_runtime_test.string_flags, .bytes = "ArrayPrototypeGetLength\x00", .entry_size = 1 },
@@ -259,4 +260,18 @@ test "a member is kept when the program names it, a primordial's name names it o
     try testing.expectEqual([4]bool{ false, true, true, false }, try shake_members(.{}));
     // A program that can name any property keeps every member.
     try testing.expectEqual([4]bool{ true, true, true, true }, try shake_members(.{ .all = true }));
+}
+
+test "a key with a fixed start keeps the members whose names start with it" {
+    try testing.expectEqual([4]bool{ true, true, true, false }, try shake_members(.{ .prefixes = &.{"pu"} }));
+    try testing.expectEqual([4]bool{ false, true, true, true }, try shake_members(.{ .prefixes = &.{ "x", "unu" } }));
+    // A start that is the whole name keeps that member.
+    try testing.expectEqual([4]bool{ true, true, true, false }, try shake_members(.{ .prefixes = &.{"push"} }));
+    try testing.expectEqual([4]bool{ false, true, true, false }, try shake_members(.{ .prefixes = &.{"pushes"} }));
+}
+
+test "a holder's members are kept together" {
+    try testing.expectEqual([4]bool{ false, true, true, true }, try shake_members(.{ .holders = &.{"object_prototype"} }));
+    try testing.expectEqual([4]bool{ true, true, true, true }, try shake_members(.{ .holders = &.{ "object_prototype", "array_prototype" } }));
+    try testing.expectEqual([4]bool{ true, true, true, false }, try shake_members(.{ .holders = &.{"array_prototype"} }));
 }

@@ -219,7 +219,7 @@ pub fn notify_one(rt: *Runtime, name: []const u8, id: i64) void {
 pub fn queue_destroy(rt: *Runtime, id: i64) void {
     assert(id != 0);
     if (rt.async_destroy_queue == undefined_value) {
-        rt.async_destroy_queue = array.create_array(rt, 0);
+        rt.async_destroy_queue = array.create_internal_array(rt);
     }
     const queue = rt.async_destroy_queue;
     const count = array.length_of(queue);

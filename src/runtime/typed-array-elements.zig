@@ -48,22 +48,25 @@ pub fn is_bigint_type(element_type: ElementType) bool {
 }
 
 //
-// Returns the constructor name of `element_type`, such as "Float16Array".
+// Returns the constructor name of `element_type`, such as "Float16Array". The names are labels
+// (runtime_state.label): they name a constructor in output, an error message or a definition, never
+// a global that runtime code looks up, so printing a typed array keeps no built-in area
+// (docs/tree-shaking.md).
 //
 pub fn constructor_name(element_type: ElementType) []const u8 {
     switch (element_type) {
-        .int8 => return "Int8Array",
-        .uint8 => return "Uint8Array",
-        .uint8_clamped => return "Uint8ClampedArray",
-        .int16 => return "Int16Array",
-        .uint16 => return "Uint16Array",
-        .int32 => return "Int32Array",
-        .uint32 => return "Uint32Array",
-        .float16 => return "Float16Array",
-        .float32 => return "Float32Array",
-        .float64 => return "Float64Array",
-        .big_int64 => return "BigInt64Array",
-        .big_uint64 => return "BigUint64Array",
+        .int8 => return runtime_state.label("Int8Array"),
+        .uint8 => return runtime_state.label("Uint8Array"),
+        .uint8_clamped => return runtime_state.label("Uint8ClampedArray"),
+        .int16 => return runtime_state.label("Int16Array"),
+        .uint16 => return runtime_state.label("Uint16Array"),
+        .int32 => return runtime_state.label("Int32Array"),
+        .uint32 => return runtime_state.label("Uint32Array"),
+        .float16 => return runtime_state.label("Float16Array"),
+        .float32 => return runtime_state.label("Float32Array"),
+        .float64 => return runtime_state.label("Float64Array"),
+        .big_int64 => return runtime_state.label("BigInt64Array"),
+        .big_uint64 => return runtime_state.label("BigUint64Array"),
     }
 }
 

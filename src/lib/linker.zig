@@ -1083,13 +1083,14 @@ pub fn shake_for_program(
             if (is_wildcard_member_name(name)) names.all = true;
             try name_list.append(gpa, name);
         }
-        // An import names the export it imports, which keeps a Node.js module's function of
-        // that name.
-        for (lowered.import_bindings) |binding| {
-            if (binding.import_name) |name| try name_list.append(gpa, name);
-        }
+        try append_module_function_names(gpa, lowered, &name_list);
     }
     names.names = name_list.items;
+    var prefix_list: std.ArrayList([]const u8) = .empty;
+    defer prefix_list.deinit(gpa);
+    var holder_list: std.ArrayList([]const u8) = .empty;
+    defer holder_list.deinit(gpa);
+    try gather_key_narrowings(gpa, modules, &names, &prefix_list, &holder_list);
     const parents: ?[]u32 = if (options.runtime_parts != null) try gpa.alloc(u32, pack.node_size.len) else null;
     defer if (parents) |list| gpa.free(list);
     runtime_shake.shake_runtime_with_names(gpa, pack, roots.items, names, target_page_size(options.target), image, parents) catch |err| switch (err) {
@@ -1111,6 +1112,125 @@ pub fn shake_for_program(
             error.WriteFailed => {},
         };
     }
+}
+
+//
+// Adds to `names` what the keys the modules work out as they run, narrowed by the compiler, can
+// name (docs/tree-shaking.md, "Wildcard references"): the fixed starts of keys, as "get" in
+// `value["get" + part]`, into `prefixes`, and the holders whose every member a module's own
+// objects can reach, as Object.prototype's for `key in table`, into `holders`, both of which
+// `names` borrows. When a narrowing holds only while the program leaves a built-in as it is
+// (narrowings_need_all_members), every member is kept instead.
+//
+pub fn gather_key_narrowings(
+    gpa: Allocator,
+    modules: []const LinkModule,
+    names: *runtime_shake.ProgramNames,
+    prefixes: *std.ArrayList([]const u8),
+    holders: *std.ArrayList([]const u8),
+) Allocator.Error!void {
+    for (modules) |module| {
+        const lowered = &module.module_code.lowered;
+        try prefixes.appendSlice(gpa, lowered.key_prefixes);
+        if (lowered.prototype_members.object) try holders.append(gpa, "object_prototype");
+        if (lowered.prototype_members.array) try holders.append(gpa, "array_prototype");
+    }
+    if (narrowings_need_all_members(modules)) names.all = true;
+    names.prefixes = prefixes.items;
+    names.holders = holders.items;
+}
+
+//
+// Whether a narrowing the compiler made of the modules' keys can name a method that looks up,
+// defines or lists keys it is given (wildcard_member_names), or holds only while the program
+// leaves a built-in as it is, and the program can change it, so every member must be kept. A key a
+// module takes from the iteration of an array literal of strings, as in
+// `for (const name of ["log", "warn"])`, holds one of those strings only while
+// %ArrayIteratorPrototype%.next is the built-in one, and `key in list` on an array of the
+// program's own reaches only Array.prototype's and Object.prototype's members only while
+// Array.prototype's prototype is Object.prototype. A program can change either only by naming
+// `next`, `setPrototypeOf` or `__proto__` (names_property), or in ways that keep every member
+// anyway: by a key the compiler cannot narrow, or a method that defines keys it is given.
+//
+pub fn narrowings_need_all_members(modules: []const LinkModule) bool {
+    var keys_from_iteration = false;
+    var keys_on_arrays = false;
+    for (modules) |module| {
+        const lowered = &module.module_code.lowered;
+        if (lowered.keys_from_array_iteration) keys_from_iteration = true;
+        if (lowered.prototype_members.array) keys_on_arrays = true;
+    }
+    // A key with a fixed start that begins the name of a method that looks up, defines or lists
+    // keys it is given can name that method, as the name itself would.
+    for (wildcard_member_names) |name| {
+        if (names_property(modules, name)) return true;
+    }
+    if (keys_from_iteration and names_property(modules, "next")) return true;
+    if (keys_on_arrays and (names_property(modules, "setPrototypeOf") or names_property(modules, "__proto__"))) return true;
+    return false;
+}
+
+//
+// Whether a module can name the property `name` by a key the compiler narrowed: one of its
+// string constants, or a key with a fixed start that begins `name`.
+//
+pub fn names_property(modules: []const LinkModule, name: []const u8) bool {
+    for (modules) |module| {
+        const lowered = &module.module_code.lowered;
+        for (lowered.string_names) |text| {
+            if (std.mem.eql(u8, text, name)) return true;
+        }
+        for (lowered.key_prefixes) |prefix| {
+            if (std.mem.startsWith(u8, name, prefix)) return true;
+        }
+    }
+    return false;
+}
+
+//
+// Adds to `names` the names through which `lowered`'s code reaches a Node.js module's functions
+// other than by its string constants, which keep the functions of those names
+// (define.kept_code, docs/tree-shaking.md): each global it names, as `CompressionStream`, whose
+// value a Node.js module may make, each name it imports, each name it exports from another
+// module, as `export { existsSync as exists } from "node:fs"` does, and
+// listed_functions_name when it names `values` or `entries`, through which Object.values and
+// Object.entries hand it a module's functions without naming any.
+//
+pub fn append_module_function_names(
+    gpa: Allocator,
+    lowered: *const lower_module.LoweredModule,
+    names: *std.ArrayList([]const u8),
+) Allocator.Error!void {
+    for (lowered.global_names) |name| try names.append(gpa, name);
+    for (lowered.import_bindings) |binding| {
+        if (binding.import_name) |name| try names.append(gpa, name);
+    }
+    for (lowered.indirect_exports) |entry| {
+        if (entry.import_name) |name| try names.append(gpa, name);
+    }
+    for (lowered.string_names) |name| {
+        if (is_listing_values_name(name)) {
+            try names.append(gpa, listed_functions_name);
+            break;
+        }
+    }
+}
+
+//
+// The name under which every Node.js module function kept by name is also kept, for a program
+// that can call a module's functions without naming them: the runtime's
+// define.listed_functions_name, which holds the same text.
+//
+pub const listed_functions_name = "jsn-listed-functions";
+
+//
+// Whether `name` is the name of a method that hands out an object's values, Object.values or
+// Object.entries, through which a program can call a module's functions without naming them.
+// Array.prototype.values and Map.prototype.entries share these names, so a program that names
+// them keeps every module function too, which costs only size.
+//
+pub fn is_listing_values_name(name: []const u8) bool {
+    return std.mem.eql(u8, name, "values") or std.mem.eql(u8, name, "entries");
 }
 
 //
@@ -1501,10 +1621,11 @@ pub fn wants_call_sites(modules: []const LinkModule) bool {
         }
         for (lowered.string_names) |name| {
             if (is_wildcard_member_name(name)) return true;
-            if (std.mem.eql(u8, name, "prepareStackTrace")) return true;
         }
     }
-    return false;
+    // A key with a fixed start that begins prepareStackTrace names it too, and a program whose
+    // narrowed keys keep every member keeps it, as gather_key_narrowings does.
+    return names_property(modules, "prepareStackTrace") or narrowings_need_all_members(modules);
 }
 
 //

@@ -296,6 +296,10 @@ pub fn error_header_text(rt: *Runtime, error_value: Value) Thrown!Value {
 //
 pub fn create_error(rt: *Runtime, kind: ErrorKind, message: []const u8) Value {
     const prototype = switch (kind) {
+        // AggregateError is an area of its own, which keeping every error kind here would keep
+        // in every program: no caller makes one through create_error, and the code that makes
+        // one, the AggregateError constructor and Promise.any, keeps the area itself.
+        .aggregate_error => runtime_state.intrinsic_value(rt, .aggregate_error_prototype),
         inline else => |known| runtime_state.intrinsic(rt, comptime prototype_of_kind(known)),
     };
     const text = string.string_from_wtf8(rt, message);

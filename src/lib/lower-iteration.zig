@@ -213,7 +213,10 @@ pub fn lower_for_each(
         };
         try lower_statements.lower_using_region(gpa, function, first_await, iteration, __lower_using_iteration);
     } else {
+        try expect_iteration_target_store(gpa, function, target, right, kind);
         try bind_target(gpa, function, target, value);
+        function.module.numeric_store_reads = null;
+        function.module.numeric_store_from_iteration = false;
         try lower_statements.lower_statement(gpa, function, body);
     }
     try jump(gpa, function, step_label);
@@ -231,6 +234,27 @@ pub fn lower_for_each(
         lower_statements.close_scope(function, scope, scope_mark);
     }
     release_slots(function, mark);
+}
+
+//
+// Sets the store bind_target makes into a for-of loop's name, when the loop iterates an array
+// literal, to be one of the literal's elements' kind of value (expect_iteration_store), so a key
+// that reads the name, as `console[name]` in `for (const name of ["log", "warn"])`, names only
+// those elements.
+//
+pub fn expect_iteration_target_store(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    target: ForEachTarget,
+    right: NodeIndex,
+    kind: ForEachKind,
+) Allocator.Error!void {
+    if (kind != .values) return;
+    if (lower_context.node_of(function, target.pattern).data != .identifier) return;
+    const iterated = lower_context.node_of(function, right).data;
+    if (iterated != .array_expression) return;
+    const elements = syntax_tree.node_list_items(function.module.tree, iterated.array_expression);
+    try lower_context.expect_iteration_store(gpa, function.module, elements);
 }
 
 //

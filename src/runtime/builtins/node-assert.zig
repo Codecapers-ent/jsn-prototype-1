@@ -152,12 +152,16 @@ pub const Dependencies = struct {
 // The export names of node:assert and node:assert/strict besides the default export: the
 // own properties of the assert function that node:assert's ESM wrapper exports by name.
 //
-pub const export_names = [_][]const u8{
+//
+// Labels, which name nothing, so each method is kept only when something else names it
+// (kept_method, docs/tree-shaking.md).
+//
+pub const export_names = node_shared.labels(&.{
     "Assert", "AssertionError", "deepEqual", "deepStrictEqual", "doesNotMatch",
     "doesNotReject", "doesNotThrow", "equal", "fail", "ifError", "match",
     "notDeepEqual", "notDeepStrictEqual", "notEqual", "notStrictEqual", "ok",
     "partialDeepStrictEqual", "rejects", "strict", "strictEqual", "throws",
-};
+});
 
 //
 // Fills node:assert's exports: module.exports, the assert function, as the default export,
@@ -600,16 +604,19 @@ pub fn create_assert(rt: *Runtime, deps: Dependencies) Thrown!Value {
 
     // class Comparison, declared further down in assert.js.
     const comparison_prototype = object.create_plain_object(rt);
-    const comparison = define.create_constructor(
+    // Its code, which compares with regular expressions, is kept only when the methods that
+    // make one, such as throws, are kept, since they name it (node_shared.create_kept_class).
+    const comparison = node_shared.create_kept_class(
         rt,
         comparison_constructor,
         "Comparison",
         3,
         comparison_prototype,
         0,
+        state,
+        @src(),
     );
-    define.slots_of(comparison)[0] = state;
-    node_shared.state_set(rt, state, "Comparison", comparison);
+    node_shared.state_set(rt, state, runtime_state.label("Comparison"), comparison);
 
     const assert_class = node_shared.make_plain_function(rt, assert_constructor, "Assert", 1, state);
     node_shared.state_set(rt, state, "Assert", assert_class);
@@ -622,78 +629,26 @@ pub fn create_assert(rt: *Runtime, deps: Dependencies) Thrown!Value {
     node_shared.state_set(rt, state, "NO_EXCEPTION_SENTINEL", object.create_plain_object(rt));
 
     const prototype = try get(rt, assert_class, "prototype");
-    try set(rt, prototype, "fail", try method(rt, state, "fail", fail_body, 1));
+    try set(rt, prototype, runtime_state.label("fail"), try kept_method(rt, state, "fail", &.{"fail"}, fail_body, 1));
     // assert.AssertionError = AssertionError;
     try set(rt, assert_function, "AssertionError", try state_value(rt, state, "AssertionError"));
-    try set(rt, prototype, "ok", try method(rt, state, "ok", ok_body, 0));
-    try set(rt, prototype, "equal", try method(rt, state, "equal", equal_body, 2));
-    try set(rt, prototype, "notEqual", try method(rt, state, "notEqual", not_equal_body, 2));
-    try set(rt, prototype, "deepEqual", try method(rt, state, "deepEqual", deep_equal_body, 2));
-    try set(
-        rt,
-        prototype,
-        "notDeepEqual",
-        try method(rt, state, "notDeepEqual", not_deep_equal_body, 2),
-    );
-    try set(
-        rt,
-        prototype,
-        "deepStrictEqual",
-        try method(rt, state, "deepStrictEqual", deep_strict_equal_body, 2),
-    );
-    try set(
-        rt,
-        prototype,
-        "notDeepStrictEqual",
-        try method(rt, state, "notDeepStrictEqual", not_deep_strict_equal_body, 2),
-    );
-    try set(
-        rt,
-        prototype,
-        "strictEqual",
-        try method(rt, state, "strictEqual", strict_equal_body, 2),
-    );
-    try set(
-        rt,
-        prototype,
-        "notStrictEqual",
-        try method(rt, state, "notStrictEqual", not_strict_equal_body, 2),
-    );
-    try set(
-        rt,
-        prototype,
-        "partialDeepStrictEqual",
-        try method(rt, state, "partialDeepStrictEqual", partial_deep_strict_equal_body, 2),
-    );
-    try set(rt, prototype, "throws", try method(rt, state, "throws", throws_body, 1));
-    try set(rt, prototype, "rejects", try async_method(
-        rt,
-        state,
-        "rejects",
-        rejects_outer_body,
-        rejects_body,
-    ));
-    try set(
-        rt,
-        prototype,
-        "doesNotThrow",
-        try method(rt, state, "doesNotThrow", does_not_throw_body, 1),
-    );
-    try set(rt, prototype, "doesNotReject", try async_method(
-        rt,
-        state,
-        "doesNotReject",
-        does_not_reject_outer_body,
-        does_not_reject_body,
-    ));
-    try set(rt, prototype, "ifError", try method(rt, state, "ifError", if_error_body, 1));
-    try set(rt, prototype, "match", try method(rt, state, "match", match_body, 2));
-    try set(
-        rt,
-        prototype,
-        "doesNotMatch",
-        try method(rt, state, "doesNotMatch", does_not_match_body, 2),
-    );
+    try set(rt, prototype, runtime_state.label("ok"), try kept_method(rt, state, "ok", &.{"ok"}, ok_body, 0));
+    try set(rt, prototype, runtime_state.label("equal"), try kept_method(rt, state, "equal", &.{"equal"}, equal_body, 2));
+    try set(rt, prototype, runtime_state.label("notEqual"), try kept_method(rt, state, "notEqual", &.{"notEqual"}, not_equal_body, 2));
+    try set(rt, prototype, runtime_state.label("deepEqual"), try kept_method(rt, state, "deepEqual", &.{"deepEqual"}, deep_equal_body, 2));
+    try set(rt, prototype, runtime_state.label("notDeepEqual"), try kept_method(rt, state, "notDeepEqual", &.{"notDeepEqual"}, not_deep_equal_body, 2));
+    try set(rt, prototype, runtime_state.label("deepStrictEqual"), try kept_method(rt, state, "deepStrictEqual", &.{ "deepStrictEqual", "deepEqual" }, deep_strict_equal_body, 2));
+    try set(rt, prototype, runtime_state.label("notDeepStrictEqual"), try kept_method(rt, state, "notDeepStrictEqual", &.{ "notDeepStrictEqual", "notDeepEqual" }, not_deep_strict_equal_body, 2));
+    try set(rt, prototype, runtime_state.label("strictEqual"), try kept_method(rt, state, "strictEqual", &.{ "strictEqual", "equal" }, strict_equal_body, 2));
+    try set(rt, prototype, runtime_state.label("notStrictEqual"), try kept_method(rt, state, "notStrictEqual", &.{ "notStrictEqual", "notEqual" }, not_strict_equal_body, 2));
+    try set(rt, prototype, runtime_state.label("partialDeepStrictEqual"), try kept_method(rt, state, "partialDeepStrictEqual", &.{"partialDeepStrictEqual"}, partial_deep_strict_equal_body, 2));
+    try set(rt, prototype, runtime_state.label("throws"), try kept_method(rt, state, "throws", &.{"throws"}, throws_body, 1));
+    try set(rt, prototype, runtime_state.label("rejects"), try kept_async_method(rt, state, "rejects", rejects_outer_body, rejects_body));
+    try set(rt, prototype, runtime_state.label("doesNotThrow"), try kept_method(rt, state, "doesNotThrow", &.{"doesNotThrow"}, does_not_throw_body, 1));
+    try set(rt, prototype, runtime_state.label("doesNotReject"), try kept_async_method(rt, state, "doesNotReject", does_not_reject_outer_body, does_not_reject_body));
+    try set(rt, prototype, runtime_state.label("ifError"), try kept_method(rt, state, "ifError", &.{"ifError"}, if_error_body, 1));
+    try set(rt, prototype, runtime_state.label("match"), try kept_method(rt, state, "match", &.{"match"}, match_body, 2));
+    try set(rt, prototype, runtime_state.label("doesNotMatch"), try kept_method(rt, state, "doesNotMatch", &.{"doesNotMatch"}, does_not_match_body, 2));
 
     // async function waitForActual(promiseFn), called from rejects and doesNotReject.
     const wait = define.create_function(
@@ -705,13 +660,14 @@ pub fn create_assert(rt: *Runtime, deps: Dependencies) Thrown!Value {
     define.slots_of(wait)[0] = state;
     node_shared.state_set(rt, state, "waitForActual", wait);
 
-    const names = [_][]const u8{
+    // Labels, which name nothing (kept_method).
+    const names = comptime node_shared.labels(&.{
         "ok",                 "fail",           "equal",                  "notEqual",
         "deepEqual",          "notDeepEqual",   "deepStrictEqual",        "notDeepStrictEqual",
         "strictEqual",        "notStrictEqual", "partialDeepStrictEqual", "match",
         "doesNotMatch",       "throws",         "rejects",                "doesNotThrow",
         "doesNotReject",      "ifError",
-    };
+    });
     for (names) |name| {
         // setOwnProperty(assert, name, Assert.prototype[name]);
         const value = try get(rt, try get(rt, assert_class, "prototype"), name);
@@ -719,11 +675,12 @@ pub fn create_assert(rt: *Runtime, deps: Dependencies) Thrown!Value {
     }
 
     // assert.strict = ObjectAssign(strict, assert, { equal: assert.strictEqual, ... });
-    const overrides = try object_literal(rt, &.{ "equal", "deepEqual", "notEqual", "notDeepEqual" }, &.{
-        try get(rt, assert_function, "strictEqual"),
-        try get(rt, assert_function, "deepStrictEqual"),
-        try get(rt, assert_function, "notStrictEqual"),
-        try get(rt, assert_function, "notDeepStrictEqual"),
+    // By labels, which name nothing: each method is kept under its alias too (kept_method).
+    const overrides = try object_literal(rt, &.{ runtime_state.label("equal"), runtime_state.label("deepEqual"), runtime_state.label("notEqual"), runtime_state.label("notDeepEqual") }, &.{
+        try get(rt, assert_function, runtime_state.label("strictEqual")),
+        try get(rt, assert_function, runtime_state.label("deepStrictEqual")),
+        try get(rt, assert_function, runtime_state.label("notStrictEqual")),
+        try get(rt, assert_function, runtime_state.label("notDeepStrictEqual")),
     });
     const assigned = try node_shared.call_primordial(
         rt,
@@ -746,37 +703,44 @@ pub fn create_assert(rt: *Runtime, deps: Dependencies) Thrown!Value {
 //
 // Makes one of Assert.prototype's methods, a function expression with the name and length
 // node's has, and keeps it in the module state under its name for the bodies that compare a
-// function with it.
+// function with it. Its code is kept only when the program or kept runtime code names it by
+// one of `names`: its own name, and for strictEqual and the others assert.strict holds under
+// a second name (equal and the others), that name too (node_shared.make_kept_function,
+// docs/tree-shaking.md). Defining it names nothing, so its name is a label here.
 //
-pub fn method(
+pub inline fn kept_method(
     rt: *Runtime,
     state: Value,
-    name: []const u8,
+    comptime name: []const u8,
+    comptime names: []const []const u8,
     comptime body: define.NativeBody,
     length: u32,
 ) Thrown!Value {
-    const made = node_shared.make_plain_function(rt, body, name, length, state);
-    node_shared.state_set(rt, state, name, made);
+    const made = node_shared.make_kept_function(rt, name, names, body, length, state, @src());
+    node_shared.state_set(rt, state, runtime_state.label(name), made);
     return made;
 }
 
 //
 // Makes one of Assert.prototype's async methods: an async function with node's name and a
 // length of 1, whose call runs `body` on a coroutine as an async function's body runs, so
-// its await suspends it. The body function is kept in the outer function's second slot.
+// its await suspends it. The body function is kept in the outer function's second slot. Both
+// functions' code is kept only when something names the method (kept_method).
 //
-pub fn async_method(
+pub inline fn kept_async_method(
     rt: *Runtime,
     state: Value,
-    name: []const u8,
+    comptime name: []const u8,
     comptime outer: define.NativeBody,
     comptime body: define.NativeBody,
 ) Thrown!Value {
-    const made = node_shared.make_async_function(rt, outer, name, 1, state);
-    const inner = define.create_function(rt, body, define.key_of(rt, name), 1);
+    const codes = define.kept_codes_of_names(&.{name}, .{ outer, body }, @src());
+    const label = runtime_state.label(name);
+    const made = node_shared.make_async_function_of_code(rt, codes[0], label, 1, state);
+    const inner = function.create_native_function(rt, codes[1], define.key_of(rt, label), 1, .{});
     define.slots_of(inner)[0] = state;
     define.slots_of(made)[1] = inner;
-    node_shared.state_set(rt, state, name, made);
+    node_shared.state_set(rt, state, label, made);
     return made;
 }
 
@@ -808,15 +772,15 @@ pub const max_long_string_length: f64 = 512;
 // The entries of kReadableOperator, in node's order.
 //
 pub const readable_operators = [_][2][]const u8{
-    .{ "deepStrictEqual", "Expected values to be strictly deep-equal:" },
-    .{ "partialDeepStrictEqual", "Expected values to be partially and strictly deep-equal:" },
-    .{ "strictEqual", "Expected values to be strictly equal:" },
+    .{ runtime_state.label("deepStrictEqual"), "Expected values to be strictly deep-equal:" },
+    .{ runtime_state.label("partialDeepStrictEqual"), "Expected values to be partially and strictly deep-equal:" },
+    .{ runtime_state.label("strictEqual"), "Expected values to be strictly equal:" },
     .{ "strictEqualObject", "Expected \"actual\" to be reference-equal to \"expected\":" },
-    .{ "deepEqual", "Expected values to be loosely deep-equal:" },
-    .{ "notDeepStrictEqual", "Expected \"actual\" not to be strictly deep-equal to:" },
-    .{ "notStrictEqual", "Expected \"actual\" to be strictly unequal to:" },
+    .{ runtime_state.label("deepEqual"), "Expected values to be loosely deep-equal:" },
+    .{ runtime_state.label("notDeepStrictEqual"), "Expected \"actual\" not to be strictly deep-equal to:" },
+    .{ runtime_state.label("notStrictEqual"), "Expected \"actual\" to be strictly unequal to:" },
     .{ "notStrictEqualObject", "Expected \"actual\" not to be reference-equal to \"expected\":" },
-    .{ "notDeepEqual", "Expected \"actual\" not to be loosely deep-equal to:" },
+    .{ runtime_state.label("notDeepEqual"), "Expected \"actual\" not to be loosely deep-equal to:" },
     .{ "notIdentical", "Values have same structure but are not reference-equal:" },
     .{ "notDeepEqualUnequal", "Expected values not to be loosely deep-equal:" },
 };
@@ -962,7 +926,7 @@ pub fn get_error_message(rt: *Runtime, state: Value, operator: Value, message: V
 // objects or two functions, the operator otherwise.
 //
 pub fn check_operator(rt: *Runtime, actual: Value, expected: Value, operator: Value) Value {
-    if (is_text(rt, operator, "strictEqual") and
+    if (is_text(rt, operator, runtime_state.label("strictEqual")) and
         ((typeof_object(actual) and actual != null_value and
             typeof_object(expected) and expected != null_value) or
             (typeof_function(actual) and typeof_function(expected))))
@@ -1247,7 +1211,7 @@ pub fn create_err_diff(
         const myers_diff_message = try call_state(rt, state, "printMyersDiff", &.{ diff, operator });
         message = try get(rt, myers_diff_message, "message");
 
-        if (is_text(rt, operator, "partialDeepStrictEqual")) {
+        if (is_text(rt, operator, runtime_state.label("partialDeepStrictEqual"))) {
             var partial: Text = .{};
             defer partial.deinit(rt);
             try partial.substitute(rt, try color(rt, state, "gray"));
@@ -1313,9 +1277,9 @@ pub fn add_ellipsis(rt: *Runtime, value: Value) Thrown!Value {
 // and partialDeepStrictEqual.
 //
 pub fn has_custom_message_diff(rt: *Runtime, operator: Value) bool {
-    return is_text(rt, operator, "deepStrictEqual") or
-        is_text(rt, operator, "strictEqual") or
-        is_text(rt, operator, "partialDeepStrictEqual");
+    return is_text(rt, operator, runtime_state.label("deepStrictEqual")) or
+        is_text(rt, operator, runtime_state.label("strictEqual")) or
+        is_text(rt, operator, runtime_state.label("partialDeepStrictEqual"));
 }
 
 //
@@ -1391,8 +1355,8 @@ pub fn assertion_message(
 
     if (has_custom_message_diff(rt, operator)) {
         return create_err_diff(rt, state, actual.*, expected.*, operator, message, diff);
-    } else if (is_text(rt, operator, "notDeepStrictEqual") or
-        is_text(rt, operator, "notStrictEqual"))
+    } else if (is_text(rt, operator, runtime_state.label("notDeepStrictEqual")) or
+        is_text(rt, operator, runtime_state.label("notStrictEqual")))
     {
         // In case the objects are equal but the operator requires unequal, show the first
         // object and say A equals B
@@ -1400,7 +1364,7 @@ pub fn assertion_message(
         const res = try split(rt, try inspect_value(rt, state, actual.*), "\n", null);
 
         // In case "actual" is an object or a function, it should not be reference equal.
-        if (is_text(rt, operator, "notStrictEqual") and
+        if (is_text(rt, operator, runtime_state.label("notStrictEqual")) and
             ((typeof_object(actual.*) and actual.* != null_value) or
                 typeof_function(actual.*)))
         {
@@ -1446,7 +1410,7 @@ pub fn assertion_message(
     var res = try inspect_value(rt, state, actual.*);
     var other = try inspect_value(rt, state, expected.*);
     const known_operator = try readable_operator(rt, state, operator);
-    if (is_text(rt, operator, "notDeepEqual") and operators.strictly_equal(rt, res, other)) {
+    if (is_text(rt, operator, runtime_state.label("notDeepEqual")) and operators.strictly_equal(rt, res, other)) {
         res = try template(rt, &.{
             .{ .value = known_operator },
             .{ .literal = "\n\n" },
@@ -1478,7 +1442,7 @@ pub fn assertion_message(
             .{ .literal = "..." },
         });
     }
-    if (is_text(rt, operator, "deepEqual")) {
+    if (is_text(rt, operator, runtime_state.label("deepEqual"))) {
         res = try template(rt, &.{
             .{ .value = known_operator },
             .{ .literal = "\n\n" },
@@ -2003,10 +1967,11 @@ pub fn assert_constructor(rt: *Runtime, call_info: *const NativeCall) Thrown!Val
     try define_property(rt, this, try state_value(rt, state, "kOptions"), options, fields_frozen);
 
     if (conversions.to_boolean(try get(rt, options, "strict"))) {
-        try set(rt, this, "equal", try get(rt, this, "strictEqual"));
-        try set(rt, this, "deepEqual", try get(rt, this, "deepStrictEqual"));
-        try set(rt, this, "notEqual", try get(rt, this, "notStrictEqual"));
-        try set(rt, this, "notDeepEqual", try get(rt, this, "notDeepStrictEqual"));
+        // By labels, which name nothing: each method is kept under its alias too (kept_method).
+        try set(rt, this, runtime_state.label("equal"), try get(rt, this, runtime_state.label("strictEqual")));
+        try set(rt, this, runtime_state.label("deepEqual"), try get(rt, this, runtime_state.label("deepStrictEqual")));
+        try set(rt, this, runtime_state.label("notEqual"), try get(rt, this, runtime_state.label("notStrictEqual")));
+        try set(rt, this, runtime_state.label("notDeepEqual"), try get(rt, this, runtime_state.label("notDeepStrictEqual")));
     }
     return node_shared.finish_construct(this, undefined_value);
 }

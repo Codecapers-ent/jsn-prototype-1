@@ -42,22 +42,27 @@ pub const TemporalObject = extern struct {
 
 pub fn install(rt: *Runtime) void {
     const temporal = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
-    define_class(rt, temporal, "Now", @import("temporal-now.zig").install(rt));
-    define_class(rt, temporal, "Duration", temporal_duration.install(rt));
-    define_class(rt, temporal, "Instant", @import("temporal-instant.zig").install(rt));
-    define_class(rt, temporal, "PlainDate", @import("temporal-plain-date.zig").install(rt));
-    define_class(rt, temporal, "PlainTime", @import("temporal-plain-time.zig").install(rt));
-    define_class(rt, temporal, "PlainDateTime", @import("temporal-plain-date-time.zig").install(rt));
-    define_class(rt, temporal, "PlainYearMonth", @import("temporal-plain-year-month.zig").install(rt));
-    define_class(rt, temporal, "PlainMonthDay", @import("temporal-plain-month-day.zig").install(rt));
-    define_class(rt, temporal, "ZonedDateTime", @import("temporal-zoned-date-time.zig").install(rt));
+    define_class(rt, temporal, "Now", @import("temporal-now.zig").install(rt), @src());
+    define_class(rt, temporal, "Duration", temporal_duration.install(rt), @src());
+    define_class(rt, temporal, "Instant", @import("temporal-instant.zig").install(rt), @src());
+    define_class(rt, temporal, "PlainDate", @import("temporal-plain-date.zig").install(rt), @src());
+    define_class(rt, temporal, "PlainTime", @import("temporal-plain-time.zig").install(rt), @src());
+    define_class(rt, temporal, "PlainDateTime", @import("temporal-plain-date-time.zig").install(rt), @src());
+    define_class(rt, temporal, "PlainYearMonth", @import("temporal-plain-year-month.zig").install(rt), @src());
+    define_class(rt, temporal, "PlainMonthDay", @import("temporal-plain-month-day.zig").install(rt), @src());
+    define_class(rt, temporal, "ZonedDateTime", @import("temporal-zoned-date-time.zig").install(rt), @src());
     define.define_string_tag(rt, temporal, "Temporal");
     global_object.define_global(rt, "Temporal", temporal);
 }
 
-fn define_class(rt: *Runtime, temporal: Value, name: []const u8, constructor: Value) void {
+//
+// Defines the class `constructor` on Temporal under `name`, when the executable holds it: only
+// when the program or kept runtime code names it (define.member_value). Its install runs either way,
+// since other built-ins reach the class through its intrinsics.
+//
+inline fn define_class(rt: *Runtime, temporal: Value, comptime name: []const u8, constructor: Value, comptime place: std.builtin.SourceLocation) void {
     const attributes = property_table.attribute.writable | property_table.attribute.configurable;
-    define.define_value(rt, temporal, name, constructor, attributes);
+    define.member_value(rt, temporal, name, constructor, attributes, place);
 }
 
 //

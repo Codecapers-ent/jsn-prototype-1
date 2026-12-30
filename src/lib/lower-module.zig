@@ -332,6 +332,26 @@ pub const LoweredModule = struct {
     uses_computed_keys: bool = false,
 
     //
+    // The fixed starts of the keys the module's code works out as it runs, owned, as "get" in
+    // `value["get" + part]`, so the linker keeps the built-in members whose names start with
+    // one of them (docs/tree-shaking.md).
+    //
+    key_prefixes: []const []const u8 = &.{},
+
+    //
+    // Whether a key the module's code works out as it runs can be a string it took from the
+    // iteration of an array literal, which holds one of the literal's strings only while
+    // %ArrayIteratorPrototype%.next is the built-in one (linker.gather_key_narrowings).
+    //
+    keys_from_array_iteration: bool = false,
+
+    //
+    // The prototypes whose every member a key the module's code works out as it runs can reach
+    // through an object of its own, as `key in table` does.
+    //
+    prototype_members: lower_context.PrototypeMembers = .{},
+
+    //
     // Whether the module's code holds an `import()` or `import.source()` call, so the compiler
     // compiles in node:internal/errors, whose errors the runtime's import attribute checks make.
     //
@@ -388,6 +408,9 @@ pub fn free_lowered_module(gpa: Allocator, module: *LoweredModule) void {
     for (module.string_names) |name| gpa.free(name);
     gpa.free(module.string_names);
     module.string_names = &.{};
+    for (module.key_prefixes) |prefix| gpa.free(prefix);
+    gpa.free(module.key_prefixes);
+    module.key_prefixes = &.{};
     for (module.data_blobs) |blob| {
         assert(blob.alignment >= 1);
         gpa.free(blob.bytes);
@@ -526,11 +549,14 @@ fn finish_lowered_module(
         .global_modules = module.global_modules,
         .uses_global_object = module.uses_global_object,
         .uses_computed_keys = module.uses_computed_keys,
+        .keys_from_array_iteration = module.keys_from_array_iteration,
+        .prototype_members = module.prototype_members,
         .uses_dynamic_import = module.uses_dynamic_import,
     };
     errdefer free_lowered_module(gpa, lowered);
     lowered.global_names = try copy_global_names(gpa, module.global_names.keys());
     lowered.string_names = try copy_global_names(gpa, module.string_names.keys());
+    lowered.key_prefixes = try copy_global_names(gpa, module.key_prefixes.keys());
     lowered.functions = try module.functions.toOwnedSlice(gpa);
     lowered.data_blobs = try module.data_blobs.toOwnedSlice(gpa);
     lowered.import_bindings = try records.import_bindings.toOwnedSlice(gpa);
