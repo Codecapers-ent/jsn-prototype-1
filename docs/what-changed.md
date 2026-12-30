@@ -37,7 +37,7 @@ flowchart LR
 | `parser-check` | `src/lib`, the parser check and `acorn-tree.mjs` | the parser against Test262's syntax tests and acorn's trees; a file that calls eval directly is a banned test, counted in its own column, only when jsn's one error is its exact "eval is not supported" refusal, and any other error fails, as [check-test262-parser.md](../scripts/check-test262-parser.md) explains |
 | `compat-bun` | `src`, `compat/bun`, its scripts | the Bun standard library checklist, against Bun, which never fails on a failed check |
 | `compat-esm`, `compat-stdlib`, `compat-node`, `compat-typescript` | `src`, their checks and scripts | the compatibility checklists, which never fail on a failed check |
-| `conformance` | `src`, its script | the JavaScript conformance checklist |
+| `conformance` | `src`, its script | the JavaScript conformance checklist, which `test-everything.sh` runs only with `--ci` or `--only conformance`, so the hook leaves it out and CI runs it |
 
 Every target also watches `build.zig`, `build.zig.zon`, `mise.toml`, `what-changed.yaml`, and `scripts/test-targets.tsv` and `scripts/test-target-lib.sh`, which hold each suite's target time and fail a suite that runs past it ([testing.md](testing.md#target-times)). CI's Windows unit tests run in the `unit-tests` target on a Windows machine; jsn has no local way to run them on another system.
 

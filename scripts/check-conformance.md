@@ -1,6 +1,6 @@
 # check-conformance.sh
 
-Runs the JavaScript conformance checklist: the tests of the JavaScript language standard, ECMA-262, from [Test262](https://github.com/tc39/test262), its official test suite, the `test/language` and `test/built-ins` folders. Each test runs through jsn and through node v26, the reference, and the checklist counts toward the project's completion, as [compatibility.md](../docs/compatibility.md) explains. The parser has its own local check, [check-test262-parser.sh](check-test262-parser.md).
+Runs the JavaScript conformance checklist, by hand or in CI: the pre-commit hook and local runs of [test-everything.sh](test-everything.md) leave it out, at the maintainer's word on 30 December 2026, and the Linux and Windows test workflows run it after every push, where it must pass. It runs the tests of the JavaScript language standard, ECMA-262, from [Test262](https://github.com/tc39/test262), its official test suite, the `test/language` and `test/built-ins` folders. Each test runs through jsn and through node v26, the reference, and the checklist counts toward the project's completion, as [compatibility.md](../docs/compatibility.md) explains. The parser has its own local check, [check-test262-parser.sh](check-test262-parser.md).
 
 ```sh
 zig build

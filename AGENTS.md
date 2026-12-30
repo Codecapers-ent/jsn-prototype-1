@@ -138,7 +138,9 @@ The hook runs only the targets whose files changed, so before a batch is pushed,
 - the smoke tests, `scripts/test-examples.sh zig-out/bin/jsn tmp/examples`;
 - the performance tests;
 - the parser check, `scripts/check-test262-parser.sh`, where a Test262 file that calls eval directly is a banned test, counted only when jsn's one error is its exact "eval is not supported" refusal, and any other error fails;
-- the compatibility checklists and the JavaScript conformance checklist.
+- the compatibility checklists.
+
+JavaScript conformance is left out of local runs, at Ashley's word on 30 December 2026: the hook and `scripts/test-everything.sh` skip it unless `--ci` or `--only conformance` asks for it, and it must pass in CI, whose Linux and Windows test workflows run it after every push. `scripts/check-conformance.sh` still runs it by hand.
 
 [docs/testing.md](docs/testing.md) gives each command. Never push with a test failing or not run.
 

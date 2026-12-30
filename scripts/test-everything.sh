@@ -2,8 +2,10 @@
 #
 # Runs every build and test target whose watched files changed since it last passed, as
 # what-changed decides from what-changed.yaml: the compile, the unit tests, the coverage check,
-# the smoke tests, the performance tests, the parser check, the compatibility checklists and the
-# JavaScript conformance checklist. It is the "test everything" script of what-changed's guide:
+# the smoke tests, the performance tests, the parser check and the compatibility checklists. The
+# JavaScript conformance checklist runs only with --ci or when --only names it: at the
+# maintainer's word of 30 December 2026 it is left out of local runs, the pre-commit hook's
+# included, and must pass in CI, whose Linux and Windows test workflows run it after each push. It is the "test everything" script of what-changed's guide:
 # what-changed decides what runs, and this script runs it. With --force it runs every target that
 # can run on this machine, and with --plan it prints the targets it would run and runs nothing.
 # It builds what the targets share first, one step after another, then runs the targets two at
@@ -293,6 +295,10 @@ while IFS= read -r line; do
     continue
   fi
   if [ "$ci" = true ] && [ "$line" = parser-check ]; then
+    continue
+  fi
+  # JavaScript conformance runs in CI and when asked for by name, never in a local run.
+  if [ "$line" = conformance ] && [ "$ci" != true ] && [[ ",$only," != *",conformance,"* ]]; then
     continue
   fi
   if [ -n "$only" ] && [[ ",$only," != *",$line,"* ]]; then
