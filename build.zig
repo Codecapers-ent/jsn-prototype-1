@@ -127,6 +127,42 @@ pub fn build(b: *std.Build) void {
     const packages_step = b.step("runtime-packages", "Build only the two runtime packages, into lib/.");
     packages_step.dependOn(&b.addInstallFile(runtime_images.x86_64, "lib/jsn-runtime-x86_64").step);
     packages_step.dependOn(&b.addInstallFile(runtime_images.aarch64, "lib/jsn-runtime-aarch64").step);
+    add_runtime_graph_check(b, runtime_images);
+}
+
+//
+// Makes `zig build`, in a debug build, compare src/runtime/graph.zon, the listing of what each
+// part of the runtime needs, with the x86_64 runtime package's real references, and fail naming
+// both ends of each link the two disagree on (src/check-runtime-graph.zig,
+// docs/runtime-graph.md). The check changes nothing. `zig build runtime-graph` prints the graph
+// the package holds, which is how the file was made and how a person sees what to write.
+//
+pub fn add_runtime_graph_check(b: *std.Build, runtime_images: RuntimeImages) void {
+    const checker = b.addExecutable(.{
+        .name = "check-runtime-graph",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/check-runtime-graph.zig"),
+            .target = b.graph.host,
+            .optimize = .Debug,
+        }),
+        .use_llvm = true,
+    });
+    const print = b.addRunArtifact(checker);
+    print.addArg("print");
+    print.addFileArg(runtime_images.x86_64);
+    print.addDirectoryArg(b.path("src/runtime"));
+    const print_step = b.step("runtime-graph", "Print the graph of the runtime's parts that the x86_64 runtime package holds.");
+    print_step.dependOn(&print.step);
+    if (!runtime_images.describes_graph) return;
+    const check = b.addRunArtifact(checker);
+    check.addArg("check");
+    check.addFileArg(runtime_images.x86_64);
+    check.addDirectoryArg(b.path("src/runtime"));
+    check.addFileArg(b.path("src/runtime/graph.zon"));
+    check.expectExitCode(0);
+    b.getInstallStep().dependOn(&check.step);
+    const check_step = b.step("check-runtime-graph", "Compare src/runtime/graph.zon with the runtime package's references.");
+    check_step.dependOn(&check.step);
 }
 
 //
@@ -397,6 +433,14 @@ pub const RuntimeImages = struct {
     // The aarch64 library image, for aarch64-linux and aarch64-macos.
     //
     aarch64: std.Build.LazyPath,
+
+    //
+    // Whether these are the plain debug packages that src/runtime/graph.zon describes, which
+    // the runtime graph check compares it with: not the test version of -Dcheck-left-out, not
+    // an optimized build, whose inlining hides links, and not CI's handed-in packages, which the
+    // job that built them checked.
+    //
+    describes_graph: bool = false,
 };
 
 //
@@ -705,6 +749,7 @@ pub fn add_runtime_images(b: *std.Build, optimize: std.builtin.OptimizeMode) Run
     return .{
         .x86_64 = __add_runtime_images_image(b, .x86_64, optimize, false),
         .aarch64 = __add_runtime_images_image(b, .aarch64, optimize, false),
+        .describes_graph = optimize == .Debug,
     };
 }
 

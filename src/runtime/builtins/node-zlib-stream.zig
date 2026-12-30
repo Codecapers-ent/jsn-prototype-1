@@ -1201,13 +1201,15 @@ fn process_sync_with_defaults(rt: *Runtime, state: Value, handle: Value, write_s
 // node's style, and Zstd, ZstdCompress and ZstdDecompress, as classes.
 
 //
-// The brotli and zstd stream classes, with their modes.
+// The brotli and zstd stream classes, with their modes. Their names are labels, since a
+// string of one would keep brotli's or zstd's code in every program that loads node:zlib
+// (node-zlib-binding.zig's kept_names).
 //
 pub const brotli_and_zstd_classes = [_]ZlibClass{
-    .{ .name = "BrotliCompress", .mode = binding.mode.brotli_encode },
-    .{ .name = "BrotliDecompress", .mode = binding.mode.brotli_decode },
-    .{ .name = "ZstdCompress", .mode = binding.mode.zstd_compress },
-    .{ .name = "ZstdDecompress", .mode = binding.mode.zstd_decompress },
+    .{ .name = runtime_state.label("BrotliCompress"), .mode = binding.mode.brotli_encode },
+    .{ .name = runtime_state.label("BrotliDecompress"), .mode = binding.mode.brotli_decode },
+    .{ .name = runtime_state.label("ZstdCompress"), .mode = binding.mode.zstd_compress },
+    .{ .name = runtime_state.label("ZstdDecompress"), .mode = binding.mode.zstd_decompress },
 };
 
 //
@@ -1247,17 +1249,17 @@ fn create_brotli_and_zstd_classes(rt: *Runtime, state: Value, base: Value, zlib:
 
     const brotli = try make_function_class(rt, state, brotli_function_body, "Brotli", 2, zlib);
     node_shared.state_set(rt, state, "Brotli", brotli);
-    const brotli_compress = try make_function_class(rt, state, brotli_stream_body(binding.mode.brotli_encode), "BrotliCompress", 1, brotli);
-    node_shared.state_set(rt, state, "BrotliCompress", brotli_compress);
-    const brotli_decompress = try make_function_class(rt, state, brotli_stream_body(binding.mode.brotli_decode), "BrotliDecompress", 1, brotli);
-    node_shared.state_set(rt, state, "BrotliDecompress", brotli_decompress);
+    const brotli_compress = try make_function_class(rt, state, brotli_stream_body(binding.mode.brotli_encode), runtime_state.label("BrotliCompress"), 1, brotli);
+    node_shared.state_set(rt, state, runtime_state.label("BrotliCompress"), brotli_compress);
+    const brotli_decompress = try make_function_class(rt, state, brotli_stream_body(binding.mode.brotli_decode), runtime_state.label("BrotliDecompress"), 1, brotli);
+    node_shared.state_set(rt, state, runtime_state.label("BrotliDecompress"), brotli_decompress);
 
     const zstd = try make_es_class(rt, state, zstd_class_body, "Zstd", 4, base);
     node_shared.state_set(rt, state, "Zstd", zstd);
-    const zstd_compress = try make_es_class(rt, state, zstd_subclass_body(binding.mode.zstd_compress), "ZstdCompress", 1, zstd);
-    node_shared.state_set(rt, state, "ZstdCompress", zstd_compress);
-    const zstd_decompress = try make_es_class(rt, state, zstd_subclass_body(binding.mode.zstd_decompress), "ZstdDecompress", 1, zstd);
-    node_shared.state_set(rt, state, "ZstdDecompress", zstd_decompress);
+    const zstd_compress = try make_es_class(rt, state, zstd_subclass_body(binding.mode.zstd_compress), runtime_state.label("ZstdCompress"), 1, zstd);
+    node_shared.state_set(rt, state, runtime_state.label("ZstdCompress"), zstd_compress);
+    const zstd_decompress = try make_es_class(rt, state, zstd_subclass_body(binding.mode.zstd_decompress), runtime_state.label("ZstdDecompress"), 1, zstd);
+    node_shared.state_set(rt, state, runtime_state.label("ZstdDecompress"), zstd_decompress);
 }
 
 //
@@ -1418,7 +1420,7 @@ fn zstd_subclass_body(comptime stream_mode: i32) define.NativeBody {
         fn body(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
             const state = node_shared.state_of(call_info);
             const compress = stream_mode == binding.mode.zstd_compress;
-            try node_shared.require_new(rt, call_info, if (compress) "ZstdCompress" else "ZstdDecompress");
+            try node_shared.require_new(rt, call_info, if (compress) runtime_state.label("ZstdCompress") else runtime_state.label("ZstdDecompress"));
             const params = try node_shared.state_get(rt, state, if (compress) "zstdInitCParamsArray" else "zstdInitDParamsArray");
             const max = max_param(if (compress) "ZSTD_c_" else "ZSTD_d_");
             const zstd = try node_shared.state_get(rt, state, "Zstd");

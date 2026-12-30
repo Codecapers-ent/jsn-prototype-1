@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+#
+# Refuses a commit that changes src/runtime/graph.zon, the listing of what each part of the
+# runtime needs, unless its message has a line `Graph: <part>: <what changed and why>` for each
+# part whose entry the commit adds, changes or takes out (docs/runtime-graph.md), or, for the
+# commit that adds the file, one line `Graph: all: <why>`. A commit that
+# leaves the file as it is, and a merge whose file is one of its parents', pass. git gives the
+# hook the path of the message file as its one argument. scripts/install-hooks.sh enables it in a
+# clone. Named without an extension because git only runs hooks by their exact names.
+#
+
+set -uo pipefail
+
+# join and sort must order the parts the same way.
+export LC_ALL=C
+
+if [ "$#" -ne 1 ]; then
+  echo "Usage: .githooks/commit-msg <message-file>" >&2
+  exit 2
+fi
+message_file="$1"
+graph_file="src/runtime/graph.zon"
+repository_root="$(git rev-parse --show-toplevel)"
+cd "$repository_root"
+
+staged="$(git show ":$graph_file" 2> /dev/null || true)"
+before="$(git show "HEAD:$graph_file" 2> /dev/null || true)"
+if [ "$staged" = "$before" ]; then
+  exit 0
+fi
+# The commit that makes the file describes it as a whole, with one line `Graph: all: <why>`.
+if [ -z "$before" ]; then
+  if grep -q "^Graph: all: " "$message_file"; then
+    exit 0
+  fi
+  echo "FAIL: the commit adds $graph_file, but its message has no line 'Graph: all: <why>'." >&2
+  exit 1
+fi
+if [ -f "$(git rev-parse --git-dir)/MERGE_HEAD" ]; then
+  merged="$(git show "MERGE_HEAD:$graph_file" 2> /dev/null || true)"
+  if [ "$staged" = "$merged" ]; then
+    exit 0
+  fi
+fi
+
+#
+# Prints each entry of the graph text on standard input as one line: the part, a tab, then the
+# entry's lines joined, so two versions can be compared entry by entry.
+#
+entries_of() {
+  awk '
+    /^    \.\{$/ { entry = ""; part = ""; next }
+    /^        \.part = / { part = $0; sub(/^        \.part = "/, "", part); sub(/",$/, "", part); next }
+    /^    \},$/ { if (part != "") print part "\t" entry; next }
+    { entry = entry $0 }
+  '
+}
+
+changed_parts="$(
+  join -t "$(printf '\t')" -a 1 -a 2 -e "" -o 0,1.2,2.2 \
+    <(printf '%s\n' "$before" | entries_of | sort -t "$(printf '\t')" -k1,1) \
+    <(printf '%s\n' "$staged" | entries_of | sort -t "$(printf '\t')" -k1,1) |
+    awk -F '\t' '$2 != $3 { print $1 }'
+)"
+
+missing=0
+while IFS= read -r part; do
+  [ -n "$part" ] || continue
+  if ! grep -Fq "Graph: $part: " "$message_file"; then
+    echo "FAIL: the commit changes $graph_file's entry for $part, but its message has no line 'Graph: $part: <what changed and why>'." >&2
+    missing=1
+  fi
+done <<< "$changed_parts"
+if [ "$missing" -ne 0 ]; then
+  echo "Add a Graph: line for each part above and commit again (docs/runtime-graph.md)." >&2
+  exit 1
+fi
+exit 0

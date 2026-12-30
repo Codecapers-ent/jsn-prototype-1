@@ -111,3 +111,41 @@ test "a source phase import becomes a marked import binding of a static request"
     try std.testing.expectEqualStrings("default", lowered.import_bindings[1].import_name.?);
     try check_allocation_failures("import source a from \"./a.js\";\n");
 }
+
+//
+// Checks a module is plain console output only when every item is a call of a plain console
+// method with literals and no `%`, or a directive, so the linker leaves out the primitives'
+// prototypes and %j's JSON only where no lookup on a primitive or format string can happen.
+//
+test "a module is plain console output only when it can look nothing up on a primitive" {
+    const std = @import("std");
+    const lower_module = @import("lower-module.zig");
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { source: []const u8, plain: bool }{
+        .{ .source = "console.log(\"Hello, world!\");\n", .plain = true },
+        .{ .source = "\"use strict\";\nconsole.error(1, true, null);\nconsole.info();\n", .plain = true },
+        .{ .source = "console.log(\"%j\", 1);\n", .plain = false },
+        .{ .source = "console.log(\"\\x25j\", 1);\n", .plain = false },
+        .{ .source = "console.log(\"a\".length);\n", .plain = false },
+        .{ .source = "console.log(-1);\n", .plain = false },
+        .{ .source = "console.trace(\"x\");\n", .plain = false },
+        .{ .source = "console[\"log\"](\"x\");\n", .plain = false },
+        .{ .source = "console?.log(\"x\");\n", .plain = false },
+        .{ .source = "const console = { log() {} };\nconsole.log(\"x\");\n", .plain = false },
+        .{ .source = "const x = \"a\";\nconsole.log(x);\n", .plain = false },
+        .{ .source = "console.log(`a`);\n", .plain = false },
+        .{ .source = "import \"./a.js\";\nconsole.log(\"x\");\n", .plain = false },
+        // The CommonJS wrapper of a plain module, and of one that requires a module.
+        .{ .source = "import __jsn_loader from \"node:internal/commonjs\"; const __jsn_module = __jsn_loader(import.meta, (__jsn_specifier) => { return -2; }, function (exports, require, module, __filename, __dirname) {\nconsole.log(\"x\");\n});\nconst __jsn_exports = __jsn_loader.finish(__jsn_module);\nexport { __jsn_exports as default, __jsn_exports as \"module.exports\" };\n", .plain = true },
+        .{ .source = "import __jsn_loader from \"node:internal/commonjs\"; const __jsn_module = __jsn_loader(import.meta, (__jsn_specifier) => { switch (__jsn_specifier) { case \"./a.js\": return 1; } return -2; }, function (exports, require, module, __filename, __dirname) {\nconsole.log(\"x\");\n});\nconst __jsn_exports = __jsn_loader.finish(__jsn_module);\nexport { __jsn_exports as default, __jsn_exports as \"module.exports\" };\n", .plain = false },
+    };
+    for (cases) |case| {
+        var lowered: lower_module.LoweredModule = undefined;
+        try fixture_module.lower_source(gpa, case.source, &lowered);
+        defer lower_module.free_lowered_module(gpa, &lowered);
+        std.testing.expectEqual(case.plain, lowered.plain_console_output) catch |err| {
+            std.debug.print("source: {s}\n", .{case.source});
+            return err;
+        };
+    }
+}

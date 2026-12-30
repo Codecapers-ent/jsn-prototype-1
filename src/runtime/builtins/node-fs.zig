@@ -43,34 +43,38 @@ const undefined_value = value_module.undefined_value;
 // export object holds them, which is the order evaluate_fs fills their cells in.
 // fs.exists is left out, as node deprecates it (DEP0013).
 //
+// Every name here, in promises_export_names and in the function tables is a label, so loading
+// node:fs names none of them: the linker keeps each operation only for a program that names a
+// function that runs it (run_operation, docs/tree-shaking.md).
+//
 pub const export_names = [_][]const u8{
-    "appendFile",        "appendFileSync",   "access",          "accessSync",
-    "chown",             "chownSync",        "chmod",           "chmodSync",
-    "close",             "closeSync",        "copyFile",        "copyFileSync",
-    "cp",                "cpSync",           "createReadStream", "createWriteStream",
-    "existsSync",        "fchown",           "fchownSync",      "fchmod",
-    "fchmodSync",        "fdatasync",        "fdatasyncSync",   "fstat",
-    "fstatSync",         "fsync",            "fsyncSync",       "ftruncate",
-    "ftruncateSync",     "futimes",          "futimesSync",     "glob",
-    "globSync",          "lchown",           "lchownSync",      "lchmod",
-    "lchmodSync",        "link",             "linkSync",        "lstat",
-    "lstatSync",         "lutimes",          "lutimesSync",      "mkdir",
-    "mkdirSync",         "mkdtemp",          "mkdtempSync",     "mkdtempDisposableSync",
-    "mkstemp",           "mkstempSync",      "open",            "openSync",
-    "openAsBlob",        "openAsBlobSync",   "readdir",         "readdirSync",
-    "read",              "readSync",         "readv",           "readvSync",
-    "readFile",          "readFileSync",     "readlink",        "readlinkSync",
-    "realpath",          "realpathSync",     "rename",          "renameSync",
-    "rm",                "rmSync",           "rmdir",           "rmdirSync",
-    "stat",              "statfs",           "statSync",        "statfsSync",
-    "symlink",           "symlinkSync",      "truncate",        "truncateSync",
-    "unwatchFile",       "unlink",           "unlinkSync",      "utimes",
-    "utimesSync",        "watch",            "watchFile",       "writeFile",
-    "writeFileSync",     "write",            "writeSync",       "writev",
-    "writevSync",        "Dirent",           "Stats",           "ReadStream",
-    "WriteStream",       "FileReadStream",   "FileWriteStream", "Utf8Stream",
-    "_toUnixTimestamp",  "Dir",              "opendir",         "opendirSync",
-    "constants",         "promises",
+    runtime_state.label("appendFile"),        runtime_state.label("appendFileSync"),   runtime_state.label("access"),          runtime_state.label("accessSync"),
+    runtime_state.label("chown"),             runtime_state.label("chownSync"),        runtime_state.label("chmod"),           runtime_state.label("chmodSync"),
+    runtime_state.label("close"),             runtime_state.label("closeSync"),        runtime_state.label("copyFile"),        runtime_state.label("copyFileSync"),
+    runtime_state.label("cp"),                runtime_state.label("cpSync"),           runtime_state.label("createReadStream"), runtime_state.label("createWriteStream"),
+    runtime_state.label("existsSync"),        runtime_state.label("fchown"),           runtime_state.label("fchownSync"),      runtime_state.label("fchmod"),
+    runtime_state.label("fchmodSync"),        runtime_state.label("fdatasync"),        runtime_state.label("fdatasyncSync"),   runtime_state.label("fstat"),
+    runtime_state.label("fstatSync"),         runtime_state.label("fsync"),            runtime_state.label("fsyncSync"),       runtime_state.label("ftruncate"),
+    runtime_state.label("ftruncateSync"),     runtime_state.label("futimes"),          runtime_state.label("futimesSync"),     runtime_state.label("glob"),
+    runtime_state.label("globSync"),          runtime_state.label("lchown"),           runtime_state.label("lchownSync"),      runtime_state.label("lchmod"),
+    runtime_state.label("lchmodSync"),        runtime_state.label("link"),             runtime_state.label("linkSync"),        runtime_state.label("lstat"),
+    runtime_state.label("lstatSync"),         runtime_state.label("lutimes"),          runtime_state.label("lutimesSync"),      runtime_state.label("mkdir"),
+    runtime_state.label("mkdirSync"),         runtime_state.label("mkdtemp"),          runtime_state.label("mkdtempSync"),     runtime_state.label("mkdtempDisposableSync"),
+    runtime_state.label("mkstemp"),           runtime_state.label("mkstempSync"),      runtime_state.label("open"),            runtime_state.label("openSync"),
+    runtime_state.label("openAsBlob"),        runtime_state.label("openAsBlobSync"),   runtime_state.label("readdir"),         runtime_state.label("readdirSync"),
+    runtime_state.label("read"),              runtime_state.label("readSync"),         runtime_state.label("readv"),           runtime_state.label("readvSync"),
+    runtime_state.label("readFile"),          runtime_state.label("readFileSync"),     runtime_state.label("readlink"),        runtime_state.label("readlinkSync"),
+    runtime_state.label("realpath"),          runtime_state.label("realpathSync"),     runtime_state.label("rename"),          runtime_state.label("renameSync"),
+    runtime_state.label("rm"),                runtime_state.label("rmSync"),           runtime_state.label("rmdir"),           runtime_state.label("rmdirSync"),
+    runtime_state.label("stat"),              runtime_state.label("statfs"),           runtime_state.label("statSync"),        runtime_state.label("statfsSync"),
+    runtime_state.label("symlink"),           runtime_state.label("symlinkSync"),      runtime_state.label("truncate"),        runtime_state.label("truncateSync"),
+    runtime_state.label("unwatchFile"),       runtime_state.label("unlink"),           runtime_state.label("unlinkSync"),      runtime_state.label("utimes"),
+    runtime_state.label("utimesSync"),        runtime_state.label("watch"),            runtime_state.label("watchFile"),       runtime_state.label("writeFile"),
+    runtime_state.label("writeFileSync"),     runtime_state.label("write"),            runtime_state.label("writeSync"),       runtime_state.label("writev"),
+    runtime_state.label("writevSync"),        runtime_state.label("Dirent"),           runtime_state.label("Stats"),           runtime_state.label("ReadStream"),
+    runtime_state.label("WriteStream"),       runtime_state.label("FileReadStream"),   runtime_state.label("FileWriteStream"), runtime_state.label("Utf8Stream"),
+    runtime_state.label("_toUnixTimestamp"),  runtime_state.label("Dir"),              runtime_state.label("opendir"),         runtime_state.label("opendirSync"),
+    runtime_state.label("constants"),         runtime_state.label("promises"),
 };
 
 //
@@ -78,13 +82,13 @@ pub const export_names = [_][]const u8{
 // default export object holds them.
 //
 pub const promises_export_names = [_][]const u8{
-    "access",    "copyFile",  "cp",        "glob",      "open",
-    "opendir",   "rename",    "truncate",  "rm",        "rmdir",
-    "mkdir",     "readdir",   "readlink",  "symlink",   "lstat",
-    "stat",      "statfs",    "link",      "unlink",    "chmod",
-    "lchmod",    "lchown",    "chown",     "utimes",    "lutimes",
-    "realpath",  "mkdtemp",   "mkdtempDisposable", "mkstemp", "writeFile",
-    "appendFile", "readFile", "watch",     "constants",
+    runtime_state.label("access"),    runtime_state.label("copyFile"),  runtime_state.label("cp"),        runtime_state.label("glob"),      runtime_state.label("open"),
+    runtime_state.label("opendir"),   runtime_state.label("rename"),    runtime_state.label("truncate"),  runtime_state.label("rm"),        runtime_state.label("rmdir"),
+    runtime_state.label("mkdir"),     runtime_state.label("readdir"),   runtime_state.label("readlink"),  runtime_state.label("symlink"),   runtime_state.label("lstat"),
+    runtime_state.label("stat"),      runtime_state.label("statfs"),    runtime_state.label("link"),      runtime_state.label("unlink"),    runtime_state.label("chmod"),
+    runtime_state.label("lchmod"),    runtime_state.label("lchown"),    runtime_state.label("chown"),     runtime_state.label("utimes"),    runtime_state.label("lutimes"),
+    runtime_state.label("realpath"),  runtime_state.label("mkdtemp"),   runtime_state.label("mkdtempDisposable"), runtime_state.label("mkstemp"), runtime_state.label("writeFile"),
+    runtime_state.label("appendFile"), runtime_state.label("readFile"), runtime_state.label("watch"),     runtime_state.label("constants"),
 };
 
 //
@@ -4995,11 +4999,13 @@ const operation_minimum_arguments = [_]struct { []const u8, usize }{
 };
 
 //
-// Returns how many arguments operation `op` reads without checking they were given.
+// How many arguments operation `name` reads without checking they were given, worked out when
+// the runtime is compiled, so the table's names are not in the executable.
 //
-pub fn operation_minimum(op: []const u8) usize {
+fn operation_minimum(comptime name: []const u8) usize {
+    @setEvalBranchQuota(1_000_000);
     for (operation_minimum_arguments) |entry| {
-        if (std.mem.eql(u8, entry[0], op)) {
+        if (std.mem.eql(u8, entry[0], name)) {
             return entry[1];
         }
     }
@@ -5011,6 +5017,25 @@ pub fn operation_minimum(op: []const u8) usize {
 // synchronous, callback and promise forms all run the one operation. An op name
 // with no operation here is a disagreement inside this module, so it throws.
 //
+// The operations run_operation runs, by the name a function's second slot holds.
+//
+const operation_names = [_][]const u8{ "openHandle", "open", "close", "read", "write", "readv", "writev", "stat", "lstat", "fstat", "access", "fsync", "fdatasync", "ftruncate", "futimes", "fchmod", "fchown", "readFile", "writeFile", "appendFile", "truncate", "mkdir", "rmdir", "rm", "unlink", "readdir", "opendir", "rename", "link", "symlink", "readlink", "realpath", "chmod", "lchmod", "chown", "lchown", "utimes", "lutimes", "copyFile", "cp", "mkdtemp", "mkstemp", "statfs", "glob", "openAsBlob", "mkdtempDisposable" };
+
+//
+// The code of one operation, as run_operation calls it.
+//
+pub const Operation = *const fn (rt: *Runtime, state: Value, args: []const Value) Thrown!Value;
+
+//
+// Runs operation `op` with arguments `args` and gives its result record, as the
+// synchronous, callback and promise forms all run the one operation. An op name
+// with no operation here is a disagreement inside this module, so it throws.
+//
+// Each operation's code is kept only when the program or kept runtime code names the
+// operation or a function that runs it (define.kept_value_of_names, operation_keepers), so
+// a program that reads one file holds none of cp, glob, rm or the rest. The names compared
+// here are labels, which name nothing.
+//
 pub fn run_operation(
     rt: *Runtime,
     state: Value,
@@ -5019,14 +5044,81 @@ pub fn run_operation(
 ) Thrown!Value {
     assert(op.len > 0);
     assert(value_module.is_object(state));
-    const minimum = operation_minimum(op);
-    var padded: [8]Value = undefined;
-    if (args.len < minimum) {
-        @memcpy(padded[0..args.len], args);
-        @memset(padded[args.len..minimum], undefined_value);
-        return run_operation(rt, state, op, padded[0..minimum]);
+    inline for (operation_names, 0..) |name, index| {
+        if (std.mem.eql(u8, op, comptime runtime_state.label(name))) {
+            const minimum = comptime operation_minimum(name);
+            var padded: [8]Value = undefined;
+            var given = args;
+            if (given.len < minimum) {
+                @memcpy(padded[0..given.len], given);
+                @memset(padded[given.len..minimum], undefined_value);
+                given = padded[0..minimum];
+            }
+            const keepers = comptime operation_keepers(name);
+            const run = define.kept_value_of_names(
+                &keepers,
+                Operation,
+                &operation_code(name).run,
+                comptime define.place_at(@src(), index),
+            ) orelse return define.throw_left_out(rt);
+            return run(rt, state, given);
+        }
     }
-    if (std.mem.eql(u8, op, "openHandle")) {
+    runtime_state.fatal(rt, "Fatal: the fs module was asked for an operation it does not hold.");
+}
+
+//
+// The names that keep operation `name`: its own, which runtime code uses when it runs the
+// operation itself, as a FileHandle's read does, and the name of every fs and fs/promises
+// function that runs it. lchmodSync is defined beside the table, on macOS (create_fs_object).
+//
+fn operation_keepers(comptime name: []const u8) [keeper_count(name)][]const u8 {
+    @setEvalBranchQuota(1_000_000);
+    var made: [keeper_count(name)][]const u8 = undefined;
+    made[0] = name;
+    var count: usize = 1;
+    for (fs_functions_specs ++ promises_functions_specs) |spec| {
+        if (std.mem.eql(u8, spec.op, name)) {
+            made[count] = spec.name;
+            count += 1;
+        }
+    }
+    if (std.mem.eql(u8, name, "lchmod")) {
+        made[count] = "lchmodSync";
+        count += 1;
+    }
+    return made;
+}
+
+//
+// How many names operation_keepers gives for `name`.
+//
+fn keeper_count(comptime name: []const u8) usize {
+    @setEvalBranchQuota(1_000_000);
+    var count: usize = 1;
+    for (fs_functions_specs ++ promises_functions_specs) |spec| {
+        if (std.mem.eql(u8, spec.op, name)) count += 1;
+    }
+    if (std.mem.eql(u8, name, "lchmod")) count += 1;
+    return count;
+}
+
+//
+// The code of operation `name`, with the uniform signature run_operation calls.
+//
+fn operation_code(comptime name: []const u8) type {
+    return struct {
+        fn run(rt: *Runtime, state: Value, args: []const Value) Thrown!Value {
+            return run_named_operation(name, rt, state, args);
+        }
+    };
+}
+
+//
+// Runs the operation `name`, as run_operation once picked it by comparing names as it ran.
+//
+fn run_named_operation(comptime name: []const u8, rt: *Runtime, state: Value, args: []const Value) Thrown!Value {
+    if (comptime std.mem.eql(u8, name, "openHandle")) {
         const opened = try op_open(rt, state, args);
         const fd: i64 = @intFromFloat(value_module.to_number_unchecked(
             field(rt, opened, "syncValue"),
@@ -5037,95 +5129,95 @@ pub fn run_operation(
         }
         const handle = try make_file_handle(rt, state, fd, path_text);
         return simple_result(rt, handle);
-    } else if (std.mem.eql(u8, op, "open")) {
+    } else if (comptime std.mem.eql(u8, name, "open")) {
         return op_open(rt, state, args);
-    } else if (std.mem.eql(u8, op, "close")) {
+    } else if (comptime std.mem.eql(u8, name, "close")) {
         return op_close(rt, state, args);
-    } else if (std.mem.eql(u8, op, "read")) {
+    } else if (comptime std.mem.eql(u8, name, "read")) {
         return op_read(rt, state, args);
-    } else if (std.mem.eql(u8, op, "write")) {
+    } else if (comptime std.mem.eql(u8, name, "write")) {
         return op_write(rt, state, args);
-    } else if (std.mem.eql(u8, op, "readv")) {
+    } else if (comptime std.mem.eql(u8, name, "readv")) {
         return op_readv(rt, state, args);
-    } else if (std.mem.eql(u8, op, "writev")) {
+    } else if (comptime std.mem.eql(u8, name, "writev")) {
         return op_writev(rt, state, args);
-    } else if (std.mem.eql(u8, op, "stat")) {
+    } else if (comptime std.mem.eql(u8, name, "stat")) {
         return op_stat(rt, state, args, true, "stat");
-    } else if (std.mem.eql(u8, op, "lstat")) {
+    } else if (comptime std.mem.eql(u8, name, "lstat")) {
         return op_stat(rt, state, args, false, "lstat");
-    } else if (std.mem.eql(u8, op, "fstat")) {
+    } else if (comptime std.mem.eql(u8, name, "fstat")) {
         return op_fstat(rt, state, args);
-    } else if (std.mem.eql(u8, op, "access")) {
+    } else if (comptime std.mem.eql(u8, name, "access")) {
         return op_access(rt, state, args);
-    } else if (std.mem.eql(u8, op, "fsync")) {
+    } else if (comptime std.mem.eql(u8, name, "fsync")) {
         return op_fsync(rt, state, args, false);
-    } else if (std.mem.eql(u8, op, "fdatasync")) {
+    } else if (comptime std.mem.eql(u8, name, "fdatasync")) {
         return op_fsync(rt, state, args, true);
-    } else if (std.mem.eql(u8, op, "ftruncate")) {
+    } else if (comptime std.mem.eql(u8, name, "ftruncate")) {
         return op_ftruncate(rt, state, args);
-    } else if (std.mem.eql(u8, op, "futimes")) {
+    } else if (comptime std.mem.eql(u8, name, "futimes")) {
         return op_futimes(rt, state, args);
-    } else if (std.mem.eql(u8, op, "fchmod")) {
+    } else if (comptime std.mem.eql(u8, name, "fchmod")) {
         return op_fchmod(rt, state, args);
-    } else if (std.mem.eql(u8, op, "fchown")) {
+    } else if (comptime std.mem.eql(u8, name, "fchown")) {
         return op_fchown(rt, state, args);
-    } else if (std.mem.eql(u8, op, "readFile")) {
+    } else if (comptime std.mem.eql(u8, name, "readFile")) {
         return op_read_file(rt, state, args);
-    } else if (std.mem.eql(u8, op, "writeFile")) {
+    } else if (comptime std.mem.eql(u8, name, "writeFile")) {
         return op_write_file(rt, state, args);
-    } else if (std.mem.eql(u8, op, "appendFile")) {
+    } else if (comptime std.mem.eql(u8, name, "appendFile")) {
         return op_append_file(rt, state, args);
-    } else if (std.mem.eql(u8, op, "truncate")) {
+    } else if (comptime std.mem.eql(u8, name, "truncate")) {
         return op_truncate(rt, state, args);
-    } else if (std.mem.eql(u8, op, "mkdir")) {
+    } else if (comptime std.mem.eql(u8, name, "mkdir")) {
         return op_mkdir(rt, state, args);
-    } else if (std.mem.eql(u8, op, "rmdir")) {
+    } else if (comptime std.mem.eql(u8, name, "rmdir")) {
         return op_rmdir(rt, state, args);
-    } else if (std.mem.eql(u8, op, "rm")) {
+    } else if (comptime std.mem.eql(u8, name, "rm")) {
         return op_rm(rt, state, args);
-    } else if (std.mem.eql(u8, op, "unlink")) {
+    } else if (comptime std.mem.eql(u8, name, "unlink")) {
         return op_unlink(rt, state, args);
-    } else if (std.mem.eql(u8, op, "readdir")) {
+    } else if (comptime std.mem.eql(u8, name, "readdir")) {
         return op_readdir(rt, state, args);
-    } else if (std.mem.eql(u8, op, "opendir")) {
+    } else if (comptime std.mem.eql(u8, name, "opendir")) {
         return op_opendir(rt, state, args);
-    } else if (std.mem.eql(u8, op, "rename")) {
+    } else if (comptime std.mem.eql(u8, name, "rename")) {
         return op_rename(rt, state, args);
-    } else if (std.mem.eql(u8, op, "link")) {
+    } else if (comptime std.mem.eql(u8, name, "link")) {
         return op_link(rt, state, args);
-    } else if (std.mem.eql(u8, op, "symlink")) {
+    } else if (comptime std.mem.eql(u8, name, "symlink")) {
         return op_symlink(rt, state, args);
-    } else if (std.mem.eql(u8, op, "readlink")) {
+    } else if (comptime std.mem.eql(u8, name, "readlink")) {
         return op_readlink(rt, state, args);
-    } else if (std.mem.eql(u8, op, "realpath")) {
+    } else if (comptime std.mem.eql(u8, name, "realpath")) {
         return op_realpath(rt, state, args);
-    } else if (std.mem.eql(u8, op, "chmod")) {
+    } else if (comptime std.mem.eql(u8, name, "chmod")) {
         return op_chmod(rt, state, args, true);
-    } else if (std.mem.eql(u8, op, "lchmod")) {
+    } else if (comptime std.mem.eql(u8, name, "lchmod")) {
         return op_chmod(rt, state, args, false);
-    } else if (std.mem.eql(u8, op, "chown")) {
+    } else if (comptime std.mem.eql(u8, name, "chown")) {
         return op_chown(rt, state, args, true);
-    } else if (std.mem.eql(u8, op, "lchown")) {
+    } else if (comptime std.mem.eql(u8, name, "lchown")) {
         return op_chown(rt, state, args, false);
-    } else if (std.mem.eql(u8, op, "utimes")) {
+    } else if (comptime std.mem.eql(u8, name, "utimes")) {
         return op_utimes(rt, state, args, true);
-    } else if (std.mem.eql(u8, op, "lutimes")) {
+    } else if (comptime std.mem.eql(u8, name, "lutimes")) {
         return op_utimes(rt, state, args, false);
-    } else if (std.mem.eql(u8, op, "copyFile")) {
+    } else if (comptime std.mem.eql(u8, name, "copyFile")) {
         return op_copy_file(rt, state, args);
-    } else if (std.mem.eql(u8, op, "cp")) {
+    } else if (comptime std.mem.eql(u8, name, "cp")) {
         return op_cp(rt, state, args);
-    } else if (std.mem.eql(u8, op, "mkdtemp")) {
+    } else if (comptime std.mem.eql(u8, name, "mkdtemp")) {
         return op_mkdtemp(rt, state, args);
-    } else if (std.mem.eql(u8, op, "mkstemp")) {
+    } else if (comptime std.mem.eql(u8, name, "mkstemp")) {
         return op_mkstemp(rt, state, args);
-    } else if (std.mem.eql(u8, op, "statfs")) {
+    } else if (comptime std.mem.eql(u8, name, "statfs")) {
         return op_statfs(rt, state, args);
-    } else if (std.mem.eql(u8, op, "glob")) {
+    } else if (comptime std.mem.eql(u8, name, "glob")) {
         return op_glob(rt, state, args);
-    } else if (std.mem.eql(u8, op, "openAsBlob")) {
+    } else if (comptime std.mem.eql(u8, name, "openAsBlob")) {
         return op_open_as_blob(rt, state, args);
-    } else if (std.mem.eql(u8, op, "mkdtempDisposable")) {
+    } else if (comptime std.mem.eql(u8, name, "mkdtempDisposable")) {
         const result = try op_mkdtemp(rt, state, args);
         const disposable = try make_disposable_dir(
             rt,
@@ -5134,8 +5226,9 @@ pub fn run_operation(
             true,
         );
         return simple_result(rt, disposable);
+    } else {
+        @compileError("node:fs holds no operation " ++ name);
     }
-    runtime_state.fatal(rt, "Fatal: the fs module was asked for an operation it does not hold.");
 }
 
 //
@@ -7494,7 +7587,7 @@ pub const FsFunction = struct {
 // The callback and synchronous fs functions, in node's module order. The
 // stream, watch and class entries are defined beside these in create_fs_object.
 //
-pub const fs_functions = [_]FsFunction{
+const fs_functions_specs = [_]FsFunction{
     .{ .name = "appendFile", .op = "appendFile", .form = .callback, .length = 4 },
     .{ .name = "appendFileSync", .op = "appendFile", .form = .sync, .length = 3 },
     .{ .name = "access", .op = "access", .form = .callback, .length = 3 },
@@ -7584,10 +7677,16 @@ pub const fs_functions = [_]FsFunction{
 };
 
 //
+// fs_functions_specs with each name and operation a label, the table the module defines its
+// functions from.
+//
+pub const fs_functions = labelled_functions(&fs_functions_specs);
+
+//
 // The fs/promises functions, in node's module order. open, mkdtempDisposable
 // and watch have their own bodies and are defined beside these.
 //
-pub const promises_functions = [_]FsFunction{
+const promises_functions_specs = [_]FsFunction{
     .{ .name = "access", .op = "access", .form = .promise, .length = 1 },
     .{ .name = "copyFile", .op = "copyFile", .form = .promise, .length = 3 },
     .{ .name = "cp", .op = "cp", .form = .promise, .length = 3 },
@@ -7619,6 +7718,27 @@ pub const promises_functions = [_]FsFunction{
     .{ .name = "appendFile", .op = "appendFile", .form = .promise, .length = 3 },
     .{ .name = "readFile", .op = "readFile", .form = .promise, .length = 2 },
 };
+
+//
+// promises_functions_specs with each name and operation a label, the table the module defines its
+// functions from.
+//
+pub const promises_functions = labelled_functions(&promises_functions_specs);
+
+//
+// `specs` with each name and operation as a label (runtime_state.label), so a table the module
+// reads as it runs names nothing. The specs themselves are read only when the runtime is
+// compiled, so their text is not in the executable.
+//
+fn labelled_functions(comptime specs: []const FsFunction) [specs.len]FsFunction {
+    comptime var made: [specs.len]FsFunction = undefined;
+    inline for (specs, 0..) |spec, index| {
+        made[index] = spec;
+        made[index].name = comptime runtime_state.label(spec.name);
+        made[index].op = comptime runtime_state.label(spec.op);
+    }
+    return made;
+}
 
 //
 // Defines the fs function named `name` on `target` from the function table,
@@ -7700,15 +7820,15 @@ pub fn create_promises_object(rt: *Runtime, state: Value) Thrown!Value {
     assert(value_module.is_object(state));
     const made = object.create_plain_object(rt);
     for (promises_export_names) |name| {
-        if (std.mem.eql(u8, name, "open")) {
+        if (std.mem.eql(u8, name, runtime_state.label("open"))) {
             _ = define_fs_function(rt, made, state, name, promises_open_body, 3);
-        } else if (std.mem.eql(u8, name, "mkdtempDisposable")) {
+        } else if (std.mem.eql(u8, name, runtime_state.label("mkdtempDisposable"))) {
             _ = define_fs_function(rt, made, state, name, mkdtemp_disposable_body, 2);
-        } else if (std.mem.eql(u8, name, "watch")) {
+        } else if (std.mem.eql(u8, name, runtime_state.label("watch"))) {
             _ = define_fs_function(rt, made, state, name, promises_watch_body, 1);
-        } else if (std.mem.eql(u8, name, "glob")) {
+        } else if (std.mem.eql(u8, name, runtime_state.label("glob"))) {
             _ = define_fs_function(rt, made, state, name, promises_glob_body, 2);
-        } else if (std.mem.eql(u8, name, "constants")) {
+        } else if (std.mem.eql(u8, name, runtime_state.label("constants"))) {
             const constants = try node_shared.state_get(rt, state, "constants");
             node_shared.define_data(rt, made, name, constants, attribute.default_data);
         } else {
@@ -7760,7 +7880,7 @@ pub fn create_fs_object(rt: *Runtime, state: Value) Thrown!Value {
     assert(value_module.is_object(state));
     const made = object.create_plain_object(rt);
     for (export_names) |name| {
-        if (std.mem.eql(u8, name, "createReadStream")) {
+        if (std.mem.eql(u8, name, runtime_state.label("createReadStream"))) {
             const created = define_fs_function(
                 rt,
                 made,
@@ -7770,7 +7890,7 @@ pub fn create_fs_object(rt: *Runtime, state: Value) Thrown!Value {
                 2,
             );
             node_shared.state_set(rt, state, "createReadStream", created);
-        } else if (std.mem.eql(u8, name, "createWriteStream")) {
+        } else if (std.mem.eql(u8, name, runtime_state.label("createWriteStream"))) {
             const created = define_fs_function(
                 rt,
                 made,
@@ -7780,53 +7900,53 @@ pub fn create_fs_object(rt: *Runtime, state: Value) Thrown!Value {
                 2,
             );
             node_shared.state_set(rt, state, "createWriteStream", created);
-        } else if (std.mem.eql(u8, name, "existsSync")) {
+        } else if (std.mem.eql(u8, name, runtime_state.label("existsSync"))) {
             _ = define_fs_function(rt, made, state, name, exists_sync_body, 1);
-        } else if (std.mem.eql(u8, name, "lchmod") or std.mem.eql(u8, name, "lchmodSync")) {
+        } else if (std.mem.eql(u8, name, runtime_state.label("lchmod")) or std.mem.eql(u8, name, runtime_state.label("lchmodSync"))) {
             if (rt.platform.os == .macos) {
-                if (std.mem.eql(u8, name, "lchmodSync")) {
-                    _ = define_operation(rt, made, state, name, "lchmod", sync_body, 2, 3);
+                if (std.mem.eql(u8, name, runtime_state.label("lchmodSync"))) {
+                    _ = define_operation(rt, made, state, name, runtime_state.label("lchmod"), sync_body, 2, 3);
                 } else {
-                    _ = define_operation(rt, made, state, name, "lchmod", callback_body, 3, 3);
+                    _ = define_operation(rt, made, state, name, runtime_state.label("lchmod"), callback_body, 3, 3);
                 }
             } else {
                 node_shared.define_data(rt, made, name, undefined_value, attribute.default_data);
             }
-        } else if (std.mem.eql(u8, name, "mkdtempDisposableSync")) {
+        } else if (std.mem.eql(u8, name, runtime_state.label("mkdtempDisposableSync"))) {
             _ = define_fs_function(rt, made, state, name, mkdtemp_disposable_sync_body, 2);
-        } else if (std.mem.eql(u8, name, "unwatchFile")) {
+        } else if (std.mem.eql(u8, name, runtime_state.label("unwatchFile"))) {
             _ = define_fs_function(rt, made, state, name, unwatch_file_body, 2);
-        } else if (std.mem.eql(u8, name, "watch")) {
+        } else if (std.mem.eql(u8, name, runtime_state.label("watch"))) {
             _ = define_fs_function(rt, made, state, name, watch_body, 3);
-        } else if (std.mem.eql(u8, name, "watchFile")) {
+        } else if (std.mem.eql(u8, name, runtime_state.label("watchFile"))) {
             _ = define_fs_function(rt, made, state, name, watch_file_body, 3);
-        } else if (std.mem.eql(u8, name, "_toUnixTimestamp")) {
+        } else if (std.mem.eql(u8, name, runtime_state.label("_toUnixTimestamp"))) {
             _ = define_fs_function(rt, made, state, name, to_unix_timestamp_body, 1);
-        } else if (std.mem.eql(u8, name, "constants")) {
+        } else if (std.mem.eql(u8, name, runtime_state.label("constants"))) {
             const constants = try node_shared.state_get(rt, state, "constants");
             node_shared.define_data(rt, made, name, constants, attribute.default_data);
-        } else if (std.mem.eql(u8, name, "promises")) {
+        } else if (std.mem.eql(u8, name, runtime_state.label("promises"))) {
             const promises = try node_shared.state_get(rt, state, "promises");
             node_shared.define_data(rt, made, name, promises, attribute.default_data);
-        } else if (std.mem.eql(u8, name, "Dirent") or std.mem.eql(u8, name, "Stats") or
-            std.mem.eql(u8, name, "ReadStream") or std.mem.eql(u8, name, "WriteStream") or
-            std.mem.eql(u8, name, "Utf8Stream") or std.mem.eql(u8, name, "Dir"))
+        } else if (std.mem.eql(u8, name, runtime_state.label("Dirent")) or std.mem.eql(u8, name, runtime_state.label("Stats")) or
+            std.mem.eql(u8, name, runtime_state.label("ReadStream")) or std.mem.eql(u8, name, runtime_state.label("WriteStream")) or
+            std.mem.eql(u8, name, "Utf8Stream") or std.mem.eql(u8, name, runtime_state.label("Dir")))
         {
             const class = try node_shared.state_get(rt, state, name);
             node_shared.define_data(rt, made, name, class, attribute.default_data);
-        } else if (std.mem.eql(u8, name, "FileReadStream")) {
+        } else if (std.mem.eql(u8, name, runtime_state.label("FileReadStream"))) {
             const class = try node_shared.state_get(rt, state, "ReadStream");
             node_shared.define_data(rt, made, name, class, attribute.default_data);
-        } else if (std.mem.eql(u8, name, "FileWriteStream")) {
+        } else if (std.mem.eql(u8, name, runtime_state.label("FileWriteStream"))) {
             const class = try node_shared.state_get(rt, state, "WriteStream");
             node_shared.define_data(rt, made, name, class, attribute.default_data);
         } else {
             const defined = define_table_function(rt, made, state, name, &fs_functions);
             assert(defined);
-            if (std.mem.eql(u8, name, "realpath") or std.mem.eql(u8, name, "realpathSync")) {
+            if (std.mem.eql(u8, name, runtime_state.label("realpath")) or std.mem.eql(u8, name, runtime_state.label("realpathSync"))) {
                 const function_value = try property(rt, made, name);
                 var native = undefined_value;
-                if (std.mem.eql(u8, name, "realpathSync")) {
+                if (std.mem.eql(u8, name, runtime_state.label("realpathSync"))) {
                     native = node_shared.make_plain_function(
                         rt,
                         sync_body,
@@ -7843,7 +7963,7 @@ pub fn create_fs_object(rt: *Runtime, state: Value) Thrown!Value {
                         state,
                     );
                 }
-                define.slots_of(native)[1] = node_shared.text_value(rt, "realpath");
+                define.slots_of(native)[1] = node_shared.text_value(rt, runtime_state.label("realpath"));
                 define.slots_of(native)[2] = value_module.from_number(3);
                 node_shared.define_data(
                     rt,

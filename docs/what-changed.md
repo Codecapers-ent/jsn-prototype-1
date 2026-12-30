@@ -12,7 +12,8 @@ jsn uses [what-changed](https://github.com/ashleydavis/what-changed) to run, bef
 | [scripts/test-everything.sh](../scripts/test-everything.md) | The "test everything" script of what-changed's guide: runs the targets `what-changed targets` prints, in parallel and failing fast, or every target with `--force`, and with `--plan` prints them and runs nothing. It records no baseline itself. |
 | [scripts/baseline-lib.sh](../scripts/baseline-lib.sh) | `record_baseline`, which each target's own command calls as its last step: the suite's script, or [scripts/build.sh](../scripts/build.sh) for `compile`. It runs `what-changed baseline capture <target>` only after the whole suite passed, so a pass is recorded however the command was started, by hand, by the script or by the hook. |
 | `.githooks/pre-commit` | Runs `test-everything.sh` (through `mise exec` when mise is installed) and refuses the commit when it fails. |
-| [scripts/install-hooks.sh](../scripts/install-hooks.md) | Links the hook into the clone's hooks directory, once per clone, with no change to git's configuration. |
+| `.githooks/commit-msg` | Refuses a commit that changes `src/runtime/graph.zon` without a `Graph: <part>: ...` line in its message for each part it changes ([runtime-graph.md](runtime-graph.md)). |
+| [scripts/install-hooks.sh](../scripts/install-hooks.md) | Links both hooks into the clone's hooks directory, once per clone, with no change to git's configuration. |
 
 ```mermaid
 flowchart LR

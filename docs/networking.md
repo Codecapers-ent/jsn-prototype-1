@@ -170,6 +170,10 @@ recorded here rather than hidden.
   IPv4 connections too. When that fails, as on a machine or in a container
   without IPv6, it binds `0.0.0.0` instead. An address already in use doesn't
   count as that failure, because libuv keeps it for `listen` to report.
+  It takes IPv4 connections on Windows too, where an IPv6 socket is IPv6-only
+  by default: the Windows `socket_bind` turns `IPV6_V6ONLY` off on every IPv6
+  socket that is not `ipv6Only`, as libuv's `uv__tcp_try_bind` does, and
+  ignores a failure to, as libuv does.
 - A server given a host never tries another address family.
 - A server can listen again after it closes. `reopen_server` clears what the
   listen before left in the holder, such as its address, and puts the holder

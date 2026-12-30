@@ -53,6 +53,8 @@ targets:
       - src
       - examples
       - scripts
+      # The commit-msg hook, which scripts/test-commit-msg-hook.sh tests.
+      - .githooks/commit-msg
 
   # The compiler's compile time and memory targets, perf-parallel-scaling included.
   - name: performance-tests

@@ -383,6 +383,73 @@ fn bundle_slot(
 }
 
 //
+// `value`, a pointer, when the linker keeps it under any of `names` or under
+// listed_functions_name, as kept_codes_of_names keeps a bundle, and otherwise null. For runtime
+// code that reaches a large library only for some of a module's functions, as node:zlib's ZIP
+// archives reach zstd: the slot under each name holds `value`, which points at a table of the
+// library's functions, so keeping a slot keeps the table and the functions.
+//
+pub inline fn kept_value_of_names(
+    comptime names: []const []const u8,
+    comptime T: type,
+    comptime value: T,
+    comptime place: std.builtin.SourceLocation,
+) ?T {
+    comptime assert(names.len > 0);
+    comptime assert(@typeInfo(T) == .pointer);
+    inline for (names ++ [_][]const u8{listed_functions_name}) |name| {
+        const Slot = value_slot(name, T, value, place);
+        const slot: *const volatile ?T = &Slot.slot;
+        if (slot.*) |found| return found;
+    }
+    return null;
+}
+
+//
+// The slot of `value` under `name` for kept_value_of_names, which `place` tells apart from other
+// values of that name: a member slot, as bundle_slot makes, whose target is `value`.
+//
+fn value_slot(
+    comptime name: []const u8,
+    comptime T: type,
+    comptime value: T,
+    comptime place: std.builtin.SourceLocation,
+) type {
+    return struct {
+        //
+        // The value, or null when the linker left it out.
+        //
+        // A var, so the compiler cannot read the value it starts with in place of the slot.
+        pub var slot: ?T linksection(member_slot_section(name, std.fmt.comptimePrint("{s}:{d}:{d}:value", .{ place.file, place.line, place.column }), null)) = value;
+    };
+}
+
+//
+// `place` told apart by `index`, for a call of kept_value_of_names or kept_codes_of_names inside
+// an inline for, where @src() is the same place for every pass: the column becomes the place's
+// own column, then the index, so each pass's slots have sections of their own.
+//
+pub fn place_at(comptime place: std.builtin.SourceLocation, comptime index: u32) std.builtin.SourceLocation {
+    var made = place;
+    made.column = place.column * 1000 + index;
+    return made;
+}
+
+//
+// What runtime code does when kept_value_of_names gives null for code the program reached: as a
+// call of a function left out (left_out_body), it stops the test version of the runtime, so a
+// test run shows the missed reference, and otherwise throws.
+//
+pub fn throw_left_out(rt: *Runtime) Thrown {
+    if (check_left_out) {
+        const message = "jsn left out runtime code the program used: tree shaking missed a reference to it.\n";
+        _ = platform_module.write_bytes(&rt.platform, .standard_error, message);
+        platform_module.exit_process(&rt.platform, 70);
+    }
+    return errors.throw_type_error(rt, "This function was left out of the executable");
+}
+
+//
 // The name under which the linker also keeps every Node.js module function that kept_code and
 // kept_code_of_names give the code of, for a program that names `values` or `entries`: through
 // Object.values and Object.entries a program can call a module's functions without naming any

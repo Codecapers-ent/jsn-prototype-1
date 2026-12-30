@@ -148,6 +148,13 @@ test "binding, listening, accepting and connecting" {
     try testing.expectEqual(@as(u32, 1), fakes.calls[index.setsockopt]);
     var six = ipv6(80);
     try testing.expectEqual(@as(i32, 0), windows.socket_bind(&imports, 300, &six, false, true));
+    try testing.expectEqual(@as(u32, 2), fakes.calls[index.setsockopt]);
+    // An IPv6 socket that is not IPv6-only has IPV6_V6ONLY turned off, as libuv does on Windows,
+    // where it is on by default; an IPv4 one has no IPv6 option set.
+    try testing.expectEqual(@as(i32, 0), windows.socket_bind(&imports, 300, &six, false, false));
+    try testing.expectEqual(@as(u32, 3), fakes.calls[index.setsockopt]);
+    try testing.expectEqual(@as(i32, 0), windows.socket_bind(&imports, 300, &endpoint, false, false));
+    try testing.expectEqual(@as(u32, 3), fakes.calls[index.setsockopt]);
     try testing.expectEqual(@as(i32, -9), windows.socket_bind(&imports, 0, &endpoint, false, false));
     var bad = endpoint;
     bad.family = 5;
@@ -155,7 +162,8 @@ test "binding, listening, accepting and connecting" {
     fakes.results[index.setsockopt] = socket_failure;
     socket_error = 10022;
     try testing.expectEqual(@as(i32, -22), windows.socket_bind(&imports, 300, &endpoint, true, false));
-    try testing.expectEqual(@as(i32, -22), windows.socket_bind(&imports, 300, &six, false, true));
+    // libuv ignores a failure to set IPV6_V6ONLY, so the bind goes ahead.
+    try testing.expectEqual(@as(i32, 0), windows.socket_bind(&imports, 300, &six, false, true));
     fakes.results[index.setsockopt] = 0;
     fakes.results[index.bind] = socket_failure;
     socket_error = 10048;

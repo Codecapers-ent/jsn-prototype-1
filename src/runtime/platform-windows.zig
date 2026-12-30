@@ -7788,17 +7788,18 @@ pub fn socket_bind(
             return option_result;
         }
     }
-    if (ipv6_only and endpoint.family == 6) {
-        const option_result = __socket_set_option(
+    // libuv's uv__tcp_try_bind (src/win/tcp.c) sets IPV6_V6ONLY on every IPv6 socket it binds,
+    // to 1 for UV_TCP_IPV6ONLY and to 0 otherwise, since Windows makes an IPv6 socket IPv6-only
+    // by default, and ignores the result: so a server on "::" takes IPv4 connections too, as on
+    // Linux and macOS, where an IPv6 socket is dual-stack by default.
+    if (endpoint.family == 6) {
+        _ = __socket_set_option(
             imports,
             socket_handle,
             option_level_ipv6,
             option_ipv6_only,
-            1,
+            if (ipv6_only) 1 else 0,
         );
-        if (option_result != 0) {
-            return option_result;
-        }
     }
     const function = imported(AddressFunction, imports, windows_index.bind);
     return __socket_result(imports, function(socket_handle, &buffer, @intCast(length)));

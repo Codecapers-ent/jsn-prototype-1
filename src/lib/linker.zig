@@ -68,6 +68,32 @@ const StageClock = stage_clock_module.StageClock;
 pub const runtime_start_symbol = "jsn_runtime_start";
 
 //
+// The runtime symbol that keeps the prototypes of the primitives and the JSON the console's %j
+// writes (jsn_keep_program_lookups in src/runtime/exports.zig), which the linker keeps unless
+// every module of the program is plain console output.
+//
+pub const program_lookups_symbol = "jsn_keep_program_lookups";
+
+//
+// The Node.js modules a plain CommonJS program loads, the loader and node:path, whose runtime
+// code looks no property up on a primitive and gives the console no format string, so a program
+// whose own modules are plain console output still goes without what program_lookups_symbol
+// keeps. The test version of the runtime stops a program where that proves wrong
+// (conversions.prototype_of_primitive), as the smoke tests' plain CommonJS example would show.
+//
+pub const plain_native_modules = [_][]const u8{ "node:internal/commonjs", "node:path" };
+
+//
+// Whether the module at `path` is one of plain_native_modules.
+//
+pub fn is_plain_native_module(path: []const u8) bool {
+    for (plain_native_modules) |name| {
+        if (std.mem.eql(u8, name, path)) return true;
+    }
+    return false;
+}
+
+//
 // The size of the ProgramInfo record before its module records, as src/runtime/program-info.zig
 // reads it.
 //
@@ -1066,6 +1092,14 @@ pub fn shake_for_program(
             const symbol_name = std.fmt.bufPrint(&name_buffer, "{s}{s}", .{ global_symbol_prefix, name }) catch unreachable;
             try root_runtime_symbol(gpa, pack, symbol_name, module.path, &roots, &report_roots);
         }
+    }
+    // The prototypes of the primitives and the console's %j, which only a program whose every
+    // module is plain console output (LoweredModule.plain_console_output) can do without, since
+    // such a program looks no property up on a primitive and gives the console no format string.
+    for (modules) |module| {
+        if (module.module_code.lowered.plain_console_output or is_plain_native_module(module.path)) continue;
+        try root_runtime_symbol(gpa, pack, program_lookups_symbol, module.path, &roots, &report_roots);
+        break;
     }
     // The property names each module's string constants hold, which keep the built-in methods of
     // those names, or every name for a module that names properties by keys worked out as it

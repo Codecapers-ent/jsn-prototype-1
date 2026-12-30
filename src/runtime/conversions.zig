@@ -118,23 +118,35 @@ pub fn get_value_property(rt: *Runtime, target: Value, key: Value) Thrown!Value 
 //
 // Returns the prototype of a primitive's wrapper: String.prototype for a string, and so on.
 //
+//
+// The prototypes come from the primitive and Symbol areas without keeping them: a program keeps
+// them through jsn_keep_program_lookups in exports.zig unless every module is plain console
+// output (linker.zig's program_lookups_symbol), which looks no property up on a primitive, or
+// through anything else that keeps those areas, such as a global's name. Where the area is left
+// out, the test version of the runtime stops the program, so a run of the tests shows the lookup
+// the check missed, and any other build gives Object.prototype, the rest of the chain.
+//
 pub fn prototype_of_primitive(rt: *Runtime, primitive: Value) Value {
     assert(!value_module.is_object(primitive));
     assert(!value_module.is_nullish(primitive));
-    if (value_module.is_number(primitive)) {
-        return runtime_state.intrinsic(rt, .number_prototype);
+    const which: runtime_state.Intrinsic = if (value_module.is_number(primitive))
+        .number_prototype
+    else if (value_module.is_string(primitive))
+        .string_prototype
+    else if (value_module.is_symbol(primitive))
+        .symbol_prototype
+    else if (value_module.is_bigint(primitive))
+        .bigint_prototype
+    else
+        .boolean_prototype;
+    const prototype = runtime_state.intrinsic_if_present(rt, which);
+    if (value_module.is_object(prototype)) return prototype;
+    if (@import("builtins/define.zig").check_left_out) {
+        const message = "jsn left out the prototype of a primitive, which the program looked a property up on: tree shaking missed a reference to it.\n";
+        _ = @import("platform.zig").write_bytes(&rt.platform, .standard_error, message);
+        @import("platform.zig").exit_process(&rt.platform, 70);
     }
-    if (value_module.is_string(primitive)) {
-        return runtime_state.intrinsic(rt, .string_prototype);
-    }
-    if (value_module.is_symbol(primitive)) {
-        return runtime_state.intrinsic(rt, .symbol_prototype);
-    }
-    if (value_module.is_bigint(primitive)) {
-        return runtime_state.intrinsic(rt, .bigint_prototype);
-    }
-    assert(value_module.is_boolean(primitive));
-    return runtime_state.intrinsic(rt, .boolean_prototype);
+    return runtime_state.intrinsic(rt, .object_prototype);
 }
 
 //

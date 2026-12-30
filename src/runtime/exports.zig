@@ -63,6 +63,19 @@ pub fn values_of(count: u64, values: u64) []const Value {
 // Constants.
 //
 
+//
+// Keeps the primitive and Symbol areas, whose prototypes a property lookup on a primitive reads
+// (conversions.prototype_of_primitive), and JSON.stringify's code for the console's %j
+// (console.json_stringify_slot). It is never called: the linker keeps it, as
+// linker.program_lookups_symbol names it, for every program that is not plain console output,
+// and the references it holds keep the rest (docs/tree-shaking.md).
+//
+pub export fn jsn_keep_program_lookups() callconv(.c) void {
+    runtime_state.keep_area(.primitive);
+    runtime_state.keep_area(.symbol);
+    std.mem.doNotOptimizeAway(&console_builtins.kept_json_stringify);
+}
+
 pub export fn jsn_string_constant(rt: *Runtime, cell: u64, bytes: u64, length: u64) callconv(.c) Value {
     const slot: *Value = @ptrFromInt(cell);
     if (slot.* == 0) {

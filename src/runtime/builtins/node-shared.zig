@@ -427,6 +427,38 @@ pub inline fn create_kept_class(
 }
 
 //
+// create_class with the constructor's code given as `code`, for a class whose code is kept by
+// names of its own, as the zlib binding's brotli and zstd classes are (define.kept_codes_of_names).
+// `name` should be a label, since making the class must name nothing.
+//
+pub fn create_class_of_code(
+    rt: *Runtime,
+    code: define.CompiledFunction,
+    name: []const u8,
+    length: u32,
+    prototype: Value,
+    parent: Value,
+    state: Value,
+) Value {
+    assert(name.len > 0);
+    assert(value_module.is_object(prototype));
+    assert(value_module.is_object(state));
+    // As define.create_constructor makes a constructor, with the given code.
+    const constructor = function.create_native_function(
+        rt,
+        code,
+        define.key_of(rt, name),
+        length,
+        .{ .constructor = true, .prototype = parent },
+    );
+    object.define_property_with_attributes(rt, constructor, runtime_state.name_value(rt, .prototype), prototype, 0);
+    object.define_builtin_property(rt, prototype, runtime_state.name_value(rt, .constructor), constructor);
+    define.slots_of(constructor)[0] = state;
+    assert(define.slots_of(constructor)[0] == state);
+    return constructor;
+}
+
+//
 // Throws the TypeError a class constructor throws when called without `new`, naming the
 // class `name`, and returns normally when the call has a new.target.
 //
@@ -487,9 +519,10 @@ pub inline fn define_kept_method(
 }
 
 //
-// define_method_on with the code `code`, for define_kept_method.
+// define_method_on with the code `code`, for define_kept_method and the classes whose code is
+// kept by names of their own (create_class_of_code).
 //
-fn define_method_code_on(
+pub fn define_method_code_on(
     rt: *Runtime,
     prototype: Value,
     name: []const u8,

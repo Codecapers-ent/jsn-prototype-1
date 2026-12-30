@@ -1617,30 +1617,84 @@ fn flags_of(context: anytype) *StreamFlags {
 // classes, as node_zlib.cc's Initialize does with MakeClass, keeps each in the zlib module's
 // state, and puts them, crc32, crc32c and ZLIB_VERSION on `target`, the binding object.
 //
+// The brotli and zstd classes' constructors and methods, which hold all of brotli's and zstd's
+// code, are kept as one bundle each (define.kept_codes_of_names) under the names a program
+// reaches that class by: the stream class, its convenience methods and its factory. A program
+// that only gzips names none of them, so it holds no brotli or zstd (docs/tree-shaking.md).
+// Every name here is a label, so making the classes names nothing.
+//
 pub fn create_zlib_binding(rt: *Runtime, state: Value, target: Value) Thrown!void {
     node_shared.state_set(rt, state, "zlibHandles", try node_shared.make_weak_map(rt));
     const object_class = try u.global(rt, "Object");
     inline for (.{
-        .{ "Zlib", "ZlibHandle", ZlibContext, construct_zlib },
-        .{ "BrotliEncoder", "BrotliEncoderHandle", BrotliEncoderContext, construct_brotli(BrotliEncoderContext) },
-        .{ "BrotliDecoder", "BrotliDecoderHandle", BrotliDecoderContext, construct_brotli(BrotliDecoderContext) },
-        .{ "ZstdCompress", "ZstdCompressHandle", ZstdCompressContext, construct_zstd(ZstdCompressContext) },
-        .{ "ZstdDecompress", "ZstdDecompressHandle", ZstdDecompressContext, construct_zstd(ZstdDecompressContext) },
+        .{ "Zlib", "ZlibHandle", ZlibContext, construct_zlib, &[_][]const u8{}, @src() },
+        .{ "BrotliEncoder", "BrotliEncoderHandle", BrotliEncoderContext, construct_brotli(BrotliEncoderContext), &kept_names.brotli_encoder, @src() },
+        .{ "BrotliDecoder", "BrotliDecoderHandle", BrotliDecoderContext, construct_brotli(BrotliDecoderContext), &kept_names.brotli_decoder, @src() },
+        .{ "ZstdCompress", "ZstdCompressHandle", ZstdCompressContext, construct_zstd(ZstdCompressContext), &kept_names.zstd_compress, @src() },
+        .{ "ZstdDecompress", "ZstdDecompressHandle", ZstdDecompressContext, construct_zstd(ZstdDecompressContext), &kept_names.zstd_decompress, @src() },
     }) |entry| {
         const S = Stream(entry[2]);
-        const class = try u.make_class(rt, state, entry[3], entry[0], 0, object_class);
-        try u.method(rt, state, class, "write", S.write_async, 0);
-        try u.method(rt, state, class, "writeSync", S.write_sync, 0);
-        try u.method(rt, state, class, "close", S.close_handle, 0);
-        try u.method(rt, state, class, "init", init_of(entry[2]), 0);
-        try u.method(rt, state, class, "params", params_of(entry[2]), 0);
-        try u.method(rt, state, class, "reset", S.reset_handle, 0);
-        node_shared.state_set(rt, state, entry[1], class);
-        try u.put(rt, target, entry[0], class);
+        const bodies = .{ entry[3], S.write_async, S.write_sync, S.close_handle, init_of(entry[2]), params_of(entry[2]), S.reset_handle };
+        const codes = comptime_codes_of(entry[4], bodies, entry[5]);
+        const name = comptime runtime_state.label(entry[0]);
+        const prototype = object.create_object(rt, try u.get(rt, object_class, "prototype"));
+        const class = node_shared.create_class_of_code(rt, codes[0], name, 0, prototype, object_class, state);
+        const method_names = [_][]const u8{ "write", "writeSync", "close", "init", "params", "reset" };
+        inline for (method_names, 1..) |method_name, index| {
+            node_shared.define_method_code_on(rt, prototype, method_name, codes[index], 0, state, false);
+        }
+        node_shared.state_set(rt, state, comptime runtime_state.label(entry[1]), class);
+        try u.put(rt, target, name, class);
     }
     try u.put(rt, target, "crc32", node_shared.make_plain_function(rt, crc32_body, "crc32", 0, state));
     try u.put(rt, target, "crc32c", node_shared.make_plain_function(rt, crc32c_body, "crc32c", 0, state));
     try u.put(rt, target, "ZLIB_VERSION", u.text(rt, zlib_version));
+}
+
+//
+// The names under which each brotli and zstd handle class is kept: the binding class's own,
+// its stream class's, the stream class's convenience methods' and its factory's. node:fetch
+// names createBrotliDecompress and createZstdDecompress when it decodes a body, which keeps
+// the decoders there.
+//
+pub const kept_names = struct {
+    //
+    // BrotliEncoder's, for BrotliCompress.
+    //
+    pub const brotli_encoder = [_][]const u8{ "BrotliEncoder", "BrotliCompress", "brotliCompress", "brotliCompressSync", "createBrotliCompress" };
+
+    //
+    // BrotliDecoder's, for BrotliDecompress.
+    //
+    pub const brotli_decoder = [_][]const u8{ "BrotliDecoder", "BrotliDecompress", "brotliDecompress", "brotliDecompressSync", "createBrotliDecompress" };
+
+    //
+    // ZstdCompress's.
+    //
+    pub const zstd_compress = [_][]const u8{ "ZstdCompress", "zstdCompress", "zstdCompressSync", "createZstdCompress" };
+
+    //
+    // ZstdDecompress's.
+    //
+    pub const zstd_decompress = [_][]const u8{ "ZstdDecompress", "zstdDecompress", "zstdDecompressSync", "createZstdDecompress" };
+};
+
+//
+// The code of a handle class's constructor and methods, `bodies`: kept together under `names`
+// (define.kept_codes_of_names), or always kept when `names` is empty, as the Zlib class's are,
+// since every zlib stream makes one.
+//
+inline fn comptime_codes_of(
+    comptime names: []const []const u8,
+    comptime bodies: anytype,
+    comptime place: std.builtin.SourceLocation,
+) [bodies.len]define.CompiledFunction {
+    if (names.len == 0) {
+        var made: [bodies.len]define.CompiledFunction = undefined;
+        inline for (0..bodies.len) |index| made[index] = define.native_code(bodies[index]);
+        return made;
+    }
+    return define.kept_codes_of_names(names, bodies, place);
 }
 
 //
@@ -1687,7 +1741,7 @@ fn params_no_op(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
 //
 // The record a handle keeps: its native context, writeResult and write callback.
 //
-fn record_of(rt: *Runtime, state: Value, handle: Value, comptime name: []const u8) Thrown!Value {
+fn record_of(rt: *Runtime, state: Value, handle: Value, name: []const u8) Thrown!Value {
     const record = try node_shared.call_weak_map(rt, try node_shared.state_get(rt, state, "zlibHandles"), "get", &.{handle});
     if (record == undefined_value) return node_shared.throw_invalid_this(rt, state, name);
     return record;
@@ -1699,10 +1753,10 @@ fn record_of(rt: *Runtime, state: Value, handle: Value, comptime name: []const u
 fn class_name_of(comptime Context: type) []const u8 {
     return switch (Context) {
         ZlibContext => "Zlib",
-        BrotliEncoderContext => "BrotliEncoder",
-        BrotliDecoderContext => "BrotliDecoder",
-        ZstdCompressContext => "ZstdCompress",
-        else => "ZstdDecompress",
+        BrotliEncoderContext => runtime_state.label("BrotliEncoder"),
+        BrotliDecoderContext => runtime_state.label("BrotliDecoder"),
+        ZstdCompressContext => runtime_state.label("ZstdCompress"),
+        else => runtime_state.label("ZstdDecompress"),
     };
 }
 

@@ -823,6 +823,7 @@ test {
     _ = @import("lib/runtime-shake.zig");
     _ = @import("lib/runtime-report.zig");
     _ = @import("pack-runtime.zig");
+    _ = @import("check-runtime-graph.zig");
     _ = scope_analysis;
     _ = stage_clock_module;
     _ = startup_stub;

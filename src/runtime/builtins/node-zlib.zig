@@ -42,20 +42,25 @@ const undefined_value = value_module.undefined_value;
 // The names node:zlib exports besides the default export, in the order the default export
 // object holds them: module.exports' own keys, then the ones ObjectDefineProperties adds.
 //
+// The names of the brotli and zstd classes, methods and factories, and of the ZIP archive API,
+// are labels in these tables, so loading node:zlib names none of them: the linker keeps
+// brotli's and zstd's code only for a program that names one (node-zlib-binding.zig's
+// kept_names, node-zip.zig's zstd_codes).
+//
 pub const export_names = [_][]const u8{
     "crc32", "crc32c", "Deflate", "Inflate", "Gzip", "Gunzip",
-    "DeflateRaw", "InflateRaw", "Unzip", "BrotliCompress",
-    "BrotliDecompress", "ZstdCompress", "ZstdDecompress", "deflate",
+    "DeflateRaw", "InflateRaw", "Unzip", runtime_state.label("BrotliCompress"),
+    runtime_state.label("BrotliDecompress"), runtime_state.label("ZstdCompress"), runtime_state.label("ZstdDecompress"), "deflate",
     "deflateSync", "gzip", "gzipSync", "deflateRaw", "deflateRawSync",
     "unzip", "unzipSync", "inflate", "inflateSync", "gunzip", "gunzipSync",
-    "inflateRaw", "inflateRawSync", "brotliCompress", "brotliCompressSync",
-    "brotliDecompress", "brotliDecompressSync", "zstdCompress",
-    "zstdCompressSync", "zstdDecompress", "zstdDecompressSync",
+    "inflateRaw", "inflateRawSync", runtime_state.label("brotliCompress"), runtime_state.label("brotliCompressSync"),
+    runtime_state.label("brotliDecompress"), runtime_state.label("brotliDecompressSync"), runtime_state.label("zstdCompress"),
+    runtime_state.label("zstdCompressSync"), runtime_state.label("zstdDecompress"), runtime_state.label("zstdDecompressSync"),
     "createDeflate", "createInflate", "createDeflateRaw",
     "createInflateRaw", "createGzip", "createGunzip", "createUnzip",
-    "createBrotliCompress", "createBrotliDecompress", "createZstdCompress",
-    "createZstdDecompress", "constants", "codes", "ZipEntry", "ZipFile",
-    "ZipBuffer", "createZipArchive", "createZipArchiveSync", "zipFiles",
+    runtime_state.label("createBrotliCompress"), runtime_state.label("createBrotliDecompress"), runtime_state.label("createZstdCompress"),
+    runtime_state.label("createZstdDecompress"), "constants", "codes", runtime_state.label("ZipEntry"), runtime_state.label("ZipFile"),
+    runtime_state.label("ZipBuffer"), runtime_state.label("createZipArchive"), runtime_state.label("createZipArchiveSync"), runtime_state.label("zipFiles"),
     "getMaxZipContentSize", "setMaxZipContentSize",
 };
 
@@ -98,14 +103,14 @@ pub const convenience_methods = [_]ConvenienceMethod{
     .{ .name = "gunzipSync", .mode = binding.mode.gunzip, .sync = true },
     .{ .name = "inflateRaw", .mode = binding.mode.inflateraw, .sync = false },
     .{ .name = "inflateRawSync", .mode = binding.mode.inflateraw, .sync = true },
-    .{ .name = "brotliCompress", .mode = binding.mode.brotli_encode, .sync = false },
-    .{ .name = "brotliCompressSync", .mode = binding.mode.brotli_encode, .sync = true },
-    .{ .name = "brotliDecompress", .mode = binding.mode.brotli_decode, .sync = false },
-    .{ .name = "brotliDecompressSync", .mode = binding.mode.brotli_decode, .sync = true },
-    .{ .name = "zstdCompress", .mode = binding.mode.zstd_compress, .sync = false },
-    .{ .name = "zstdCompressSync", .mode = binding.mode.zstd_compress, .sync = true },
-    .{ .name = "zstdDecompress", .mode = binding.mode.zstd_decompress, .sync = false },
-    .{ .name = "zstdDecompressSync", .mode = binding.mode.zstd_decompress, .sync = true },
+    .{ .name = runtime_state.label("brotliCompress"), .mode = binding.mode.brotli_encode, .sync = false },
+    .{ .name = runtime_state.label("brotliCompressSync"), .mode = binding.mode.brotli_encode, .sync = true },
+    .{ .name = runtime_state.label("brotliDecompress"), .mode = binding.mode.brotli_decode, .sync = false },
+    .{ .name = runtime_state.label("brotliDecompressSync"), .mode = binding.mode.brotli_decode, .sync = true },
+    .{ .name = runtime_state.label("zstdCompress"), .mode = binding.mode.zstd_compress, .sync = false },
+    .{ .name = runtime_state.label("zstdCompressSync"), .mode = binding.mode.zstd_compress, .sync = true },
+    .{ .name = runtime_state.label("zstdDecompress"), .mode = binding.mode.zstd_decompress, .sync = false },
+    .{ .name = runtime_state.label("zstdDecompressSync"), .mode = binding.mode.zstd_decompress, .sync = true },
 };
 
 //
@@ -114,8 +119,8 @@ pub const convenience_methods = [_]ConvenienceMethod{
 //
 pub const class_names = [_][]const u8{
     "Deflate", "Inflate", "Gzip", "Gunzip", "DeflateRaw", "InflateRaw",
-    "Unzip", "BrotliCompress", "BrotliDecompress", "ZstdCompress",
-    "ZstdDecompress",
+    "Unzip", runtime_state.label("BrotliCompress"), runtime_state.label("BrotliDecompress"), runtime_state.label("ZstdCompress"),
+    runtime_state.label("ZstdDecompress"),
 };
 
 //
@@ -123,8 +128,8 @@ pub const class_names = [_][]const u8{
 //
 pub const factory_classes = [_][]const u8{
     "Deflate", "Inflate", "DeflateRaw", "InflateRaw", "Gzip", "Gunzip",
-    "Unzip", "BrotliCompress", "BrotliDecompress", "ZstdCompress",
-    "ZstdDecompress",
+    "Unzip", runtime_state.label("BrotliCompress"), runtime_state.label("BrotliDecompress"), runtime_state.label("ZstdCompress"),
+    runtime_state.label("ZstdDecompress"),
 };
 
 //

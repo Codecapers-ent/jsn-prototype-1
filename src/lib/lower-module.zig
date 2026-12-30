@@ -39,6 +39,7 @@ const ir = @import("ir.zig");
 const diagnostic_module = @import("diagnostic.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const scope_analysis = @import("scope-analysis.zig");
+const commonjs = @import("commonjs.zig");
 const lower_builder = @import("lower-builder.zig");
 const lower_context = @import("lower-context.zig");
 const lower_functions = @import("lower-functions.zig");
@@ -314,6 +315,17 @@ pub const LoweredModule = struct {
     global_names: []const []const u8 = &.{},
 
     //
+    // Whether the module is plain console output: every top-level item is a call of
+    // console.log, info, warn, error or debug with only string, number, boolean or null
+    // literals, no string holding `%`, or a string literal alone, as a directive is. Such a module
+    // looks no property up on a primitive and gives the console no format string, so a program
+    // of such modules needs neither the primitives' prototypes nor the JSON of %j (linker.zig's
+    // program_lookups_symbol, docs/tree-shaking.md). False whenever the module is anything else,
+    // so a gap in this check costs size, never what a program prints.
+    //
+    plain_console_output: bool = false,
+
+    //
     // Whether the module's code can reach the global object other than by a global's name, as
     // a non-strict function's `this` can, so the linker keeps every built-in area.
     //
@@ -518,8 +530,154 @@ pub fn lower_module(
     const body_info = try compile_module_function(gpa, &module, items, false);
     try lower_context.resolve_numeric_keys(gpa, &module);
     try finish_lowered_module(gpa, &module, &records, lowered);
+    lowered.plain_console_output = is_plain_console_output(tree, items, &analysis);
     lowered.instantiate_info = instantiate_info;
     lowered.body_info = body_info;
+}
+
+//
+// The console methods a plain console output module may call, which write their arguments as
+// text with no lookups (LoweredModule.plain_console_output).
+//
+pub const plain_console_methods = [_][]const u8{ "log", "info", "warn", "error", "debug" };
+
+//
+// Whether the module whose top-level items are `items` is plain console output, as
+// LoweredModule.plain_console_output says. `analysis` tells whether `console` is the global's
+// name or a binding of the module's own. A CommonJS module is plain when the wrapper the compiler
+// gives it (commonjs.zig's wrapper_source) holds a module function whose statements are, and the
+// program requires nothing: the wrapper's import of the loader, its calls of the loader with
+// import.meta, a require table that requires nothing, the function, the module and the exports, and its exports
+// of the loader's results.
+//
+pub fn is_plain_console_output(tree: *const Tree, items: []const NodeIndex, analysis: *const scope_analysis.Analysis) bool {
+    // A binding named console, of the module's own or the CommonJS wrapper's, is not the global.
+    for (analysis.bindings.items) |binding| {
+        if (std.mem.eql(u8, binding.name, "console")) return false;
+    }
+    for (items) |item| {
+        if (is_plain_statement(tree, item)) continue;
+        if (is_commonjs_wrapper_item(tree, item)) continue;
+        return false;
+    }
+    return true;
+}
+
+//
+// Whether the statement `index` is plain console output: a call of a plain console method with
+// only literals and no `%`, or a string literal alone.
+//
+fn is_plain_statement(tree: *const Tree, index: NodeIndex) bool {
+    const statement = syntax_tree.node_at(tree, index).data;
+    if (statement != .expression_statement) return false;
+    const expression = syntax_tree.node_at(tree, statement.expression_statement).data;
+    if (expression == .string_literal) return is_plain_text(tree, expression.string_literal);
+    if (expression != .call_expression) return false;
+    const call = expression.call_expression;
+    if (call.is_optional) return false;
+    if (!is_static_member(tree, call.callee, "console", &plain_console_methods)) return false;
+    for (syntax_tree.node_list_items(tree, call.arguments)) |argument| {
+        switch (syntax_tree.node_at(tree, argument).data) {
+            .string_literal => |text| if (!is_plain_text(tree, text)) return false,
+            .numeric_literal, .boolean_literal, .null_literal => {},
+            else => return false,
+        }
+    }
+    return true;
+}
+
+//
+// Whether `index` is `object.name`, not computed and not optional, with `object` the identifier
+// `object_name` and `name` one of `names`.
+//
+fn is_static_member(tree: *const Tree, index: NodeIndex, object_name: []const u8, names: []const []const u8) bool {
+    const callee = syntax_tree.node_at(tree, index).data;
+    if (callee != .member_expression) return false;
+    const member = callee.member_expression;
+    if (member.is_computed or member.is_optional) return false;
+    const object = syntax_tree.node_at(tree, member.object).data;
+    if (object != .identifier) return false;
+    if (!std.mem.eql(u8, syntax_tree.string_bytes(tree, object.identifier), object_name)) return false;
+    const property = syntax_tree.node_at(tree, member.property).data;
+    if (property != .identifier) return false;
+    const name = syntax_tree.string_bytes(tree, property.identifier);
+    for (names) |each| {
+        if (std.mem.eql(u8, each, name)) return true;
+    }
+    return false;
+}
+
+//
+// The CommonJS loader's binding in the wrapper, and the loader functions the wrapper calls on it.
+//
+const loader_binding = "__jsn_loader";
+const loader_functions = [_][]const u8{ "finish", "named" };
+
+//
+// Whether the top-level item `index` is a piece of the CommonJS wrapper of a plain module: the
+// import of the loader, an export of the wrapper's own bindings, or a const declaration of one
+// binding given a call of the loader whose arguments are import.meta, an empty require table,
+// identifiers, string literals and a module function whose statements are plain.
+//
+fn is_commonjs_wrapper_item(tree: *const Tree, index: NodeIndex) bool {
+    switch (syntax_tree.node_at(tree, index).data) {
+        .import_declaration => |import| {
+            const source = syntax_tree.node_at(tree, import.source).data;
+            if (source != .string_literal) return false;
+            return std.mem.eql(u8, syntax_tree.string_bytes(tree, source.string_literal), commonjs.loader_specifier);
+        },
+        .export_named_declaration => |exported| return exported.declaration == null and exported.source == null,
+        .variable_declaration => |declaration| {
+            if (declaration.kind != .@"const") return false;
+            const declarators = syntax_tree.node_list_items(tree, declaration.declarations);
+            if (declarators.len != 1) return false;
+            const declarator = syntax_tree.node_at(tree, declarators[0]).data;
+            if (declarator != .variable_declarator) return false;
+            if (syntax_tree.node_at(tree, declarator.variable_declarator.id).data != .identifier) return false;
+            const init = declarator.variable_declarator.init orelse return false;
+            const value = syntax_tree.node_at(tree, init).data;
+            if (value != .call_expression or value.call_expression.is_optional) return false;
+            const callee = syntax_tree.node_at(tree, value.call_expression.callee).data;
+            const calls_loader = (callee == .identifier and
+                std.mem.eql(u8, syntax_tree.string_bytes(tree, callee.identifier), loader_binding)) or
+                is_static_member(tree, value.call_expression.callee, loader_binding, &loader_functions);
+            if (!calls_loader) return false;
+            for (syntax_tree.node_list_items(tree, value.call_expression.arguments)) |argument| {
+                switch (syntax_tree.node_at(tree, argument).data) {
+                    .meta_property, .identifier, .string_literal => {},
+                    // The require table, `(__jsn_specifier) => { return -2; }` for a module that
+                    // requires nothing (commonjs.zig's __write_require_table): one requiring a
+                    // module has a switch before the return.
+                    .arrow_function_expression => |arrow| {
+                        const body = syntax_tree.node_at(tree, arrow.body).data;
+                        if (body != .block_statement or body.block_statement.count != 1) return false;
+                        const only = syntax_tree.node_list_items(tree, body.block_statement)[0];
+                        if (syntax_tree.node_at(tree, only).data != .return_statement) return false;
+                    },
+                    .function_expression => |function| {
+                        const body = syntax_tree.node_at(tree, function.body).data;
+                        if (body != .block_statement) return false;
+                        for (syntax_tree.node_list_items(tree, body.block_statement)) |statement| {
+                            if (!is_plain_statement(tree, statement)) return false;
+                        }
+                    },
+                    else => return false,
+                }
+            }
+            return true;
+        },
+        else => return false,
+    }
+}
+
+//
+// Whether a string literal's text holds no `%`, so the console can take no format directive from
+// it. The text is the literal's value or its source; either holds a `%` when the value does, or
+// a `\` before an escape that could make one, which counts too.
+//
+fn is_plain_text(tree: *const Tree, text: syntax_tree.StringReference) bool {
+    const bytes = syntax_tree.string_bytes(tree, text);
+    return std.mem.indexOfAny(u8, bytes, "%\\") == null;
 }
 
 //

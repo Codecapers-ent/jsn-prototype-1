@@ -2107,6 +2107,44 @@ pub fn inspect_with_depth_options(
 }
 
 //
+// JSON.stringify's code, for %j, as the slot below holds it.
+//
+pub const JsonStringify = *const fn (rt: *Runtime, call: *const NativeCall) Thrown!Value;
+
+//
+// JSON.stringify's code, which jsn_keep_program_lookups in exports.zig keeps, and with it the
+// slot's target, for every program that is not plain console output (linker.zig's
+// program_lookups_symbol): only such a program can give the console a format string.
+//
+pub const kept_json_stringify: JsonStringify = &json.stringify;
+
+//
+// JSON.stringify's code for %j, in a section whose references keep nothing in the runtime
+// package, so the slot is null in a program that gives the console no format string, and then
+// no %j can be reached. A var, so the compiler cannot read the value it starts with in its place.
+//
+pub var json_stringify_slot: ?JsonStringify linksection(json_stringify_section) = kept_json_stringify;
+
+//
+// The section of json_stringify_slot.
+//
+const json_stringify_section = if (@import("builtin").os.tag == .freestanding) ".data.rel.ro.jsn_weak.console_json" else switch (@import("builtin").object_format) {
+    .macho => "__DATA,__data",
+    .coff => ".data",
+    else => ".data",
+};
+
+//
+// The code of JSON.stringify for %j, or null when the executable left it out.
+//
+pub fn json_stringify() ?JsonStringify {
+    // Read through a volatile pointer, so the optimizer cannot put the value the slot starts
+    // with in its place.
+    const slot: *const volatile ?JsonStringify = &json_stringify_slot;
+    return slot.*;
+}
+
+//
 // %j: JSON.stringify of the value, "undefined" when it gives undefined, "[Circular]" when the
 // value holds a cycle.
 //
@@ -2118,7 +2156,8 @@ pub fn __append_json(rt: *Runtime, text: *inspect.Text, value: Value) Thrown!voi
         .arguments = &arguments,
         .new_target = undefined_value,
     };
-    const result = json.stringify(rt, &call) catch |failure| {
+    const stringify = json_stringify() orelse return define.throw_left_out(rt);
+    const result = stringify(rt, &call) catch |failure| {
         if (__is_circular_error(rt)) {
             rt.pending_exception = undefined_value;
             inspect.append_bytes(rt, text, "[Circular]");

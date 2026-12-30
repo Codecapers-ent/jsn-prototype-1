@@ -335,7 +335,7 @@ pub fn finish_entry(
     if (method == 8) {
         raw = core.deflate(allocator, content, .raw, .{}) catch out_of_memory(rt);
     } else if (method == 93) {
-        raw = core.zstd_compress(allocator, content) catch out_of_memory(rt);
+        raw = (zstd_codes() orelse return define.throw_left_out(rt)).compress(allocator, content) catch out_of_memory(rt);
     } else if (method == 0) {
         raw = allocator.dupe(u8, content) catch out_of_memory(rt);
     } else {
@@ -362,7 +362,7 @@ pub fn finish_entry(
 //
 pub fn make_entry_instance(rt: *Runtime, state: Value, holder: Value) Thrown!Value {
     assert(value_module.is_object(holder));
-    const class = try node_shared.state_get(rt, state, "ZipEntry");
+    const class = try node_shared.state_get(rt, state, runtime_state.label("ZipEntry"));
     const prototype = try property(rt, class, "prototype");
     const instance = object.create_object(rt, prototype);
     const holders = try node_shared.state_get(rt, state, "zipHolders");
@@ -390,7 +390,7 @@ pub fn entry_holder_of(
             return holder;
         }
     }
-    return throw_invalid_arg_type(rt, state, argument_name, text(rt, "ZipEntry"), value);
+    return throw_invalid_arg_type(rt, state, argument_name, text(rt, runtime_state.label("ZipEntry")), value);
 }
 
 //
@@ -611,7 +611,7 @@ pub fn entry_content_bytes(
         };
         content = made.bytes.toOwnedSlice(allocator) catch out_of_memory(rt);
     } else if (method == 93) {
-        content = core.zstd_decompress(allocator, raw.items, null) catch {
+        content = (zstd_codes() orelse return define.throw_left_out(rt)).decompress(allocator, raw.items, null) catch {
             return throw_entry_corrupt(rt, holder);
         };
     } else {
@@ -1242,9 +1242,9 @@ pub fn iterator_values(rt: *Runtime, iterator: Value) Thrown![]Value {
 pub fn archive_this(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = state_of(rt, call);
     const held = held_of(call);
-    var class_name: []const u8 = "ZipBuffer";
+    var class_name: []const u8 = runtime_state.label("ZipBuffer");
     if (field_is_text(rt, held, "zipKind", "file")) {
-        class_name = "ZipFile";
+        class_name = runtime_state.label("ZipFile");
     }
     if (value_module.is_object(call.this)) {
         const holders = try node_shared.state_get(rt, state, "zipHolders");
@@ -2139,7 +2139,7 @@ pub fn zip_buffer_constructor_body(rt: *Runtime, call: *const NativeCall) Thrown
     set_field(rt, holder, "comment", string.string_from_wtf8(rt, comment));
     set_field(rt, holder, "entries", try make_entry_map(rt));
     try fill_entry_map(rt, state, holder, holders);
-    const instance = try make_archive_instance(rt, state, holder, "ZipBuffer");
+    const instance = try make_archive_instance(rt, state, holder, runtime_state.label("ZipBuffer"));
     assert(value_module.is_object(instance));
     return instance;
 }
@@ -2187,7 +2187,7 @@ pub fn zip_hollow_constructor_body(rt: *Runtime, call: *const NativeCall) Thrown
         return runtime_state.throw_value(rt, made);
     }
     const state = state_of(rt, call);
-    const class = try node_shared.state_get(rt, state, "ZipEntry");
+    const class = try node_shared.state_get(rt, state, runtime_state.label("ZipEntry"));
     const prototype = try property(rt, class, "prototype");
     const instance = object.create_object(rt, prototype);
     assert(value_module.is_object(instance));
@@ -2251,7 +2251,7 @@ pub fn zip_file_open_inner(rt: *Runtime, state: Value, call: *const NativeCall) 
     set_field(rt, holder, "entries", try make_entry_map(rt));
     set_field(rt, holder, "path", filename);
     try fill_entry_map(rt, state, holder, holders);
-    const instance = try make_archive_instance(rt, state, holder, "ZipFile");
+    const instance = try make_archive_instance(rt, state, holder, runtime_state.label("ZipFile"));
     assert(value_module.is_object(instance));
     return instance;
 }
@@ -2684,6 +2684,42 @@ pub fn define_zip_symbol_method(
 // Makes the ZipEntry, ZipBuffer and ZipFile classes with their
 // getters, methods and statics, and holds them in the state.
 //
+// The names a program reaches the ZIP archive API by, the classes and functions node:zlib
+// exports for it, under which zstd's code is kept (zstd_codes).
+//
+pub const zip_names = [_][]const u8{ "ZipEntry", "ZipFile", "ZipBuffer", "createZipArchive", "createZipArchiveSync", "zipFiles" };
+
+//
+// The zstd functions an archive's entries use for compression method 93.
+//
+pub const ZstdCodes = struct {
+    //
+    // Compresses an entry's content, as core.zstd_compress does.
+    //
+    compress: *const fn (std.mem.Allocator, []const u8) std.mem.Allocator.Error![]u8,
+
+    //
+    // Decompresses an entry's content, as core.zstd_decompress does.
+    //
+    decompress: *const fn (std.mem.Allocator, []const u8, ?usize) (core.Error || std.mem.Allocator.Error)![]u8,
+};
+
+//
+// The table zstd_codes points at, which keeping it keeps zstd's code with it.
+//
+const zstd_table = ZstdCodes{ .compress = core.zstd_compress, .decompress = core.zstd_decompress };
+
+//
+// zstd's functions, which the executable holds only for a program that names the ZIP archive
+// API (define.kept_value_of_names, docs/tree-shaking.md), so loading node:zlib to gzip keeps no
+// zstd. Every name the archive code uses for itself is a label. Null only for a program that
+// reached an archive without naming any of zip_names, which tree shaking would have missed.
+//
+fn zstd_codes() ?*const ZstdCodes {
+    return define.kept_value_of_names(&zip_names, *const ZstdCodes, &zstd_table, @src());
+}
+
+//
 pub fn create_zip_classes(rt: *Runtime, state: Value) Thrown!void {
     assert(value_module.is_object(state));
     node_shared.state_set(rt, state, "zipHolders", try node_shared.make_weak_map(rt));
@@ -2691,7 +2727,7 @@ pub fn create_zip_classes(rt: *Runtime, state: Value) Thrown!void {
     const entry_class = make_zip_class(
         rt,
         state,
-        "ZipEntry",
+        runtime_state.label("ZipEntry"),
         0,
         zip_hollow_constructor_body,
         "entry",
@@ -2761,26 +2797,26 @@ pub fn create_zip_classes(rt: *Runtime, state: Value) Thrown!void {
     define_zip_static(rt, state, entry_class, "createSync", entry_create_body, false);
     define_zip_static(rt, state, entry_class, "createStream", entry_create_stream_body, false);
     define_zip_static(rt, state, entry_class, "createSymlink", entry_create_symlink_body, false);
-    set_field(rt, state, "ZipEntry", entry_class);
+    set_field(rt, state, runtime_state.label("ZipEntry"), entry_class);
 
     const buffer_class = make_zip_class(
         rt,
         state,
-        "ZipBuffer",
+        runtime_state.label("ZipBuffer"),
         1,
         zip_buffer_constructor_body,
         "buffer",
     );
     const buffer_prototype = try property(rt, buffer_class, "prototype");
     define_archive_surface(rt, state, buffer_prototype, "buffer");
-    set_field(rt, state, "ZipBuffer", buffer_class);
+    set_field(rt, state, runtime_state.label("ZipBuffer"), buffer_class);
 
-    const file_class = make_zip_class(rt, state, "ZipFile", 0, zip_hollow_constructor_body, "file");
+    const file_class = make_zip_class(rt, state, runtime_state.label("ZipFile"), 0, zip_hollow_constructor_body, "file");
     const file_prototype = try property(rt, file_class, "prototype");
     define_archive_surface(rt, state, file_prototype, "file");
     define_zip_static(rt, state, file_class, "open", zip_file_open_body, true);
     define_zip_static(rt, state, file_class, "openSync", zip_file_open_body, false);
-    set_field(rt, state, "ZipFile", file_class);
+    set_field(rt, state, runtime_state.label("ZipFile"), file_class);
     assert(value_module.is_object(entry_class));
 }
 
@@ -2974,9 +3010,9 @@ pub fn define_zip_tag(rt: *Runtime, state: Value, prototype: Value, kind: []cons
     const holder = make_record(rt);
     set_field(rt, holder, "state", state);
     if (std.mem.eql(u8, kind, "file")) {
-        set_field(rt, holder, "tag", text(rt, "ZipFile"));
+        set_field(rt, holder, "tag", text(rt, runtime_state.label("ZipFile")));
     } else {
-        set_field(rt, holder, "tag", text(rt, "ZipBuffer"));
+        set_field(rt, holder, "tag", text(rt, runtime_state.label("ZipBuffer")));
     }
     const getter = make_closure(rt, zip_tag_body, "get [Symbol.toStringTag]", 0, holder);
     const key = runtime_state.well_known_symbol(rt, .to_string_tag);
@@ -3100,12 +3136,12 @@ pub fn define_archive_for_each_method(
 //
 pub fn define_zip_exports(rt: *Runtime, state: Value, made: Value) Thrown!void {
     const zip_attributes = attribute.enumerable | attribute.configurable;
-    for ([_][]const u8{ "ZipEntry", "ZipFile", "ZipBuffer" }) |name| {
+    for ([_][]const u8{ runtime_state.label("ZipEntry"), runtime_state.label("ZipFile"), runtime_state.label("ZipBuffer") }) |name| {
         node_shared.define_data(rt, made, name, try node_shared.state_get(rt, state, name), zip_attributes);
     }
-    node_shared.define_data(rt, made, "createZipArchive", make_closure(rt, create_zip_archive_body, "", 0, state), zip_attributes);
-    node_shared.define_data(rt, made, "createZipArchiveSync", make_closure(rt, create_zip_archive_sync_body, "", 0, state), zip_attributes);
-    node_shared.define_data(rt, made, "zipFiles", make_closure(rt, zip_files_body, "", 0, state), zip_attributes);
+    node_shared.define_data(rt, made, runtime_state.label("createZipArchive"), make_closure(rt, create_zip_archive_body, "", 0, state), zip_attributes);
+    node_shared.define_data(rt, made, runtime_state.label("createZipArchiveSync"), make_closure(rt, create_zip_archive_sync_body, "", 0, state), zip_attributes);
+    node_shared.define_data(rt, made, runtime_state.label("zipFiles"), make_closure(rt, zip_files_body, "", 0, state), zip_attributes);
     node_shared.define_data(rt, made, "getMaxZipContentSize", make_closure(rt, get_max_zip_content_size_body, "", 0, state), zip_attributes);
     node_shared.define_data(rt, made, "setMaxZipContentSize", make_closure(rt, set_max_zip_content_size_body, "", 0, state), zip_attributes);
 }

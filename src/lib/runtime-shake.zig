@@ -741,7 +741,7 @@ const Walk = struct {
 // Whether `node` is one of the runtime's strings: read-only data whose name ends in `#` and its
 // offset (src/pack-runtime.zig).
 //
-fn is_string_node(pack: *const RuntimePack, node: u32) bool {
+pub fn is_string_node(pack: *const RuntimePack, node: u32) bool {
     if (runtime_pack.node_kind_of(pack, node) != .rodata) return false;
     return std.mem.indexOfScalar(u8, runtime_pack.node_name_of(pack, node), '#') != null;
 }
@@ -761,7 +761,7 @@ fn string_offset(relocation: runtime_pack.Relocation) i64 {
 // name ends in `#` and its offset (src/pack-runtime.zig): its bytes from that place to the
 // terminating zero. Null for any other target.
 //
-fn string_text(pack: *const RuntimePack, relocation: runtime_pack.Relocation) ?[]const u8 {
+pub fn string_text(pack: *const RuntimePack, relocation: runtime_pack.Relocation) ?[]const u8 {
     if (relocation.target == runtime_pack.no_node) return null;
     if (!is_string_node(pack, relocation.target)) return null;
     const bytes = runtime_pack.node_bytes(pack, relocation.target);
