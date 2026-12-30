@@ -51,6 +51,10 @@ The maintainer's rules, 28 December 2026: "debug builds are the default and used
 
 The maintainer's rule, 30 December 2026: "No other branches are allowed ever." Everything goes directly on main: commit and push to main only, never create or push another branch, and never open a pull request. This replaces the rule of 28 December 2026, which allowed a branch when the maintainer asked for one.
 
+## Don't talk about main
+
+The maintainer's rule, 30 December 2026: "Don't talk about main again." Working on main is the only way, so it goes without saying. In a message to the maintainer, say that a change is pushed, with its hash, and never say where. The one exception is a change that failed to land or ended up anywhere else, which the maintainer has to be told.
+
 ## One clone
 
 The maintainer's rules, 30 December 2026: "No separate copies are allowed." and "You have one local clone. All changes are committed to main." Work in one local clone of the repository, on its branch named main, and commit every change there. Don't make a second clone, a git worktree or any other copy of the repository to work in, build in or test in.
