@@ -1,6 +1,6 @@
 # install-hooks.sh
 
-Enables the checked-in [pre-commit hook](../.githooks/pre-commit) and [commit-msg hook](../.githooks/commit-msg) in this clone: it links `.githooks/pre-commit` and `.githooks/commit-msg` into the clone's git hooks directory, which the clone's worktrees share. It changes no git configuration. Run it once in each clone.
+Enables the checked-in [pre-commit hook](../.githooks/pre-commit) and [commit-msg hook](../.githooks/commit-msg) in this clone: it links `.githooks/pre-commit` and `.githooks/commit-msg` into the clone's git hooks directory. It changes no git configuration. Run it once in the clone.
 
 ```sh
 scripts/install-hooks.sh

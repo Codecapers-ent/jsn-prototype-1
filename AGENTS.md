@@ -51,6 +51,10 @@ The maintainer's rules, 28 December 2026: "debug builds are the default and used
 
 The maintainer's rule, 30 December 2026: "No other branches are allowed ever." Everything goes directly on main: commit and push to main only, never create or push another branch, and never open a pull request. This replaces the rule of 28 December 2026, which allowed a branch when the maintainer asked for one.
 
+## One clone
+
+The maintainer's rules, 30 December 2026: "No separate copies are allowed." and "You have one local clone. All changes are committed to main." Work in one local clone of the repository, on its branch named main, and commit every change there. Don't make a second clone, a git worktree or any other copy of the repository to work in, build in or test in.
+
 ## Commit messages
 
 Title every commit by what it changes, like "Bound the parameters of a generator or async generator at its call". Never put a batch name or number in a commit message.
@@ -132,7 +136,7 @@ zig build test-file -Dtest-files=src/runtime/builtins/node-stream.test.zig,src/r
 
 ## Run every test before every push
 
-Every commit goes through the what-changed pre-commit hook in `.githooks/pre-commit`, turned back on at the maintainer's word on 21 December 2026. It runs `scripts/test-everything.sh`, which asks [what-changed](docs/what-changed.md) which build and test targets watch a file that changed since they last passed, runs each one, and refuses the commit when one fails. Set it up once in each clone with `mise install` and `scripts/install-hooks.sh`, which links the hook into the clone's hooks directory without changing git's configuration. Don't bypass it with `--no-verify`, and never capture a what-changed baseline by hand for a target that did not run and pass: each target's own command records its baseline when its whole suite passed (`scripts/baseline-lib.sh`), as what-changed's guide has it. When you add a test script or a folder of tests, add its paths to `what-changed.yaml` under the target that runs it, or add a target and its command in `scripts/test-everything.sh`, and keep [docs/what-changed.md](docs/what-changed.md) up to date.
+Every commit goes through the what-changed pre-commit hook in `.githooks/pre-commit`, turned back on at the maintainer's word on 21 December 2026. It runs `scripts/test-everything.sh`, which asks [what-changed](docs/what-changed.md) which build and test targets watch a file that changed since they last passed, runs each one, and refuses the commit when one fails. Set it up once in the clone with `mise install` and `scripts/install-hooks.sh`, which links the hook into the clone's hooks directory without changing git's configuration. Don't bypass it with `--no-verify`, and never capture a what-changed baseline by hand for a target that did not run and pass: each target's own command records its baseline when its whole suite passed (`scripts/baseline-lib.sh`), as what-changed's guide has it. When you add a test script or a folder of tests, add its paths to `what-changed.yaml` under the target that runs it, or add a target and its command in `scripts/test-everything.sh`, and keep [docs/what-changed.md](docs/what-changed.md) up to date.
 
 The hook runs only the targets whose files changed, so before a batch is pushed, run every local test in full as well, which `scripts/test-everything.sh --force` does, and push only when all of them pass:
 
