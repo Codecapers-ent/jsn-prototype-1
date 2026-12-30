@@ -136,11 +136,16 @@ The hook runs only the targets whose files changed, so before a batch is pushed,
 - the full unit suite, `scripts/test-unit.sh tmp/unit-tests`;
 - the coverage check, `CI=true scripts/test-coverage.sh tmp/coverage`, which must print `PASS: Coverage` (at least 90% of `src/`, as CI requires);
 - the smoke tests, `scripts/test-examples.sh zig-out/bin/jsn tmp/examples`;
-- the performance tests;
 - the parser check, `scripts/check-test262-parser.sh`, where a Test262 file that calls eval directly is a banned test, counted only when jsn's one error is its exact "eval is not supported" refusal, and any other error fails;
 - the compatibility checklists.
 
 JavaScript conformance is left out of local runs, at Ashley's word on 30 December 2026: the hook and `scripts/test-everything.sh` skip it unless `--ci` or `--only conformance` asks for it, and it must pass in CI, whose Linux and Windows test workflows run it after every push. `scripts/check-conformance.sh` still runs it by hand.
+
+The performance tests, and the ReleaseSafe build that only they use, are left out of local runs too, at the maintainer's word on 30 December 2026: the hook and `scripts/test-everything.sh` skip them unless `--ci` or `--only performance-tests` asks for them, and they must pass in CI, whose test workflows run them on all five platforms after every push. `scripts/test-everything.sh --only performance-tests` still runs them by hand. The collector's stress check, `scripts/check-gc-stress.sh`, runs only in CI's stress job and by hand, never in the hook.
+
+## One build per push
+
+The maintainer's rule, 30 December 2026: "No second builds ever." A local run builds jsn once, the debug build, and every test of the run uses that build: `scripts/test-everything.sh` makes it before its targets start and no target builds again. Locally, make no ReleaseSafe build and no stress build; CI's performance and stress jobs make their own. Don't add a step that builds jsn a second time, and when a bug can only be chased with another build, ask the maintainer first.
 
 [docs/testing.md](docs/testing.md) gives each command. Never push with a test failing or not run.
 

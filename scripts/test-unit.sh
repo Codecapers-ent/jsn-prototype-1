@@ -25,7 +25,11 @@ log_directory=$(cd "$1" && pwd)
 log_file="$log_directory/unit-tests.log"
 results_file="$log_directory/unit-tests.results"
 
-zig build --build-file "$repository_root/build.zig"
+# test-everything.sh makes the one build of a run before its targets start and says so in
+# JSN_BUILT_BY_TEST_EVERYTHING, so a run builds jsn once; run alone, the script builds it here.
+if [ -z "${JSN_BUILT_BY_TEST_EVERYTHING:-}" ]; then
+  zig build --build-file "$repository_root/build.zig"
+fi
 
 #
 # Each test binary runs from the repository root, because the unit tests make their temporary

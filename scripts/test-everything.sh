@@ -150,39 +150,38 @@ run_target() {
       COVERAGE_MINIMUM_PERCENT=90 scripts/test-coverage.sh tmp/coverage
       ;;
     smoke-tests)
-      zig build && install_node_tools &&
+      install_node_tools &&
         scripts/test-examples.sh zig-out/bin/jsn tmp/examples ${smoke_left_out[@]+"${smoke_left_out[@]}"}
       ;;
     performance-tests)
-      # The performance tests time the ReleaseSafe build, the one build that is not debug
-      # (docs/performance.md), against the targets CI holds the compiler to, which allow for a
+      # The performance tests time the ReleaseSafe build that prepare made, the one build that is
+      # not debug (docs/performance.md), against the targets CI holds the compiler to, which allow for a
       # shared machine, rather than the targets of a quiet one that a local run otherwise keeps.
-      build_release_safe &&
-        PERF_TIME_FACTOR=20 PERF_MEMORY_FACTOR=1.5 \
+      PERF_TIME_FACTOR=20 PERF_MEMORY_FACTOR=1.5 \
           scripts/test-performance.sh tmp/release-safe/bin/jsn tmp/performance \
             ${performance_left_out[@]+"${performance_left_out[@]}"}
       ;;
     parser-check)
-      zig build && prepare_parser_check &&
+      prepare_parser_check &&
         scripts/check-test262-parser.sh zig-out/bin/jsn tmp/test262-parser
       ;;
     compat-esm)
-      zig build && scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm
+      scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm
       ;;
     compat-stdlib)
-      zig build && scripts/check-compat-stdlib.sh zig-out/bin/jsn tmp/compat-stdlib
+      scripts/check-compat-stdlib.sh zig-out/bin/jsn tmp/compat-stdlib
       ;;
     compat-node)
-      zig build && scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node
+      scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node
       ;;
     compat-bun)
-      zig build && scripts/check-compat-bun.sh zig-out/bin/jsn tmp/compat-bun
+      scripts/check-compat-bun.sh zig-out/bin/jsn tmp/compat-bun
       ;;
     compat-typescript)
-      zig build && scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript
+      scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript
       ;;
     conformance)
-      zig build && scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance
+      scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance
       ;;
     gc-stress)
       # Asked for by name only. Its smoke tests alone: local runs leave JavaScript
@@ -211,10 +210,10 @@ wants() {
 }
 
 #
-# Makes what the targets share before they start side by side: the debug build, the ReleaseSafe
-# build, the npm tools and the parser check's inputs. Each target's command builds and installs
-# again, which then finds everything up to date and writes nothing, so no two targets write the
-# same files at once. A failure here is the failure of the first listed target that needed it.
+# Makes what the targets share before they start side by side: the one debug build, the
+# ReleaseSafe build when the performance tests are wanted, the npm tools and the parser check's
+# inputs. No target's command builds again, and the smoke tests' install of the npm tools finds
+# them in place and writes nothing, so no two targets write the same files at once. A failure here is the failure of the first listed target that needed it.
 #
 prepare() {
   local target needs_debug=""
@@ -224,9 +223,18 @@ prepare() {
       *) needs_debug=${needs_debug:-$target} ;;
     esac
   done
+  # The one debug build of the run. Every target's command uses it as it is and builds nothing
+  # again. When the compile target is wanted, its own script makes the build and records its
+  # baseline, and the lanes leave it out.
   if [ -n "$needs_debug" ]; then
     echo "=== Building the compiler and runtime"
-    zig build || { failed_target=$needs_debug; return 1; }
+    if wants compile; then
+      scripts/build.sh || { failed_target=compile; return 1; }
+    else
+      zig build || { failed_target=$needs_debug; return 1; }
+    fi
+    # Tells the unit test and coverage scripts the build is made, so they do not build again.
+    export JSN_BUILT_BY_TEST_EVERYTHING=1
   fi
   # The performance tests alone need the ReleaseSafe build. It is made here, before the
   # targets start side by side, because building it beside them slowed the unit tests and the
@@ -310,6 +318,11 @@ while IFS= read -r line; do
   fi
   # JavaScript conformance runs in CI and when asked for by name, never in a local run.
   if [ "$line" = conformance ] && [ "$ci" != true ] && [[ ",$only," != *",conformance,"* ]]; then
+    continue
+  fi
+  # The performance tests, and the ReleaseSafe build that only they use, run in CI and when asked
+  # for by name, never in a local run, so a local run builds jsn once.
+  if [ "$line" = performance-tests ] && [ "$ci" != true ] && [[ ",$only," != *",performance-tests,"* ]]; then
     continue
   fi
   if [ -n "$only" ] && [[ ",$only," != *",$line,"* ]]; then
@@ -418,7 +431,7 @@ fi
 for target in gc-stress compat-typescript smoke-tests parser-check compat-esm compat-bun compat-node \
   compat-stdlib "${targets[@]}"; do
   case "$target" in
-    unit-tests | coverage | performance-tests | conformance) continue ;;
+    compile | unit-tests | coverage | performance-tests | conformance) continue ;;
   esac
   wants "$target" || continue
   already=""

@@ -288,3 +288,9 @@ new EventEmitter().emit("error", "lost") // throws: Unhandled error. ('lost')
 **Problem.** Adding a month keeps the day in the month by moving it to the month's last day, so `2024-01-31` plus one month is `2024-02-29`, and taking that month away again gives `2024-01-29`, not the date it started from. `until` counts months the same way, so the difference of two dates, added back to the first, may not reach the second, and a rounding to months depends on how long the months near the end are. The default `overflow: "constrain"` does this silently; only `"reject"` throws. jsn follows Temporal in `src/runtime/temporal-calendar.zig`, as [temporal.md](temporal.md#plaindate) explains.
 
 **Fix.** Make `overflow: "reject"` the default for date arithmetic, so a date that does not exist is an error the program handles rather than a quiet change of day.
+
+### `util.aborted` forgets its listener when the resource is collected
+
+**Problem.** `util.aborted(signal, resource)` holds the listener that settles its promise only as long as `resource` lives (node's `kWeakHandler`), so when nothing else keeps the resource, a collection before the abort drops the listener and the promise never settles. Whether a program's `.then` runs then depends on when the collector happens to run: `examples/node/globals/abort-composite.js` passed a bare `{}` and lost its line under the stress build. jsn does what node does, in `node-abort.zig` and `node-event-target.zig`.
+
+**Fix.** Settle the promise with a rejection, or warn, when the resource is collected before the signal aborts, so a lost listener shows rather than leaving a promise that waits for ever.

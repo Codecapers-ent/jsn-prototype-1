@@ -51,11 +51,16 @@ attempt(() => AbortController());
 
 console.log(util.aborted.constructor.name, util.aborted.length, util.aborted.name);
 const pending = new AbortController();
-util.aborted(pending.signal, {}).then((value) => console.log("aborted resolved", value.type, value.isTrusted));
+// util.aborted holds its listener only as long as the resource lives, so the resource is kept in a
+// binding: an object nothing keeps may be collected before the abort, and the promise then never
+// settles, in node as in jsn, whenever a collection falls between the two.
+const abortResource = {};
+util.aborted(pending.signal, abortResource).then((value) => console.log("aborted resolved", value.type, value.isTrusted));
 util.aborted(AbortSignal.abort(), []).then((value) => console.log("already aborted", value));
 util.aborted(1, {}).catch((error) => console.log("bad signal", error.code, error.message));
 util.aborted(pending.signal, 1).catch((error) => console.log("bad resource", error.code, error.message));
 pending.abort();
+void abortResource;
 
 const signal = new AbortController().signal;
 console.log(util.transferableAbortSignal(signal) === signal);

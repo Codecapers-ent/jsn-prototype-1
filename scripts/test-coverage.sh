@@ -35,7 +35,11 @@ report_directory=$(cd "$1" && pwd)
 rm -rf -- "${report_directory:?}/unit-tests" "${report_directory:?}/runtime-tests" \
   "${report_directory:?}/compiler" "${report_directory:?}/measure" "${report_directory:?}/merged"
 
-zig build --build-file "$repository_root/build.zig"
+# test-everything.sh makes the one build of a run before its targets start and says so in
+# JSN_BUILT_BY_TEST_EVERYTHING, so a run builds jsn once; run alone, the script builds it here.
+if [ -z "${JSN_BUILT_BY_TEST_EVERYTHING:-}" ]; then
+  zig build --build-file "$repository_root/build.zig"
+fi
 
 #
 # kcov runs from the repository root, because the unit tests make their temporary directories
