@@ -76,7 +76,7 @@ Timers of the same duration wait in one list, in the order they started. The lis
 
 ### Sockets
 
-`poll_io` calls the hook, `poll_hook_body` in `node-net.zig`, with the longest it may wait. The hook starts pending listens and connects, asks the operating system which sockets are ready, and reads, writes, accepts or connects on each. It runs the ticks and microtasks after each socket's callbacks. A destroyed socket waits for step 4 to emit `'close'`. [networking.md](networking.md#how-a-socket-runs) and [dgram.md](dgram.md) explain the rest.
+`poll_io` calls the hook, `poll_hook_body` in `node-net.zig`, with the longest it may wait. The hook starts pending listens and connects, asks the operating system which sockets are ready, and reads, writes, accepts or connects on each. It runs the ticks and microtasks after each socket's callbacks, and after each listen it starts, whose 'listening' listeners node runs from a tick: a promise such a listener resolves resumes before the poll waits, and a turn that started a listen does not wait at all, since its listeners may have queued a timer or an immediate the wait did not count (`start_pending`). A destroyed socket waits for step 4 to emit `'close'`. [networking.md](networking.md#how-a-socket-runs) and [dgram.md](dgram.md) explain the rest.
 
 ### Files and other work node does on other threads
 

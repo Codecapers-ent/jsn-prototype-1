@@ -161,11 +161,35 @@ recorded here rather than hidden.
   Node's would, and `server.address()` still gives the pipe name. A program
   Node runs cannot reach these pipes, nor these programs Node's pipes.
 
+## Listening
+
+`begin_listen` is Node's `setupListenHandle`, and `open_server_handle` its
+`createServerHandle`:
+
+- A server given no host binds the unspecified IPv6 address, `::`, which takes
+  IPv4 connections too. When that fails, as on a machine or in a container
+  without IPv6, it binds `0.0.0.0` instead. An address already in use doesn't
+  count as that failure, because libuv keeps it for `listen` to report.
+- A server given a host never tries another address family.
+- A server can listen again after it closes. `reopen_server` clears what the
+  listen before left in the holder, such as its address, and puts the holder
+  back in the module's registry, which it left when 'close' was emitted.
+- A second `listen` without a close throws `ERR_SERVER_ALREADY_LISTEN`. A
+  `listen` with a host that has not started yet is replaced instead, as Node
+  looks the host up before it makes the handle.
+
+The unit tests turn IPv6 off with the platform's `test_without_ipv6`, because the
+machines the tests run on have it.
+
 ## Errors
 
 System errors carry `errno`, `code`, `syscall` and, for connect and listen,
 `address` and `port` or `path`, with Node's message form, such as
-`connect ECONNREFUSED 127.0.0.1:1`. A failed name lookup gives
+`connect ECONNREFUSED 127.0.0.1:1`. A failed listen gives Node's
+`UVExceptionWithHostPort`, which `make_listen_error` makes: its message holds
+the system's text too, such as
+`listen EADDRINUSE: address already in use 127.0.0.1:80`, and for a unix path
+`address` is the path and `port` is -1. A failed name lookup gives
 `getaddrinfo ENOTFOUND` with `hostname`. Argument errors are Node's:
 `ERR_SOCKET_BAD_PORT`, `ERR_INVALID_ADDRESS`, `ERR_SERVER_NOT_RUNNING`,
 `ERR_MISSING_ARGS` and the `ERR_INVALID_ARG_TYPE` and

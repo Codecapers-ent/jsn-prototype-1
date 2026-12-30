@@ -101,16 +101,16 @@ pub const import_conditions = [_][]const u8{ "node", "import", "module-sync", "d
 pub const require_conditions = [_][]const u8{ "node", "require", "module-sync", "default" };
 
 //
-// Returns the format a file's extension gives: `.mjs` an ES module, `.cjs` CommonJS and `.json`
-// JSON. Any other extension leaves it to the file's package.json, so it returns null.
+// Returns the format a file's extension gives: `.mjs` and `.mts` an ES module, `.cjs` and `.cts`
+// CommonJS and `.json` JSON. Any other extension leaves it to the file's package.json, so it returns null.
 //
 pub fn format_of_extension(path: []const u8) ?ModuleFormat {
     assert(path.len > 0);
 
-    if (std.mem.endsWith(u8, path, ".mjs")) {
+    if (std.mem.endsWith(u8, path, ".mjs") or std.mem.endsWith(u8, path, ".mts")) {
         return .module;
     }
-    if (std.mem.endsWith(u8, path, ".cjs")) {
+    if (std.mem.endsWith(u8, path, ".cjs") or std.mem.endsWith(u8, path, ".cts")) {
         return .commonjs;
     }
     if (std.mem.endsWith(u8, path, ".json")) {

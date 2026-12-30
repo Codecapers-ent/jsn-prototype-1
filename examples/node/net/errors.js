@@ -6,6 +6,7 @@ server.listen(0, "127.0.0.1", () => {
   const other = net.createServer();
   other.on("error", (error) => {
     console.log("listen error", error.code, error.syscall, error.address, error.port === port);
+    console.log(error.message.replace(String(port), "PORT"), Object.keys(error).join(" "));
     server.close(() => console.log("closed"));
   });
   other.listen(port, "127.0.0.1");

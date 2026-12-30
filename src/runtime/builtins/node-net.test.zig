@@ -977,6 +977,265 @@ test "a socket that its connect listener destroys closes without an error" {
     try testing.expectEqual(false_value, try prop(rt, server, "listening"));
 }
 
+//
+// The listening listener of the listen tests: records the address and family the server the
+// state holds listens on, and closes it.
+//
+fn record_address(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const log = try node_shared.state_get(rt, state, "log");
+    const server = try node_shared.state_get(rt, state, "server");
+    const address = try node_shared.call_method(rt, server, "address", &.{});
+    _ = try node_shared.array_push(rt, log, try prop(rt, address, "address"));
+    _ = try node_shared.array_push(rt, log, try prop(rt, address, "family"));
+    _ = try node_shared.call_method(rt, server, "close", &.{});
+    return undefined_value;
+}
+
+//
+// The close listener of the listen again test: records the close, and the first time listens
+// again on the loopback address.
+//
+fn listen_again(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const log = try node_shared.state_get(rt, state, "log");
+    const server = try node_shared.state_get(rt, state, "server");
+    _ = try node_shared.array_push(rt, log, text(rt, "closed"));
+    if (array.length_of(log) < 5) {
+        _ = try node_shared.call_method(rt, server, "listen", &.{ number(0), text(rt, "127.0.0.1") });
+    }
+    return undefined_value;
+}
+
+//
+// The error listener of the listen error tests: records the error's message, its own keys, joined
+// with spaces, and its address and port.
+//
+fn record_listen_error(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const log = try node_shared.state_get(rt, state, "log");
+    const made = call.arguments[0];
+    const object_global = try node_shared.read_global(rt, "Object");
+    const keys = try node_shared.call_method(rt, object_global, "keys", &.{made});
+    _ = try node_shared.array_push(rt, log, try prop(rt, made, "message"));
+    _ = try node_shared.array_push(rt, log, try node_shared.call_method(rt, keys, "join", &.{text(rt, " ")}));
+    _ = try node_shared.array_push(rt, log, try prop(rt, made, "code"));
+    _ = try node_shared.array_push(rt, log, try prop(rt, made, "address"));
+    _ = try node_shared.array_push(rt, log, try prop(rt, made, "port"));
+    return undefined_value;
+}
+
+test "a server given no host listens on IPv4 when the machine has no IPv6" {
+    //
+    // node tries the unspecified IPv6 address first and then the IPv4 one, so the second server,
+    // on a platform that refuses IPv6 sockets, listens on 0.0.0.0. A host asked for by address is
+    // not tried on IPv4: its error names it.
+    //
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    rt.platform.test_without_ipv6 = true;
+    const server = harness.call("createServer", &.{}).value;
+    node_shared.state_set(rt, harness.state, "server", server);
+    const on_listening = node_shared.make_plain_function(rt, record_address, "", 0, harness.state);
+    _ = harness.call_method(server, "listen", &.{ number(0), on_listening });
+    try harness.run_loop();
+    const listened = try harness.log_text();
+    defer testing.allocator.free(listened);
+    try testing.expectEqualStrings("0.0.0.0,IPv4", listened);
+
+    const refused = harness.call("createServer", &.{}).value;
+    const on_error = node_shared.make_plain_function(rt, record_listen_error, "", 1, harness.state);
+    _ = harness.call_method(refused, "on", &.{ text(rt, "error"), on_error });
+    _ = harness.call_method(refused, "listen", &.{ number(0), text(rt, "::1") });
+    try harness.run_loop();
+    const failed = try harness.log_text();
+    defer testing.allocator.free(failed);
+    try testing.expectEqualStrings(
+        "0.0.0.0,IPv4,listen EAFNOSUPPORT: address family not supported ::1," ++
+            "code errno syscall address,EAFNOSUPPORT,::1,undefined",
+        failed,
+    );
+}
+
+test "a listen error holds node's message and fields" {
+    //
+    // Listening on a port another socket holds gives node's UVExceptionWithHostPort: the system's
+    // text after the code, and code, errno, syscall, address and port in that order. A server that
+    // failed to listen is free to listen again.
+    //
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const platform = &rt.platform;
+    const holding = platform_module.socket_open(platform, 4);
+    try testing.expect(holding >= 0);
+    defer _ = platform_module.socket_close(platform, holding);
+    var endpoint = std.mem.zeroes(platform_module.SocketEndpoint);
+    endpoint.family = 4;
+    endpoint.bytes[0] = 127;
+    endpoint.bytes[3] = 1;
+    try testing.expectEqual(@as(i32, 0), platform_module.socket_bind(platform, holding, &endpoint, false, false));
+    try testing.expectEqual(@as(i32, 0), platform_module.socket_listen(platform, holding, 4));
+    var local: platform_module.SocketEndpoint = undefined;
+    try testing.expectEqual(@as(i32, 0), platform_module.socket_local_endpoint(platform, holding, &local));
+
+    const server = harness.call("createServer", &.{}).value;
+    node_shared.state_set(rt, harness.state, "server", server);
+    const on_error = node_shared.make_plain_function(rt, record_listen_error, "", 1, harness.state);
+    _ = harness.call_method(server, "on", &.{ text(rt, "error"), on_error });
+    const port = number(@floatFromInt(local.port));
+    _ = harness.call_method(server, "listen", &.{ port, text(rt, "127.0.0.1") });
+    try harness.run_loop();
+    const logged = try harness.log_text();
+    defer testing.allocator.free(logged);
+    var buffer: [256]u8 = undefined;
+    try testing.expectEqualStrings(
+        try std.fmt.bufPrint(
+            &buffer,
+            "listen EADDRINUSE: address already in use 127.0.0.1:{d}," ++
+                "code errno syscall address port,EADDRINUSE,127.0.0.1,{d}",
+            .{ local.port, local.port },
+        ),
+        logged,
+    );
+
+    const on_listening = node_shared.make_plain_function(rt, record_address, "", 0, harness.state);
+    _ = harness.call_method(server, "listen", &.{ number(0), text(rt, "127.0.0.1"), on_listening });
+    try harness.run_loop();
+    try testing.expectEqual(@as(u64, 7), array.length_of(harness.log));
+    try expect_text(rt, try node_shared.array_at(rt, harness.log, 5), "127.0.0.1");
+}
+
+test "a unix path error holds node's message and fields" {
+    //
+    // libuv gives EACCES for a socket in a folder that does not exist and EINVAL for a path too
+    // long for a socket, and node gives both the path as the address and -1 as the port.
+    //
+    if (builtin.os.tag == .windows) {
+        return; // A path there names a pipe, which node does not bind this way.
+    }
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const long_path = "/tmp/" ++ "a" ** 200;
+    const on_error = node_shared.make_plain_function(rt, record_listen_error, "", 1, harness.state);
+    for ([_][]const u8{ "/no-such-folder/a.sock", long_path }) |path| {
+        const server = harness.call("createServer", &.{}).value;
+        _ = harness.call_method(server, "on", &.{ text(rt, "error"), on_error });
+        _ = harness.call_method(server, "listen", &.{text(rt, path)});
+        try harness.run_loop();
+    }
+    const logged = try harness.log_text();
+    defer testing.allocator.free(logged);
+    const keys = "code errno syscall address port";
+    try testing.expectEqualStrings(
+        "listen EACCES: permission denied /no-such-folder/a.sock," ++ keys ++
+            ",EACCES,/no-such-folder/a.sock,-1," ++
+            "listen EINVAL: invalid argument " ++ long_path ++ "," ++ keys ++
+            ",EINVAL," ++ long_path ++ ",-1",
+        logged,
+    );
+}
+
+test "a server listens again after it closed" {
+    //
+    // The first listen names no host, so an address left from it, or from the second, would show.
+    // The loop must stay alive for the second listen and end once that closes too.
+    //
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    rt.platform.test_without_ipv6 = true;
+    const server = harness.call("createServer", &.{}).value;
+    node_shared.state_set(rt, harness.state, "server", server);
+    const on_listening = node_shared.make_plain_function(rt, record_address, "", 0, harness.state);
+    _ = harness.call_method(server, "on", &.{ text(rt, "listening"), on_listening });
+    const on_close = node_shared.make_plain_function(rt, listen_again, "", 0, harness.state);
+    _ = harness.call_method(server, "on", &.{ text(rt, "close"), on_close });
+    _ = harness.call_method(server, "listen", &.{number(0)});
+    try harness.run_loop();
+    const logged = try harness.log_text();
+    defer testing.allocator.free(logged);
+    try testing.expectEqualStrings("0.0.0.0,IPv4,closed,127.0.0.1,IPv4,closed", logged);
+    try testing.expectEqual(false_value, try prop(rt, server, "listening"));
+}
+
+//
+// The microtask the listening listener of the queued-work test queues: records that it ran and
+// closes the server the state holds.
+//
+fn close_in_microtask(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const log = try node_shared.state_get(rt, state, "log");
+    _ = try node_shared.array_push(rt, log, text(rt, "microtask"));
+    const server = try node_shared.state_get(rt, state, "server");
+    _ = try node_shared.call_method(rt, server, "close", &.{});
+    return undefined_value;
+}
+
+//
+// The listening listener of the queued-work test: records the listen and queues
+// close_in_microtask, as a program that resolves a promise in its listen callback does.
+//
+fn queue_close(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const log = try node_shared.state_get(rt, state, "log");
+    _ = try node_shared.array_push(rt, log, text(rt, "listening"));
+    const queue_microtask = try node_shared.read_global(rt, "queueMicrotask");
+    const closer = node_shared.make_plain_function(rt, close_in_microtask, "", 0, state);
+    _ = try function.call(rt, queue_microtask, undefined_value, &.{closer});
+    return undefined_value;
+}
+
+test "the work a listening listener queues runs before the poll waits" {
+    //
+    // node emits 'listening' from a tick and runs the microtasks its listeners queue at once, so
+    // a server that a microtask closes ends the loop, rather than the poll waiting on it forever.
+    //
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const server = harness.call("createServer", &.{}).value;
+    node_shared.state_set(rt, harness.state, "server", server);
+    const on_listening = node_shared.make_plain_function(rt, queue_close, "", 0, harness.state);
+    _ = harness.call_method(server, "listen", &.{ number(0), text(rt, "127.0.0.1"), on_listening });
+    try harness.run_loop();
+    const logged = try harness.log_text();
+    defer testing.allocator.free(logged);
+    try testing.expectEqualStrings("listening,microtask", logged);
+    try testing.expectEqual(false_value, try prop(rt, server, "listening"));
+}
+
+test "a second listen without a close throws ERR_SERVER_ALREADY_LISTEN" {
+    //
+    // A listen with no host has its handle at once, so the next listen throws in the same turn.
+    // One with a host looks it up first, so the next listen replaces it.
+    //
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const server = harness.call("createServer", &.{}).value;
+    node_shared.state_set(rt, harness.state, "server", server);
+    const host = text(rt, "127.0.0.1");
+    try testing.expectEqual(server, harness.call_method(server, "listen", &.{ number(0), host }).value);
+    try testing.expectEqual(server, harness.call_method(server, "listen", &.{number(0)}).value);
+    try expect_thrown_code(
+        rt,
+        harness.call_method(server, "listen", &.{number(0)}),
+        "ERR_SERVER_ALREADY_LISTEN",
+    );
+    _ = harness.call_method(server, "close", &.{});
+    try harness.run_loop();
+    try testing.expectEqual(false_value, try prop(rt, server, "listening"));
+}
+
 test "a poll wait counts as event loop idle time" {
     var harness: Harness = undefined;
     try harness.init();

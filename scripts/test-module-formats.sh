@@ -17,8 +17,8 @@ fi
 source "$(dirname "$0")/smoke-test-lib.sh"
 
 #
-# Each program's entry module is a file named main.js, main.mjs or main.cjs; every other file is
-# a module it loads, and node_modules folders hold packages.
+# Each program's entry module is a file named main.js, main.mjs, main.cjs or main.ts; every other
+# file is a module it loads, and node_modules folders hold packages.
 #
-smoke_test_find_arguments=(-name 'main.*js' -not -path '*/node_modules/*')
+smoke_test_find_arguments=('(' -name 'main.*js' -o -name 'main.ts' ')' -not -path '*/node_modules/*')
 run_example_folder_smoke_tests "$1" examples/module-formats

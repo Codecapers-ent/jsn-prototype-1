@@ -1128,6 +1128,48 @@ fn expect_non_strict_error(body: []const u8, expected: []const u8) !void {
 }
 
 //
+// Checks imports and exports of types are erased at the top level of a CommonJS module's code, and
+// that any other import or export, or one of types in a function or a block, is still refused.
+//
+test "a CommonJS module's body may import and export types" {
+    const accepted = [_][]const u8{
+        "import type { A } from \"m\"; var a: A;",
+        "import type A from \"m\"; import type * as B from \"m\"; import type { from } from \"m\";",
+        "export type { A } from \"m\"; export type * from \"m\";",
+        "type A = 1; export type { A }; export type B = A;",
+        "export interface A { a: string }\nexport declare const b: A;",
+        "import type { A } from \"m\"; \"use strict\"; var c;",
+        "import(\"m\"); var exported = 1;",
+    };
+    for (accepted) |body| {
+        expect_non_strict_parses(body) catch |err| {
+            std.debug.print("body: {s}\n", .{body});
+            return err;
+        };
+    }
+    const refused = [_][]const u8{
+        "import a from \"m\";",
+        "import type from \"m\";",
+        "import type as from \"m\";",
+        "import { type A } from \"m\";",
+        "import \"m\";",
+        "export var a = 1;",
+        "export { a };",
+        "export default 1;",
+        "function f() { import type { A } from \"m\"; }",
+        "{ export type A = 1; }",
+    };
+    for (refused) |body| {
+        var message: []const u8 = "";
+        const result = try parse_non_strict(std.testing.allocator, body, &message);
+        expectEqual(@as(?anyerror, error.InvalidSyntax), result) catch |err| {
+            std.debug.print("body: {s}\n", .{body});
+            return err;
+        };
+    }
+}
+
+//
 // Checks that the body of the function at Parser.commonjs_body is non-strict code: the words
 // strict mode reserves are names, `eval` and `arguments` can be bound and assigned, a name can be
 // deleted and `let` before no binding is a name.

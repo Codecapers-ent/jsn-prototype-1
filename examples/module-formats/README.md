@@ -1,6 +1,6 @@
 # Module format examples
 
-Programs that mix ES modules, CommonJS modules and JSON, the way a Node.js program can. Each folder is one program, whose entry module is its `main.js`, `main.mjs` or `main.cjs`, and whose other files are the modules it imports and requires. [scripts/test-module-formats.sh](../../scripts/test-module-formats.md) compiles each one with jsn and checks the executable behaves exactly like node running the same program. [docs/module-formats.md](../../docs/module-formats.md) explains how jsn compiles them.
+Programs that mix ES modules, CommonJS modules and JSON, the way a Node.js program can. Each folder is one program, whose entry module is its `main.js`, `main.mjs`, `main.cjs` or `main.ts`, and whose other files are the modules it imports and requires. [scripts/test-module-formats.sh](../../scripts/test-module-formats.md) compiles each one with jsn and checks the executable behaves exactly like node running the same program. [docs/module-formats.md](../../docs/module-formats.md) explains how jsn compiles them.
 
 | Folder | What it checks |
 | --- | --- |
@@ -12,7 +12,8 @@ Programs that mix ES modules, CommonJS modules and JSON, the way a Node.js progr
 | `mjs-entry` | An `.mjs` entry module in a CommonJS folder. |
 | `cjs-entry` | A `.cjs` entry module with a `#!` line in an ES module folder. |
 | `non-strict` | A CommonJS module's non-strict code: reserved words of strict mode as names, `this` in a plain call, an implicit global, ignored writes, `delete` results, `arguments.callee`, repeated parameter names, mapped arguments objects, `await` and `let` as names, how `arguments` and a function named like a parameter bind, the `with` statement, and the strict mode of a `"use strict"` function and a class. |
+| `typescript-commonjs` | A CommonJS program in TypeScript (`"type": "commonjs"`): types in a `.ts`, a `.cts` and an `.mts` module, imports and exports of types, and a `.ts` module with no `"type"` that is CommonJS by its syntax. |
 
 ## Adding an example
 
-Add a folder with a `package.json` and a `main.js`, `main.mjs` or `main.cjs`. The program must print the same on every platform the smoke tests run on, so it prints only the end of a path that depends on where it runs. Every module it requires must be named by a string literal somewhere in the program, because jsn compiles only the files it can see.
+Add a folder with a `package.json` and a `main.js`, `main.mjs`, `main.cjs` or `main.ts`. The program must print the same on every platform the smoke tests run on, so it prints only the end of a path that depends on where it runs. Every module it requires must be named by a string literal somewhere in the program, because jsn compiles only the files it can see.

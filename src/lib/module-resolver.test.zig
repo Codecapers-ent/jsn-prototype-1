@@ -264,14 +264,18 @@ fn __resolve_fails(gpa: Allocator) !void {
 }
 
 //
-// Checks format_of_extension gives the format of .mjs, .cjs and .json files and leaves others
+// Checks format_of_extension gives the format of .mjs, .mts, .cjs, .cts and .json files and leaves others
 // to package.json.
 //
 test "format_of_extension reads a file's extension" {
     try expectEqual(.module, resolver.format_of_extension("a.mjs").?);
     try expectEqual(.commonjs, resolver.format_of_extension("a.cjs").?);
     try expectEqual(.json, resolver.format_of_extension("a.json").?);
+    try expectEqual(.module, resolver.format_of_extension("a.mts").?);
+    try expectEqual(.commonjs, resolver.format_of_extension("a.cts").?);
     try expectEqual(null, resolver.format_of_extension("a.js"));
+    try expectEqual(null, resolver.format_of_extension("a.ts"));
+    try expectEqual(null, resolver.format_of_extension("a.tsx"));
 }
 
 //

@@ -1795,7 +1795,7 @@ pub fn __compile_lower_commonjs(
 ) Allocator.Error!bool {
     var analysis: commonjs.Analysis = .empty;
     defer commonjs.free_analysis(gpa, &analysis);
-    if (!try __compile_check_commonjs(gpa, load_result, reader, &analysis)) {
+    if (!try __compile_check_commonjs(gpa, load_result, path, reader, &analysis)) {
         return false;
     }
     if (analysis.import_meta_location) |location| {
@@ -1850,14 +1850,17 @@ pub fn __compile_lower_wrapped(
 }
 
 //
-// Parses the CommonJS module `reader` reads inside the function Node.js wraps it in and fills
-// `analysis` from its tree. Returns false with a syntax error in `load_result`, at its place in
-// the module's own text, when it does not parse, or with the outcome unreadable when it does not
-// read.
+// Parses the CommonJS module at `path`, which `body` reads, inside the function Node.js wraps it
+// in and fills `analysis` from its tree. A module whose file is TypeScript, by its extension,
+// goes to the TypeScript parser, which erases its types, as in __compile_load_file_parse, so the
+// check reads the same code that __compile_lower_wrapped compiles. Returns false with a syntax
+// error in `load_result`, at its place in the module's own text, when it does not parse, or with
+// the outcome unreadable when it does not read.
 //
 pub fn __compile_check_commonjs(
     gpa: Allocator,
     load_result: *LoadResult,
+    path: []const u8,
     body: *std.Io.Reader,
     analysis: *commonjs.Analysis,
 ) Allocator.Error!bool {
@@ -1877,13 +1880,19 @@ pub fn __compile_check_commonjs(
     tokenizer_module.init_tokenizer(&tokenizer, &framed.interface);
     defer tokenizer_module.deinit_tokenizer(gpa, &tokenizer);
 
-    var parser: parser_module.Parser = undefined;
-    const no_requests: parser_module.ModuleRequestListener = .{
-        .context = load_result,
-        .on_module_request = __compile_ignore_request,
-    };
     var diagnostic: Diagnostic = undefined;
-    const parsed = __compile_parse_all(gpa, &parser, &tokenizer, &tree, &items, &diagnostic, no_requests);
+    const parsed = if (module_resolver.is_typescript_path(path))
+        __compile_parse_all_typescript(gpa, path, &tokenizer, &tree, &items, &diagnostic, .{
+            .context = load_result,
+            .on_module_request = __compile_ignore_request,
+        })
+    else checked: {
+        var parser: parser_module.Parser = undefined;
+        break :checked __compile_parse_all(gpa, &parser, &tokenizer, &tree, &items, &diagnostic, .{
+            .context = load_result,
+            .on_module_request = __compile_ignore_request,
+        });
+    };
     parsed catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.ReadFailed => {
@@ -1929,6 +1938,35 @@ pub fn __compile_parse_all(
     while (try parser_module.parse_module_item(gpa, parser)) |item| {
         try items.append(gpa, item);
     }
+}
+
+//
+// Parses a TypeScript CommonJS module for __compile_check_commonjs, the same way as
+// __compile_parse_all but with the TypeScript parser in ts-parser.zig, so the tree holds only
+// the JavaScript that runs. `path` is the module's, whose extension says whether it holds JSX.
+//
+pub fn __compile_parse_all_typescript(
+    gpa: Allocator,
+    path: []const u8,
+    tokenizer: *tokenizer_module.Tokenizer,
+    tree: *syntax_tree.Tree,
+    items: *std.ArrayList(syntax_tree.NodeIndex),
+    diagnostic: *Diagnostic,
+    listener: ts_parser_module.ModuleRequestListener,
+) ts_parser_module.ParseError!void {
+    assert(module_resolver.is_typescript_path(path));
+    assert(tree.nodes.items.len == 0);
+
+    tokenizer.reads_jsx = std.mem.endsWith(u8, path, ".tsx");
+    var parser: ts_parser_module.Parser = undefined;
+    try ts_parser_module.init_parser(gpa, &parser, tokenizer, tree, diagnostic, listener);
+    defer ts_parser_module.deinit_parser(gpa, &parser);
+    // check_prefix ends with the `{` of the function the module's code is the body of.
+    parser.commonjs_body = .{ .line = 1, .column = commonjs.check_prefix.len };
+    while (try ts_parser_module.parse_module_item(gpa, &parser)) |item| {
+        try items.append(gpa, item);
+    }
+    _ = try ts_parser_module.finish_module(gpa, &parser);
 }
 
 //
@@ -1998,7 +2036,7 @@ pub fn __compile_lower_detected(
             return false;
         },
     };
-    const is_commonjs_valid = __compile_check_commonjs(gpa, load_result, body, &analysis);
+    const is_commonjs_valid = __compile_check_commonjs(gpa, load_result, path, body, &analysis);
     close_module(file_opener, gpa, path, body);
     if (!try is_commonjs_valid or analysis.import_meta_location != null) {
         if (load_result.outcome == .unreadable) {

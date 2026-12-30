@@ -2,7 +2,7 @@
 
 A smoke test of the built-in Node.js modules. It runs each `.js` file in `examples/node/net` and its subfolders with node v26, compiles it with the given compiler and runs the executable. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails.
 
-The examples cover `node:net`: a TCP echo server and socket, server and socket options, a unix socket, a `BoundSocket` a server adopts, half-open sockets, the idle timeout, the `isIP` family, `SocketAddress`, `BlockList` and the `autoSelectFamily` defaults, and the listen, connect and close errors. Each example prints addresses, families and error codes in forms that stay the same on Linux, macOS and Windows, and listens on port 0 so no fixed port is needed.
+The examples cover `node:net`: a TCP echo server and socket, server and socket options, a unix socket, a `BoundSocket` a server adopts, half-open sockets, the idle timeout, the `isIP` family, `SocketAddress`, `BlockList` and the `autoSelectFamily` defaults, a server that listens again after it closes, and the listen, connect and close errors. Each example prints addresses, families and error codes in forms that stay the same on Linux, macOS and Windows, and listens on port 0 so no fixed port is needed.
 
 ```sh
 zig build

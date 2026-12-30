@@ -2503,6 +2503,12 @@ pub const Platform = struct {
     // system's clock. Nothing outside the tests sets it.
     //
     test_monotonic_nanoseconds: u64 = 0,
+
+    //
+    // Makes socket_open refuse an IPv6 socket, for the unit tests of what a server does on a
+    // machine without IPv6, which the test machines have. Nothing outside the tests sets it.
+    //
+    test_without_ipv6: bool = false,
 };
 
 //
@@ -6146,6 +6152,10 @@ pub fn child_set_nonblocking(
 //
 pub fn socket_open(platform: *const Platform, family: u32) i64 {
     assert(family < (1 << 31));
+    if (platform.test_without_ipv6 and family == 6) {
+        // EAFNOSUPPORT, in macOS's numbers there and in Linux's on Linux and Windows.
+        return if (platform.os == .macos) -47 else -97;
+    }
     switch (platform.os) {
         .linux => {
             return platform_linux.socket_open(family);

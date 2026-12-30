@@ -99,7 +99,7 @@ curl localhost:3000/notes -d '{"text":"Try jsn"}'
 [{"id":1,"text":"Try jsn"}]
 ```
 
-The new version runs under Bun and Node.js too, so you can change a program a piece at a time and keep testing it with Bun.
+The new version, which is in [examples/getting-started/bun](../examples/getting-started/bun), runs under Bun and Node.js too, so you can change a program a piece at a time and keep testing it with Bun.
 
 | Instead of | Use |
 | --- | --- |

@@ -91,6 +91,52 @@ pub fn parse_import_declaration(
 }
 
 //
+// Erases the import or export of types at the current token, an `import` or `export` at the top
+// level of a CommonJS module's code, and returns the empty statement that takes its place:
+// `import type ... from "m"`, `export type { A }`, `export type A = ...`, `export interface` and
+// `export declare`. Node.js takes these out of a CommonJS TypeScript file and still runs it as
+// CommonJS, since no import or export is left. Returns null, with nothing read, for any other
+// import or export, which only an ES module may have. parse_function_body calls it in the
+// function the compiler wraps a CommonJS module in, and nowhere else.
+//
+pub fn parse_commonjs_type_declaration(gpa: Allocator, parser: *Parser) ParseError!?NodeIndex {
+    assert(parser.commonjs_body != null);
+
+    const is_import = parser_module.is_keyword(parser, .import);
+    if (!is_import and !parser_module.is_keyword(parser, .@"export")) {
+        return null;
+    }
+    const word = try parser_module.peek_at(gpa, parser, 1);
+    if (is_import) {
+        if (!parse_types.is_contextual_word(&word, "type")) {
+            return null;
+        }
+        // `import type from "m"` imports a value named `type`, and `import type = a.b` declares an
+        // import alias, so only what is_type_only_start takes for a type-only import counts here.
+        const next = try parser_module.peek_at(gpa, parser, 2);
+        const is_binding = next.kind == .identifier and
+            (next.is_escaped or (next.keyword != .from and next.keyword != .as));
+        if (next.kind != .left_brace and next.kind != .star and !is_binding) {
+            return null;
+        }
+    } else if (!parse_types.is_contextual_word(&word, "type") and
+        !parse_types.is_contextual_word(&word, "interface") and
+        !parse_types.is_contextual_word(&word, "declare"))
+    {
+        return null;
+    }
+    // The module stays a CommonJS module, so its import aliases are kept or left out as one's.
+    const has_module_syntax = parser.elision.has_module_syntax;
+    defer parser.elision.has_module_syntax = has_module_syntax;
+    const statement = if (is_import)
+        try parse_import_declaration(gpa, parser)
+    else
+        try parse_export_declaration(gpa, parser);
+    assert(syntax_tree.node_at(parser.tree, statement).data == .empty_statement);
+    return statement;
+}
+
+//
 // Returns whether the current token is the `type` that makes an import, an export or one named
 // binding of either type-only: an unescaped `type` followed by `{`, `*`, a string or a name other
 // than `from` and `as`. `import type from "m"` imports a default binding named `type`, and

@@ -1,6 +1,6 @@
 # test-module-formats.sh
 
-A smoke test of the module formats a Node.js program can mix: ES modules, CommonJS modules and JSON, in `.js`, `.mjs`, `.cjs` and `.json` files, with packages in `node_modules` folders. It runs each entry module in `examples/module-formats`, a file named `main.js`, `main.mjs` or `main.cjs` outside `node_modules` folders, with node v26, compiles it with the given compiler and runs the executable. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails.
+A smoke test of the module formats a Node.js program can mix: ES modules, CommonJS modules and JSON, in `.js`, `.mjs`, `.cjs`, `.json` and TypeScript files, with packages in `node_modules` folders. It runs each entry module in `examples/module-formats`, a file named `main.js`, `main.mjs`, `main.cjs` or `main.ts` outside `node_modules` folders, with node v26, compiles it with the given compiler and runs the executable. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails.
 
 The other files in each folder are the modules its entry module imports and requires, and only node can run each of them as a program, so they are not entries of their own.
 

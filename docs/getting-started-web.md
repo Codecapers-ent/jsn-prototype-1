@@ -190,6 +190,8 @@ serve({ fetch: app.fetch, port: 3000, hostname: "localhost" }, () => {
 });
 ```
 
+This server is in [examples/getting-started/web/hono](../examples/getting-started/web/hono).
+
 Express 5 runs on jsn, as `examples/web/express` and `scripts/test-express.sh` show: routes, route parameters, JSON bodies, middleware, error handlers and static files work as under node. Express 4, Koa and Fastify don't. Express 4 and Koa load versions of depd that make functions from text while they run (Express 4 with `new Function`, Koa through http-assert's depd 1.1 with `eval`), and Fastify makes functions from text too, which jsn doesn't allow, as [scope.md](scope.md#skipped-on-purpose) says.
 
 jsn doesn't bundle or minify the code that goes to the browser. For a page built with React, Vue or Svelte, keep the build tool you use, such as Vite, and serve the files it writes.

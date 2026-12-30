@@ -166,6 +166,16 @@ smoke_test_compare_result() {
 }
 
 #
+# What a smoke test can set for the next example it gives smoke_test_compare_with_node: the
+# arguments both node and the executable run it with, the folder both run in, which is the entry
+# module's when empty, and the file node runs in place of the example, which is the example itself
+# when empty. scripts/test-getting-started.sh sets them.
+#
+smoke_test_program_arguments=()
+smoke_test_run_folder=""
+smoke_test_node_reference=""
+
+#
 # Checks one example against node. Runs it with node v26 as an ES module, compiles it with jsn,
 # runs the executable, and compares standard output, standard error, both streams in one file and
 # every exit code. Prints PASS, or FAIL with each difference, and returns 0 or 1.
@@ -192,7 +202,7 @@ smoke_test_compare_with_node() {
   # example instead, as a .mjs file, since node v26 only erases types and refuses the TypeScript
   # features that emit code.
   #
-  local reference=$entry
+  local reference=${smoke_test_node_reference:-$entry}
   if [ "$smoke_test_node_runs_transpiled" -eq 1 ]; then
     reference="$work_directory/transpiled.mjs"
     if ! node "$repository_root_for_smoke_tests/scripts/transpile-typescript.mjs" "$entry" \
@@ -202,7 +212,9 @@ smoke_test_compare_with_node() {
       return 1
     fi
   fi
-  smoke_test_run_three_ways "$folder" "$work_directory/node" node "$reference"
+  local run_folder=${smoke_test_run_folder:-$folder}
+  smoke_test_run_three_ways "$run_folder" "$work_directory/node" node "$reference" \
+    ${smoke_test_program_arguments[@]+"${smoke_test_program_arguments[@]}"}
 
   #
   # An example that node itself cannot finish in time is not a reference, so it fails here rather
@@ -223,7 +235,8 @@ smoke_test_compare_with_node() {
     head -n 20 "$work_directory/compile.txt" | sed 's/^/  /' >&2
     return 1
   fi
-  smoke_test_run_three_ways "$folder" "$work_directory/jsn" "$executable"
+  smoke_test_run_three_ways "$run_folder" "$work_directory/jsn" "$executable" \
+    ${smoke_test_program_arguments[@]+"${smoke_test_program_arguments[@]}"}
 
   local output
   for output in stderr both write-failure; do

@@ -1,0 +1,10 @@
+{
+  "name": "largest",
+  "type": "module",
+  "scripts": {
+    "start": "jsn run largest.js"
+  },
+  "dependencies": {
+    "picocolors": "^1.1.1"
+  }
+}

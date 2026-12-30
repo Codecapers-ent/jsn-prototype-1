@@ -7,7 +7,7 @@ ECMAScript runs code in one of two modes. Strict mode code follows stricter rule
 | Code | Mode |
 | --- | --- |
 | An ES module (`.mjs`, a `.js` file of a `"type": "module"` package, or one whose syntax makes it a module) | strict, all of it |
-| A CommonJS module (`.cjs`, a `.js` file of a `"type": "commonjs"` package or with no `"type"` and no module syntax) | non-strict, unless it starts with a `"use strict"` directive |
+| A CommonJS module (`.cjs`, `.cts`, a `.js` or `.ts` file of a `"type": "commonjs"` package or with no `"type"` and no module syntax) | non-strict, unless it starts with a `"use strict"` directive |
 | A function, arrow function or object literal method | the mode of the code around it, or strict when its body starts with `"use strict"` |
 | A class, from its name and `extends` on, with its methods, fields and static blocks | strict, always |
 | A TypeScript file | as the JavaScript file of the same format |

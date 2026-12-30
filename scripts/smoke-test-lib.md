@@ -35,6 +35,9 @@ run_example_folder_smoke_tests "$1" examples/builtins/date
 | `smoke_test_node_major_version` | `22` | The node major version the examples are checked against. Another version can print other output, such as a new built-in in an inspected object, so the tests run with this one only. |
 | `smoke_test_node_runs_transpiled` | `0` | Whether node runs the JavaScript TypeScript makes from each example rather than the example. `smoke_test_require_typescript` sets it to 1. |
 | `smoke_test_typescript_directory` | Empty | The directory whose `node_modules` holds TypeScript. `smoke_test_require_typescript` sets it to `tmp/node-tools`. |
+| `smoke_test_program_arguments` | Empty | The arguments node and the executable run an example with. [test-getting-started.sh](test-getting-started.md) sets it, and the next two, for each program. |
+| `smoke_test_run_folder` | Empty | The folder node and the executable run an example in, when it is not the example's own. |
+| `smoke_test_node_reference` | Empty | The file node runs in place of an example, when node cannot run the example itself. |
 | `smoke_test_time_limit` | `60` | The seconds a compile or a run may take, where the `timeout` command is there. A run that takes longer fails. |
 
 Each run of `run_example_smoke_tests` works in its own temporary directory under `tmp/`, with one directory per example, and removes it when the script ends, so several smoke tests can run at once.

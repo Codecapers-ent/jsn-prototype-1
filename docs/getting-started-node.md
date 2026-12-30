@@ -114,7 +114,7 @@ jsn largest.js largest
 ./largest --count 2 node_modules
 ```
 
-The executable `largest` runs without `package.json`, `node_modules` or the source files. `jsn --target x86_64-windows largest.js largest.exe` builds it for Windows from any machine, and the [targets](../README.md#platforms) cover Linux and macOS on both processors.
+The whole program is in [examples/getting-started/nodejs](../examples/getting-started/nodejs). The executable `largest` runs without `package.json`, `node_modules` or the source files. `jsn --target x86_64-windows largest.js largest.exe` builds it for Windows from any machine, and the [targets](../README.md#platforms) cover Linux and macOS on both processors.
 
 ### Arguments
 

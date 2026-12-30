@@ -48,6 +48,7 @@ The examples are grouped by area:
 | `examples/async/` | Promises, async functions, async iteration, top-level `await` and the order of jobs and timers. |
 | `examples/modules/` | Imports and exports in every form, cycles, live bindings, namespaces, dynamic `import()`, JSON modules and `import.meta`. |
 | `examples/programs/` | Larger programs that use many features together, such as a calculator and a Markdown converter. |
+| `examples/getting-started/` | The programs of the getting started guides, run with the arguments, and for a server the requests, a reader would give them. The guides must show the same code. |
 | `examples/typescript/` | Each TypeScript feature jsn compiles, as `.ts` files, which node v26 runs by erasing their types and jsn reads with its TypeScript parser. [examples/typescript/README.md](../examples/typescript/README.md) lists the features. |
 | `examples/syntax/` and `examples/syntax-errors/` | The parser alone, checked live: `jsn --parse` must print the same tree that acorn gives for each module in `syntax/`, and must reject each module in `syntax-errors/` on the same line that `node --check` reports, with exit code 1. |
 

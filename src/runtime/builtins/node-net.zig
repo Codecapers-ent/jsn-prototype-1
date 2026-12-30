@@ -18,6 +18,7 @@ const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
 const net_core = @import("node-net-core.zig");
+const node_errors = @import("node-errors.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const platform_module = @import("../platform.zig");
@@ -1905,13 +1906,13 @@ pub fn begin_listen_bound(rt: *Runtime, holder: Value, bound_holder: Value) Thro
     const code = platform_module.socket_listen(&rt.platform, handle, backlog);
     if (code != 0) {
         _ = platform_module.socket_close(&rt.platform, handle);
-        const made = try make_socket_error(
+        const path_value = field(rt, bound_holder, "path");
+        const is_path = value_module.is_string(path_value);
+        const made = try make_listen_error(
             rt,
-            -code,
-            "listen",
-            field(rt, bound_holder, "localAddress"),
-            field_number(rt, bound_holder, "localPort"),
-            field(rt, bound_holder, "path"),
+            udp_wrap.platform_code(rt, code),
+            if (is_path) path_value else field(rt, bound_holder, "localAddress"),
+            if (is_path) -1 else field_number(rt, bound_holder, "localPort"),
         );
         try fail_listen(rt, holder, made);
         return;
@@ -1932,9 +1933,78 @@ pub fn begin_listen_bound(rt: *Runtime, holder: Value, bound_holder: Value) Thro
 }
 
 //
+// The error a server's 'error' event gives when listen fails with the negative libuv code
+// `code`: node's UVExceptionWithHostPort, "listen EADDRINUSE: address already in use
+// 127.0.0.1:80", with code, errno, syscall and address, and with port unless it is 0. For a unix
+// path `address` is the path and `port` is -1, as setupListenHandle gives them.
+//
+pub fn make_listen_error(rt: *Runtime, code: i32, address: Value, port: f64) Thrown!Value {
+    assert(code < 0);
+    const made = try node_errors.make_uv_exception_with_host_port(
+        rt,
+        value_module.from_number(@floatFromInt(code)),
+        node_shared.text_value(rt, "listen"),
+        address,
+        value_module.from_number(port),
+    );
+    assert(value_module.is_object(made));
+    return made;
+}
+
+//
+// What open_server_handle gives: a bound socket's handle, or the negative error the platform
+// layer gave in `code`, with a handle of -1.
+//
+pub const ServerHandle = struct {
+    //
+    // The bound socket, or -1 when opening or binding it failed.
+    //
+    handle: i64,
+
+    //
+    // The platform layer's error, negative, or 0 when the socket is bound.
+    //
+    code: i64,
+};
+
+//
+// Opens a socket for `endpoint` and binds it, as node's createServerHandle does with an address,
+// closing the socket again when the bind fails.
+//
+pub fn open_server_handle(
+    rt: *Runtime,
+    endpoint: *const platform_module.SocketEndpoint,
+    reuse: bool,
+    ipv6_only: bool,
+) ServerHandle {
+    const handle = platform_module.socket_open(&rt.platform, endpoint.family);
+    if (handle < 0) {
+        return .{ .handle = -1, .code = handle };
+    }
+    const code = platform_module.socket_bind(&rt.platform, handle, endpoint, reuse, ipv6_only);
+    if (code != 0) {
+        _ = platform_module.socket_close(&rt.platform, handle);
+        return .{ .handle = -1, .code = code };
+    }
+    return .{ .handle = handle, .code = 0 };
+}
+
+//
+// Returns whether the platform layer's negative error `code` says the address is in use, which
+// libuv's uv__tcp_bind keeps for listen to report instead of failing the bind.
+//
+pub fn is_address_in_use(rt: *Runtime, code: i64) bool {
+    assert(code < 0);
+    const linux_address_in_use = 98;
+    return errno_number(rt, @intCast(-code)) == linux_address_in_use;
+}
+
+//
 // Starts a server listening on the endpoint its holder holds: opens, binds
 // and listens, emitting 'listening' and calling the listen callback, or
-// emitting 'error' with the system error, as node's _listen2 does. A unix
+// emitting 'error' with the system error, as node's setupListenHandle does. A
+// server given no host binds the unspecified IPv6 address, or the unspecified
+// IPv4 address when that fails, as on a machine without IPv6. A unix
 // path that exists is unlinked first when the server asks, as node's
 // exclusive handling does for a stale socket file.
 //
@@ -1948,73 +2018,67 @@ pub fn begin_listen(rt: *Runtime, holder: Value) Thrown!void {
         return;
     }
     const family: u32 = @intFromFloat(field_number(rt, holder, "family"));
-    const handle = platform_module.socket_open(&rt.platform, family);
-    if (handle < 0) {
-        const made = try make_socket_error(
-            rt,
-            @intCast(-handle),
-            "listen",
-            field(rt, holder, "address"),
-            field_number(rt, holder, "port"),
-            field(rt, holder, "path"),
-        );
-        try fail_listen(rt, holder, made);
-        return;
-    }
+    var address_value = field(rt, holder, "address");
+    const error_port = field_number(rt, holder, "port");
     var endpoint = std.mem.zeroes(platform_module.SocketEndpoint);
     endpoint.family = family;
     // A unix path's holder keeps the port -1, as node's listen does for a pipe, so the port
     // is read only for an address; the path's endpoint has none.
     if (family != 0) {
-        endpoint.port = @intFromFloat(field_number(rt, holder, "port"));
+        endpoint.port = @intFromFloat(@max(error_port, 0));
     }
+    // Only a server given no host tries IPv4 after IPv6.
+    const is_unspecified = family == 6 and !value_module.is_string(address_value);
     if (family == 0) {
-        const path_value = field(rt, holder, "path");
-        var path_bytes = text_bytes(rt, path_value);
+        address_value = field(rt, holder, "path");
+        var path_bytes = text_bytes(rt, address_value);
         defer path_bytes.deinit(runtime_state.system_allocator(rt));
-        const made_endpoint = endpoint_of_socket_path(rt, path_bytes.items) orelse {
-            _ = platform_module.socket_close(&rt.platform, handle);
-            const made = try make_socket_error(rt, 36, "listen", undefined_value, -1, path_value);
-            try fail_listen(rt, holder, made);
+        endpoint = endpoint_of_socket_path(rt, path_bytes.items) orelse {
+            // node binds a pipe with UV_PIPE_NO_TRUNCATE, so a path too long is EINVAL.
+            const linux_invalid_argument = 22;
+            const too_long_code = udp_wrap.uv_code(rt, -linux_invalid_argument);
+            try fail_listen(rt, holder, try make_listen_error(rt, too_long_code, address_value, error_port));
             return;
         };
-        endpoint = made_endpoint;
         if (!field_bool(rt, holder, "exclusive")) {
             unlink_socket_path(rt, path_bytes.items);
         }
-    } else {
-        const address_value = field(rt, holder, "address");
-        if (value_module.is_string(address_value)) {
-            var address_bytes = text_bytes(rt, address_value);
-            defer address_bytes.deinit(runtime_state.system_allocator(rt));
-            if (net_core.parse_address(address_bytes.items)) |parsed| {
-                endpoint = endpoint_of(parsed, endpoint.port);
-            }
+    } else if (value_module.is_string(address_value)) {
+        var address_bytes = text_bytes(rt, address_value);
+        defer address_bytes.deinit(runtime_state.system_allocator(rt));
+        if (net_core.parse_address(address_bytes.items)) |parsed| {
+            endpoint = endpoint_of(parsed, endpoint.port);
         }
+    } else {
+        address_value = node_shared.text_value(rt, if (family == 6) "::" else "0.0.0.0");
     }
     const reuse = reuse_address(rt, !field_bool(rt, holder, "exclusive"));
-    var code = platform_module.socket_bind(
-        &rt.platform,
-        handle,
-        &endpoint,
-        reuse,
-        field_bool(rt, holder, "ipv6Only"),
-    );
+    const ipv6_only = field_bool(rt, holder, "ipv6Only");
+    var opened = open_server_handle(rt, &endpoint, reuse, ipv6_only);
+    if (is_unspecified and opened.code != 0 and !is_address_in_use(rt, opened.code)) {
+        address_value = node_shared.text_value(rt, "0.0.0.0");
+        endpoint.family = 4;
+        set_field_number(rt, holder, "family", 4);
+        opened = open_server_handle(rt, &endpoint, reuse, ipv6_only);
+    }
+    const handle = opened.handle;
+    var code = opened.code;
     if (code == 0) {
         const backlog: u32 = @intFromFloat(field_number(rt, holder, "backlog"));
         code = platform_module.socket_listen(&rt.platform, handle, backlog);
+        if (code != 0) {
+            _ = platform_module.socket_close(&rt.platform, handle);
+        }
     }
     if (code != 0) {
-        _ = platform_module.socket_close(&rt.platform, handle);
-        const made = try make_socket_error(
-            rt,
-            -code,
-            "listen",
-            field(rt, holder, "address"),
-            field_number(rt, holder, "port"),
-            field(rt, holder, "path"),
-        );
-        try fail_listen(rt, holder, made);
+        const linux_no_entry = 2;
+        const linux_access = 13;
+        // libuv turns ENOENT for a pipe into EACCES, for compatibility with Windows.
+        const listen_code = if (family == 0 and errno_number(rt, @intCast(-code)) == linux_no_entry)
+            udp_wrap.uv_code(rt, -linux_access)
+        else
+            udp_wrap.platform_code(rt, code);
+        try fail_listen(rt, holder, try make_listen_error(rt, listen_code, address_value, error_port));
         return;
     }
     set_field_number(rt, holder, "handle", @floatFromInt(handle));
@@ -2317,9 +2381,15 @@ pub fn poll_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (value_module.is_number(argument(call, 0))) {
         wait_milliseconds = @intFromFloat(value_module.to_number_unchecked(argument(call, 0)));
     }
-    try start_pending(rt, state);
+    const started = try start_pending(rt, state);
+    if (started == .stopped) {
+        return undefined_value;
+    }
     const waiting = try node_shared.state_get(rt, state, "pending");
-    if (try node_shared.array_length(rt, waiting) > 0) {
+    // A listen that started may have run 'listening' listeners, which can queue a timer, an
+    // immediate or more work for the loop that the wait the loop asked for does not know of,
+    // so this turn's poll does not wait, and the loop goes round once more first.
+    if (started == .listened or try node_shared.array_length(rt, waiting) > 0) {
         // A deferred connect starts next turn, so this poll must not wait
         // for the connection it has not made yet.
         wait_milliseconds = 0;
@@ -2487,16 +2557,26 @@ pub fn poll_wait_milliseconds(rt: *Runtime, state: Value, wait_milliseconds: i32
 }
 
 //
+// What start_pending did: started no listen, started one or more, or stopped after a listen's
+// listeners left a promise rejection unhandled, which the event loop reports after the hook.
+//
+pub const PendingStart = enum { none, listened, stopped };
+
+//
 // Starts the listens and connects queued since the last turn, in the order
 // they were asked for, so their events never fire in the turn that asked.
+// node emits a listen's 'listening' from a tick (emitListeningNT) and runs
+// the ticks and microtasks its listeners queue before the loop goes on, so
+// they run here after each listen, before the poll waits.
 //
-pub fn start_pending(rt: *Runtime, state: Value) Thrown!void {
+pub fn start_pending(rt: *Runtime, state: Value) Thrown!PendingStart {
     assert(value_module.is_object(state));
     const pending = try node_shared.state_get(rt, state, "pending");
     const length = try node_shared.array_length(rt, pending);
     if (length == 0) {
-        return;
+        return .none;
     }
+    var started: PendingStart = .none;
     const queued = try node_shared.array_copy(rt, pending);
     const empty = node_shared.make_array(rt);
     node_shared.state_set(rt, state, "pending", empty);
@@ -2510,6 +2590,10 @@ pub fn start_pending(rt: *Runtime, state: Value) Thrown!void {
         if (field_bool(rt, holder, "pendingListen")) {
             set_field_bool(rt, holder, "pendingListen", false);
             try begin_listen(rt, holder);
+            started = .listened;
+            if (!try udp_wrap.after_callback(rt)) {
+                return .stopped;
+            }
             continue;
         }
         if (field_bool(rt, holder, "pendingConnect")) {
@@ -2532,6 +2616,7 @@ pub fn start_pending(rt: *Runtime, state: Value) Thrown!void {
             }
         }
     }
+    return started;
 }
 
 //
@@ -3719,6 +3804,45 @@ pub fn server_constructor_body(rt: *Runtime, call: *const NativeCall) Thrown!Val
 }
 
 //
+// Throws ERR_SERVER_ALREADY_LISTEN when the server has a handle, as Server.prototype.listen does
+// before it reads its arguments' endpoint. node makes the handle in the listen call itself, except
+// for a host, which it looks up first, so a second listen before the lookup answers replaces the
+// first instead.
+//
+pub fn check_not_listening(rt: *Runtime, holder: Value) Thrown!void {
+    assert(value_module.is_object(holder));
+    const has_host = field_number(rt, holder, "family") != 0 and
+        value_module.is_string(field(rt, holder, "address"));
+    const is_pending = field_bool(rt, holder, "pendingListen") and !has_host;
+    if (is_pending or field_bool(rt, holder, "listening")) {
+        return throw_coded_error(
+            rt,
+            "Error",
+            "ERR_SERVER_ALREADY_LISTEN",
+            "Listen method has been called more than once without closing.",
+        );
+    }
+}
+
+//
+// Makes a server ready to listen, the first time or again after it closed: node makes a new
+// handle for each listen, so nothing of the listen before is kept, not its endpoint and not that
+// it closed. A server whose 'close' was emitted left the module's registry, so it goes back in.
+//
+pub fn reopen_server(rt: *Runtime, state: Value, holder: Value) Thrown!void {
+    assert(value_module.is_object(holder));
+    set_field(rt, holder, "address", undefined_value);
+    set_field(rt, holder, "path", undefined_value);
+    set_field(rt, holder, "boundHolder", undefined_value);
+    set_field_bool(rt, holder, "closing", false);
+    if (field_bool(rt, holder, "closeEmitted")) {
+        set_field_bool(rt, holder, "closeEmitted", false);
+        try register_holder(rt, state, holder);
+    }
+    assert(!field_bool(rt, holder, "closing"));
+}
+
+//
 // Server.prototype.listen: starts listening on the port and host or the
 // unix path the arguments name, in node's argument forms, and returns the
 // server. Listening starts on the next turn, so 'listening' and 'error'
@@ -3728,6 +3852,7 @@ pub fn server_listen_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     assert(value_module.is_object(call.callee));
     const state = state_of(call);
     const holder = try node_shared.instance_state(rt, state, "serverHolders", call.this, "Server");
+    try check_not_listening(rt, holder);
     const first_argument = argument(call, 0);
     if (value_module.is_object(first_argument)) {
         const bound_holders = try node_shared.state_get(rt, state, "boundSocketHolders");
@@ -3747,6 +3872,7 @@ pub fn server_listen_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
                 );
             }
             set_field_bool(rt, bound_holder, "adopted", true);
+            try reopen_server(rt, state, holder);
             set_field(rt, holder, "boundHolder", bound_holder);
             if (is_function(argument(call, 1))) {
                 _ = try call_method(rt, call.this, "once", &.{
@@ -3790,6 +3916,7 @@ pub fn server_listen_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             normalized.callback,
         });
     }
+    try reopen_server(rt, state, holder);
     const path_value = try property(rt, options, "path");
     if (value_module.is_string(path_value)) {
         set_field(rt, holder, "path", path_value);

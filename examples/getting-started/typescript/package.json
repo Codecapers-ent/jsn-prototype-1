@@ -1,0 +1,11 @@
+{
+  "name": "invoice",
+  "type": "module",
+  "scripts": {
+    "check": "tsc"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.0",
+    "typescript": "^7.1.2"
+  }
+}

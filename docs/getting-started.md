@@ -96,6 +96,8 @@ cat: 2
 sat: 2
 ```
 
+The files so far are in [examples/getting-started/new-users](../examples/getting-started/new-users), if you would rather copy them.
+
 Add `--watch`, and jsn runs the program again each time you save one of its files. Press Ctrl+C to stop it.
 
 ```sh

@@ -2579,6 +2579,113 @@ test "compile reports errors in CommonJS and detected modules" {
 }
 
 //
+// A CommonJS program in TypeScript: a main module with no package.json, read as CommonJS from its
+// syntax, that requires a `.cts` module and a folder whose package.json makes its `.ts` files
+// CommonJS. The modules hold what node erases from CommonJS code, imports and exports of types
+// among it, and the file those name, types.ts, does not exist, as nothing loads it.
+//
+const typescript_commonjs_files = [_]MemoryFile{
+    .{
+        .path = "main.ts",
+        .source =
+        \\import type { Shape } from "./types.ts";
+        \\const { area }: { area(shape: Shape): number } = require("./area.cts");
+        \\const names = require("./old/names.ts") as string[];
+        \\export type Areas = Record<string, number>;
+        \\const areas: Areas = { [names[0]!]: area({ width: 2, height: 3 }) };
+        \\console.log(areas);
+        ,
+    },
+    .{
+        .path = "area.cts",
+        .source =
+        \\import type { Shape } from "./types.ts";
+        \\export interface Sized { size: number }
+        \\export declare const unused: Sized;
+        \\module.exports.area = (shape: Shape): number => shape.width * shape.height;
+        ,
+    },
+    .{ .path = "old/package.json", .source = "{ \"type\": \"commonjs\" }" },
+    .{
+        .path = "old/names.ts",
+        .source =
+        \\enum Kind { Square = "square" }
+        \\class Names { constructor(readonly all: string[]) {} }
+        \\module.exports = new Names([Kind.Square]).all;
+        ,
+    },
+};
+
+//
+// Checks compile reads a CommonJS module in a TypeScript file with the TypeScript parser, whether
+// its package.json, its `.cts` extension or its syntax makes it CommonJS.
+//
+test "compile erases the types of a CommonJS TypeScript module" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
+    const gpa = std.testing.allocator;
+    if (try compile_node_program(gpa, "main.ts", &typescript_commonjs_files)) |report_value| {
+        var report = report_value;
+        defer compiler.free_error_report(gpa, &report);
+        std.debug.print("{s}:{d}:{d}: {s}\n", .{ report.module_path, report.location.line, report.location.column, report.message });
+        return error.TestUnexpectedResult;
+    }
+}
+
+//
+// Checks the parse of a CommonJS TypeScript module frees everything when an allocation fails.
+//
+test "compile frees everything when an allocation fails in a CommonJS TypeScript module" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, __compile_typescript_commonjs_fails, .{});
+}
+
+fn __compile_typescript_commonjs_fails(gpa: Allocator) !void {
+    var report = try compile_node_program(gpa, "main.ts", &typescript_commonjs_files);
+    if (report) |*error_report| {
+        compiler.free_error_report(gpa, error_report);
+    }
+}
+
+//
+// Checks an error in a CommonJS TypeScript module stands at its place in the module's own text: a
+// syntax error after a type, and an export or import of a value, which a `.cts` file cannot have,
+// as in node. A `.mts` file is an ES module even in a CommonJS folder, so its export is fine.
+//
+test "compile reports errors in CommonJS TypeScript modules at their place" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { []const u8, u64, u64 }{
+        .{ "const x: number = ;", 1, 19 },
+        .{ "const a: number = 1;\nexport const b = a;", 2, 1 },
+        .{ "import type { T } from \"./t.ts\";\nimport { v } from \"./v.ts\";", 2, 1 },
+    };
+    for (cases) |case| {
+        const files = [_]MemoryFile{.{ .path = "a.cts", .source = case[0] }};
+        var report = (try compile_node_program(gpa, "a.cts", &files)) orelse return error.TestUnexpectedResult;
+        defer compiler.free_error_report(gpa, &report);
+        errdefer std.debug.print("{s}\n{d}:{d} {s}\n", .{ case[0], report.location.line, report.location.column, report.message });
+        try expectEqual(case[1], report.location.line);
+        try expectEqual(case[2], report.location.column);
+    }
+    const module_files = [_]MemoryFile{
+        .{ .path = "package.json", .source = "{ \"type\": \"commonjs\" }" },
+        .{ .path = "main.mts", .source = "export const b: number = 1;\nconsole.log(b);" },
+    };
+    if (try compile_node_program(gpa, "main.mts", &module_files)) |report_value| {
+        var report = report_value;
+        defer compiler.free_error_report(gpa, &report);
+        std.debug.print("{s}: {s}\n", .{ report.module_path, report.message });
+        return error.TestUnexpectedResult;
+    }
+}
+
+//
 // Checks a `.js` module that has import.meta but no import or export is an ES module, and one
 // that only CommonJS can parse, a top-level return, is CommonJS.
 //

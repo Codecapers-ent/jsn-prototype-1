@@ -125,6 +125,8 @@ jsn run src/main.ts
 AUD 491.00
 ```
 
+The project so far is in [examples/getting-started/typescript](../examples/getting-started/typescript).
+
 ### Two rules for imports
 
 Look at the second import in `main.ts`:

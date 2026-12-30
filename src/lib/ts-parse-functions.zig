@@ -13,6 +13,7 @@
 const std = @import("std");
 const diagnostic_module = @import("diagnostic.zig");
 const parser_module = @import("ts-parser.zig");
+const parse_modules = @import("ts-parse-modules.zig");
 const parse_operators = @import("ts-parse-operators.zig");
 const parse_decorators = @import("ts-parse-decorators.zig");
 const parse_parameter_properties = @import("ts-parse-parameter-properties.zig");
@@ -666,7 +667,8 @@ pub fn __parse_parameters_rest(gpa: Allocator, parser: *Parser) ParseError!NodeI
 // statements at the start, and reports a "use strict" directive when `params`, the function's
 // parameters, are not all plain names, as such a function cannot have one. A "use strict"
 // directive makes the rest of the function strict mode code, and the body of the function the
-// compiler wraps a CommonJS module in, at Parser.commonjs_body, starts as non-strict code.
+// compiler wraps a CommonJS module in, at Parser.commonjs_body, starts as non-strict code. An
+// import or export of types may stand at the top level of that function's body, and is erased.
 //
 pub fn parse_function_body(gpa: Allocator, parser: *Parser, params: NodeList) ParseError!NodeIndex {
     assert(parser.context.in_function);
@@ -678,8 +680,10 @@ pub fn parse_function_body(gpa: Allocator, parser: *Parser, params: NodeList) Pa
         .left_brace,
         "Expected `{` to start the function body.",
     );
+    var is_commonjs_body = false;
     if (parser.commonjs_body) |commonjs_body| {
         if (location.line == commonjs_body.line and location.column == commonjs_body.column) {
+            is_commonjs_body = true;
             parser.context.is_strict = false;
         }
     }
@@ -692,6 +696,13 @@ pub fn parse_function_body(gpa: Allocator, parser: *Parser, params: NodeList) Pa
                 parser.current.location,
                 "Expected `}` to end the function body.",
             );
+        }
+        if (is_commonjs_body) {
+            // An import or export of types is erased where it stands, before a directive too.
+            if (try parse_modules.parse_commonjs_type_declaration(gpa, parser)) |statement| {
+                try parser_module.push_list_item(gpa, parser, statement);
+                continue;
+            }
         }
         if (!in_prologue) {
             const statement = try parse_statements.parse_statement_list_item(gpa, parser);
