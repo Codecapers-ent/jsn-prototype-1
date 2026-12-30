@@ -184,6 +184,12 @@ run_target() {
     conformance)
       zig build && scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance
       ;;
+    gc-stress)
+      # Asked for by name only. Its smoke tests alone: local runs leave JavaScript
+      # conformance, and so the stress check's share of it, to CI, whose own stress job runs
+      # the share.
+      install_node_tools && scripts/check-gc-stress.sh tmp/gc-stress none
+      ;;
     *)
       echo "FAIL: Unknown target \"$1\" in what-changed.yaml; add it to scripts/test-everything.sh." >&2
       return 1
@@ -297,6 +303,11 @@ while IFS= read -r line; do
   if [ "$ci" = true ] && [ "$line" = parser-check ]; then
     continue
   fi
+  # The collector's stress check runs in CI's own stress job and when asked for by name, never
+  # in a local run or the test workflows' --ci run, to keep the commit check short.
+  if [ "$line" = gc-stress ] && [[ ",$only," != *",gc-stress,"* ]]; then
+    continue
+  fi
   # JavaScript conformance runs in CI and when asked for by name, never in a local run.
   if [ "$line" = conformance ] && [ "$ci" != true ] && [[ ",$only," != *",conformance,"* ]]; then
     continue
@@ -404,7 +415,7 @@ fi
 if [ "${#tests_lane[@]}" -gt 0 ]; then
   pending_lanes+=("tests ${tests_lane[*]}")
 fi
-for target in compat-typescript smoke-tests parser-check compat-esm compat-bun compat-node \
+for target in gc-stress compat-typescript smoke-tests parser-check compat-esm compat-bun compat-node \
   compat-stdlib "${targets[@]}"; do
   case "$target" in
     unit-tests | coverage | performance-tests | conformance) continue ;;

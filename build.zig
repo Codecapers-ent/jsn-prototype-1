@@ -730,10 +730,16 @@ pub fn add_runtime_images(b: *std.Build, optimize: std.builtin.OptimizeMode) Run
     // member the linker left out one that stops the program when it is read, so a run of the
     // tests shows a reference tree shaking missed (docs/tree-shaking.md, "Testing").
     const check_left_out = b.option(bool, "check-left-out", "Build the runtime that stops a program which reads a member the linker left out") orelse false;
-    if (check_left_out) {
+    // -Dgc-stress=<n> builds the runtime that runs a whole collection before every n-th heap
+    // allocation and overwrites the cells each sweep frees, so a value the collector cannot reach
+    // is freed and spoiled at once and the program shows it (docs/garbage-collection.md,
+    // "Testing the collector"). 1 collects at every allocation.
+    const gc_stress_interval = b.option(u32, "gc-stress", "Build the runtime that collects before every n-th heap allocation and spoils freed cells") orelse 0;
+    const flavor: RuntimeFlavor = .{ .check_left_out = check_left_out, .gc_stress_interval = gc_stress_interval };
+    if (check_left_out or gc_stress_interval != 0) {
         return .{
-            .x86_64 = __add_runtime_images_image(b, .x86_64, optimize, true),
-            .aarch64 = __add_runtime_images_image(b, .aarch64, optimize, true),
+            .x86_64 = __add_runtime_images_image(b, .x86_64, optimize, flavor),
+            .aarch64 = __add_runtime_images_image(b, .aarch64, optimize, flavor),
         };
     }
     // CI builds the two packages once, in the job that the build of every other job waits for,
@@ -747,16 +753,32 @@ pub fn add_runtime_images(b: *std.Build, optimize: std.builtin.OptimizeMode) Run
         };
     }
     return .{
-        .x86_64 = __add_runtime_images_image(b, .x86_64, optimize, false),
-        .aarch64 = __add_runtime_images_image(b, .aarch64, optimize, false),
+        .x86_64 = __add_runtime_images_image(b, .x86_64, optimize, flavor),
+        .aarch64 = __add_runtime_images_image(b, .aarch64, optimize, flavor),
         .describes_graph = optimize == .Debug,
     };
 }
 
 //
+// The test versions a runtime image can be built as: the shipped runtime has neither.
+//
+pub const RuntimeFlavor = struct {
+    //
+    // Stop a program that reads a member the linker left out (-Dcheck-left-out).
+    //
+    check_left_out: bool,
+
+    //
+    // Collect before every n-th heap allocation and spoil freed cells, or 0 for never
+    // (-Dgc-stress).
+    //
+    gc_stress_interval: u32,
+};
+
+//
 // Compiles the runtime image for one processor and returns the path of the emitted file.
 //
-pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch, optimize: std.builtin.OptimizeMode, check_left_out: bool) std.Build.LazyPath {
+pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch, optimize: std.builtin.OptimizeMode, flavor: RuntimeFlavor) std.Build.LazyPath {
     var query: std.Target.Query = .{
         .cpu_arch = cpu_arch,
         .os_tag = .freestanding,
@@ -796,7 +818,8 @@ pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch, 
         .use_llvm = true,
     });
     const options = b.addOptions();
-    options.addOption(bool, "check_left_out", check_left_out);
+    options.addOption(bool, "check_left_out", flavor.check_left_out);
+    options.addOption(u32, "gc_stress_interval", flavor.gc_stress_interval);
     image.root_module.addOptions("jsn_options", options);
     image.bundle_compiler_rt = true;
     image.link_function_sections = true;

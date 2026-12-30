@@ -69,6 +69,18 @@ zig build -Doptimize=ReleaseSafe --prefix tmp/release-safe
 scripts/test-performance.sh tmp/release-safe/bin/jsn tmp/performance
 ```
 
+## The collector's tests
+
+Three checks hold the garbage collector to keeping what is reachable and freeing what is not, as [garbage-collection.md](garbage-collection.md#testing-the-collector) explains:
+
+| Command | What it checks |
+| --- | --- |
+| `scripts/check-gc-stress.sh tmp/gc-stress` | Builds jsn with `-Dgc-stress`, whose runtime collects at every 97th heap allocation and spoils the cells it frees, and runs every smoke test and a fiftieth of JavaScript conformance with it. A conformance test that passes with the normal build and not the stress build fails the check. `all` as the second argument runs every conformance test and `none` runs none. `GC_STRESS_INTERVAL=1` collects at every allocation, the full mode. |
+| `scripts/test-gc.sh zig-out/bin/jsn` | A smoke test: every kind of value that holds others keeps them through many collections, as node does. |
+| `scripts/perf-gc-flat-heap.sh tmp/release-safe/bin/jsn` | A performance test: long programs whose memory must stay flat when they run four times as many rounds. |
+
+The pre-commit hook leaves the stress check out, at the maintainer's word of 30 December 2026, to keep the commit check short: with the default of a collection at every 97th allocation, `examples/gc/holds-values.js` alone takes about 7 minutes. CI runs it on every push in its own job beside the others, and `scripts/test-everything.sh --only gc-stress` runs its smoke tests by hand.
+
 ## Parser check
 
 One script measures the parser against the published references. It runs locally, because it needs Test262 and acorn installed in `/tmp`, and reports a pass rate.

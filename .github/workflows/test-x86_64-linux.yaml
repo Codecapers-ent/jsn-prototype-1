@@ -183,6 +183,51 @@ jobs:
         run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples test-targets
 
   #
+  # The collector's stress check on Linux on x86_64, the ubuntu-24.04 runner: builds jsn with
+  # -Dgc-stress, whose runtime collects at every 97th heap allocation and spoils every cell it frees, and
+  # runs every smoke test but test-targets and a fiftieth of JavaScript conformance, spread over its
+  # folders, with it, so a value the collector frees too early shows (docs/garbage-collection.md,
+  # "Testing the collector"). It builds its own runtime packages, since the stress runtime is not
+  # the one the packages job builds, and runs beside the other jobs.
+  #
+  gc-stress-x86_64-linux:
+    name: Collector stress check (x86_64-linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # Installs node v26.15.0, which the smoke tests and conformance compare with.
+      #
+      - name: Install node
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26.15.0'
+
+      #
+      # Installs acorn and TypeScript into tmp/node-tools, as the smoke tests job does.
+      #
+      - name: Install acorn and TypeScript
+        run: scripts/install-acorn.sh && scripts/install-typescript.sh
+
+      #
+      # Builds both versions of jsn and runs the stress check.
+      #
+      - name: Run the stress check
+        run: scripts/check-gc-stress.sh tmp/gc-stress 1/50 test-targets
+
+  #
   # Builds the ReleaseSafe compiler and runs every performance test, one at a time, against its time
   # and memory targets on Linux on x86_64, the ubuntu-24.04 runner. It needs only the ReleaseSafe
   # runtime packages job.

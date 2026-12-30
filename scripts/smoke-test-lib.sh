@@ -19,9 +19,10 @@ smoke_test_node_major_version=26
 
 #
 # The seconds a compile or a run may take, where the `timeout` command is there. A run that takes
-# longer fails, so an example that never ends cannot stop the tests.
+# longer fails, so an example that never ends cannot stop the tests. JSN_SMOKE_TIME_LIMIT sets it
+# for the collector's stress check (check-gc-stress.sh), whose build collects at every allocation.
 #
-smoke_test_time_limit=60
+smoke_test_time_limit=${JSN_SMOKE_TIME_LIMIT:-60}
 
 #
 # Checks that node v26 is on the PATH. Prints FAIL with how to get it and returns 1 when it is

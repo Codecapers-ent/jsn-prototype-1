@@ -223,6 +223,13 @@ pub const worker_entry_variable = "JSN_WORKER_ENTRY";
 pub const check_left_out = @import("jsn_options").check_left_out;
 
 //
+// Every how many heap allocations the stress version of the runtime, which -Dgc-stress builds,
+// runs a whole collection first, or 0 in every other build, read by heap.zig through the root
+// module as check_left_out is.
+//
+pub const gc_stress_interval = @import("jsn_options").gc_stress_interval;
+
+//
 // Returns the index of the module the program runs: the entry module, 0, or in a Worker's
 // process the module JSN_WORKER_ENTRY names, when it names one of the program's modules.
 //

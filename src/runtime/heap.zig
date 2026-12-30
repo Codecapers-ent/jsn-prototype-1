@@ -104,6 +104,20 @@ pub const largest_small_cell: u64 = 16 * 1024;
 //
 pub const minimum_collection_threshold: u64 = 8 * 1024 * 1024;
 
+//
+// Every how many allocations the stress version of the runtime collects first, or 0 in every
+// other build: -Dgc-stress sets it in the runtime package (runtime.gc_stress_interval), and the
+// unit tests and the compiler, whose root has no such declaration, never stress.
+//
+pub const stress_interval: u32 = if (@hasDecl(@import("root"), "gc_stress_interval")) @import("root").gc_stress_interval else 0;
+
+//
+// The byte the stress version writes over every cell a sweep frees, past the two words the free
+// list uses, so code that still reads a freed cell reads values that are no values: a pointer
+// made of these bytes is in no cell, and a number made of them is a NaN the runtime never makes.
+//
+pub const stress_spoil_byte: u8 = 0xa5;
+
 comptime {
     assert(block_length % platform_module.mapping_granularity == 0);
     assert(chunk_length % block_length == 0);
@@ -208,6 +222,17 @@ pub const Heap = struct {
     // Set while a collection runs, so nothing allocates during it.
     //
     collecting: bool,
+
+    //
+    // Allocations left before the stress version collects again (stress_interval).
+    //
+    stress_countdown: u32,
+
+    //
+    // Set while collect_garbage binds cleanup jobs and calls the GC hook after the sweep, whose
+    // allocations the stress version lets through without a collection inside the collection.
+    //
+    stress_paused: bool,
 };
 
 //
@@ -227,6 +252,8 @@ pub fn init_heap(heap: *Heap) void {
         .collection_count = 0,
         .total_allocated_bytes = 0,
         .collecting = false,
+        .stress_countdown = stress_interval,
+        .stress_paused = false,
     };
     assert(heap.free_lists[0] == 0);
 }
@@ -319,7 +346,7 @@ pub fn allocate_cell(rt: *Runtime, size: u64, kind: CellKind) u64 {
     assert(!rt.heap.collecting);
     rt.heap.bytes_since_collection += size;
     rt.heap.total_allocated_bytes += size;
-    if (rt.heap.bytes_since_collection > rt.heap.collection_threshold) {
+    if (rt.heap.bytes_since_collection > rt.heap.collection_threshold or __stress_due(rt)) {
         gc.collect_garbage(rt);
     }
     const size_class = size_class_of(size) orelse {
@@ -337,6 +364,19 @@ pub fn allocate_cell(rt: *Runtime, size: u64, kind: CellKind) u64 {
     const header: *CellHeader = @ptrFromInt(cell);
     header.kind = kind;
     return cell;
+}
+
+//
+// Whether the stress version of the runtime collects before this allocation: every
+// stress_interval-th one, except those collect_garbage itself makes after its sweep.
+//
+pub inline fn __stress_due(rt: *Runtime) bool {
+    if (stress_interval == 0) return false;
+    if (rt.heap.stress_paused) return false;
+    rt.heap.stress_countdown -= 1;
+    if (rt.heap.stress_countdown != 0) return false;
+    rt.heap.stress_countdown = stress_interval;
+    return true;
 }
 
 //
@@ -696,6 +736,10 @@ pub fn __sweep_heap_block(rt: *Runtime, block: u64) u64 {
                 continue;
             }
             gc.finalize_cell(rt, cell);
+            if (stress_interval != 0) {
+                const bytes: [*]u8 = @ptrFromInt(cell);
+                @memset(bytes[16..header.cell_size], stress_spoil_byte);
+            }
         }
         const words: [*]u64 = @ptrFromInt(cell);
         words[0] = 0;

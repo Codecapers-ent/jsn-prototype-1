@@ -72,7 +72,30 @@ targets:
       - scripts/perf-stages-calls.sh
       - scripts/perf-stages-statements.sh
       - scripts/perf-streaming.sh
+      - scripts/perf-gc-flat-heap.sh
+      - scripts/perf-gc-programs
       - scripts/write-test-overview.sh
+
+  # The collector's stress check: every smoke test and a share of JavaScript conformance with the
+  # build that collects at every 97th allocation (scripts/check-gc-stress.sh). To keep the commit
+  # check short, scripts/test-everything.sh runs it only when --only names it, and CI's stress job
+  # runs it after every push. It watches the collector and the code that lays out what it traces,
+  # rather than all of src.
+  - name: gc-stress
+    paths:
+      - src/runtime/gc.zig
+      - src/runtime/heap.zig
+      - src/runtime/object-layout.zig
+      - src/runtime/coroutine.zig
+      - src/runtime/intern.zig
+      - src/runtime/native-resource.zig
+      - src/runtime/system-memory.zig
+      - src/runtime/module-records.zig
+      - examples/gc
+      - scripts/check-gc-stress.sh
+      - scripts/test-targets-gc-stress.tsv
+    platforms:
+      - linux
 
   # The parser against Test262's syntax tests and acorn's trees.
   - name: parser-check

@@ -1,0 +1,5 @@
+# The target times of the suites when scripts/check-gc-stress.sh runs them with the stress build,
+# in the form of test-targets.tsv: the stress check as a whole. The suites inside it have no
+# target of their own here, since collections at every 97th allocation, or at every one in the
+# full mode, make each many times slower.
+gc-stress	7200	7200

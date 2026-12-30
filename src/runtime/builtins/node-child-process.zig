@@ -2465,8 +2465,32 @@ pub fn poll_child(rt: *Runtime, state: Value, record: Value) Thrown!bool {
             }
         }
         var exit: platform_module.ChildExit = .{ .exited = false, .code = 0, .signal = 0 };
-        const pid: i64 = @intFromFloat(field_number(rt, record, "pid"));
-        const waited = platform_module.child_wait(&rt.platform, pid, false, &exit);
+        var waited: i32 = 0;
+        if (field_bool(rt, record, "reaped")) {
+            // Reaped on an earlier step, whose read of the channel then found its end.
+            exit = .{
+                .exited = field_bool(rt, record, "reapedExited"),
+                .code = @intFromFloat(field_number(rt, record, "reapedCode")),
+                .signal = @intFromFloat(field_number(rt, record, "reapedSignal")),
+            };
+        } else {
+            const pid: i64 = @intFromFloat(field_number(rt, record, "pid"));
+            waited = platform_module.child_wait(&rt.platform, pid, false, &exit);
+            if (waited == 0 and ipc != undefined_value and !ipc_channel.is_closed(rt, ipc)) {
+                // A child that has exited has no end of the channel open, so the channel's end
+                // is there to read now even when the read above came before the child closed
+                // its end: read it, and when that ends the channel, give the exit on the next
+                // step, after 'disconnect', as node does when both are ready at once.
+                try ipc_channel.poll(rt, ipc);
+                if (ipc_channel.is_closed(rt, ipc)) {
+                    set_field_bool(rt, record, "reaped", true);
+                    set_field_bool(rt, record, "reapedExited", exit.exited);
+                    set_field_number(rt, record, "reapedCode", @floatFromInt(exit.code));
+                    set_field_number(rt, record, "reapedSignal", @floatFromInt(exit.signal));
+                    return true;
+                }
+            }
+        }
         if (waited == 0) {
             set_field_bool(rt, record, "exited", true);
             const killed = field_number(rt, record, "killedSignal");

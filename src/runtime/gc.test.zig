@@ -209,6 +209,7 @@ const collection_table = @import("collection-table.zig");
 const collections = @import("builtins/collections.zig");
 const function = @import("function.zig");
 const object_layout = @import("object-layout.zig");
+const object = @import("object.zig");
 const promise = @import("promise.zig");
 const value_array = @import("value-array.zig");
 
@@ -379,4 +380,57 @@ test "is_live counts non-cells and addresses outside the heap as live" {
     try testing.expect(gc.is_live(rt, test_runtime.number(1)));
     try testing.expect(gc.is_live(rt, value_module.from_pointer(value_module.tag_object, 0x10000)));
     gc.mark_without_tracing(0);
+}
+
+//
+// The words an object of any class has past the four every object has, for the test below.
+//
+const ClassWordsObject = extern struct {
+    object: object_layout.Object,
+    words: [12]u64,
+};
+
+//
+// Makes an object of `class`, rooted by `roots`, whose last word holds a string that nothing else
+// holds, for the test below. Kept apart from it so no frame of the test holds the string.
+//
+noinline fn object_holding_string(rt: *Runtime, class: object_layout.ObjectClass, roots: []Value, index: usize) void {
+    const made = object.allocate_object(rt, ClassWordsObject, class, value_module.null_value);
+    roots[index] = object_layout.value_of_object(@ptrCast(made));
+    made.words[made.words.len - 1] = test_runtime.text(rt, @tagName(class));
+}
+
+test "an object of every class keeps the values its own words hold through collections" {
+    //
+    // trace_object scans every word of an object past its first four, whatever its class, so a
+    // class's layout needs only its values to be values or heap addresses. This holds that for
+    // each class but the weak containers, which hold their words weakly and have tests of their
+    // own above: a string in an object's last word survives two collections.
+    //
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const classes = std.enums.values(object_layout.ObjectClass);
+    var storage: [classes.len]Value = @splat(value_module.undefined_value);
+    var roots: []Value = storage[0..];
+    runtime_state.root_values(rt, &roots);
+    defer runtime_state.unroot_values(rt, &roots);
+    for (classes, 0..) |class, index| {
+        switch (class) {
+            .weak_map, .weak_set, .weak_ref, .finalization_registry => continue,
+            else => object_holding_string(rt, class, roots, index),
+        }
+    }
+    collect_clean(rt);
+    collect_clean(rt);
+    for (classes, 0..) |class, index| {
+        switch (class) {
+            .weak_map, .weak_set, .weak_ref, .finalization_registry => continue,
+            else => {},
+        }
+        const made: *const ClassWordsObject = @ptrFromInt(roots[index] & value_module.payload_mask);
+        const held = made.words[made.words.len - 1];
+        try test_runtime.expect_text(rt, .{ .value = held }, @tagName(class));
+    }
 }

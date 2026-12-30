@@ -57,10 +57,14 @@ pub fn collect_garbage(rt: *Runtime) void {
     heap_module.sweep_heap(rt);
     rt.heap.collection_count += 1;
     rt.heap.collecting = false;
+    // The stress version of the runtime would collect again inside these, at their allocations.
+    const was_paused = rt.heap.stress_paused;
+    rt.heap.stress_paused = true;
     bind_cleanup_jobs(rt, first_cleanup_job, end_cleanup_job);
     if (rt.gc_hook) |hook| {
         hook(rt, false);
     }
+    rt.heap.stress_paused = was_paused;
 }
 
 //
