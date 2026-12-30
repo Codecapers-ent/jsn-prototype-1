@@ -970,7 +970,11 @@ pub fn append_table_keys(rt: *Runtime, object: Value, list: *KeyList, include_in
 }
 
 //
-// Appends the index keys of a property table to a list in ascending order.
+// Appends the index keys of a property table to a list in ascending order. The keys are sorted
+// with a heap sort, which is not stable, rather than std.mem.sort's block sort, which is: no two
+// index keys of one table are equal, so both give the same order, and the block sort held 14 KB
+// of code in every program, since a CommonJS module's start truncates an array and so lists its
+// keys (docs/tree-shaking.md).
 //
 pub fn append_index_keys(rt: *Runtime, table: u64, list: *KeyList) void {
     const used = property_table.header_of(table).used;
@@ -982,7 +986,7 @@ pub fn append_index_keys(rt: *Runtime, table: u64, list: *KeyList) void {
             append_key(rt, list, key);
         }
     }
-    std.mem.sort(Value, keys_of(list.*)[first_index..], {}, __append_table_keys_less);
+    std.sort.heap(Value, keys_of(list.*)[first_index..], {}, __append_table_keys_less);
 }
 
 //

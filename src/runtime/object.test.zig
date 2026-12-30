@@ -235,6 +235,24 @@ test "__append_table_keys_less orders index keys numerically" {
     try testing.expect(!object.__append_table_keys_less({}, object.index_key(10), object.index_key(2)));
 }
 
+test "own_property_keys lists index keys in ascending order whatever order they were added in" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const target = object.create_plain_object(rt);
+    const added = [_]u32{ 7, 3, 4294967294, 0, 12, 1, 9, 100, 2, 5 };
+    for (added) |index| {
+        object.define_property_with_attributes(rt, target, object.index_key(index), test_runtime.number(1), 0);
+    }
+    const keys = object.keys_of(try object.own_property_keys(rt, target));
+    const expected = [_]u32{ 0, 1, 2, 3, 5, 7, 9, 12, 100, 4294967294 };
+    try testing.expectEqual(expected.len, keys.len);
+    for (expected, keys) |index, key| {
+        try testing.expectEqual(object.index_key(index), key);
+    }
+}
+
 test "set_integrity_level fails when preventExtensions returns false" {
     var host: test_runtime.TestRuntime = undefined;
     host.init();
