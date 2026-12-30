@@ -35,6 +35,10 @@ The maintainer's rule, 23 December 2026: "Just make sure we ship one binary that
 
 The maintainer's rule: "What ever works in node, besides banned features, must work the same in jsn." Node v26 is the reference for everything jsn runs. Where node and the ECMAScript specification, or Test262, differ, jsn does what node does, even when that fails a conformance test that node fails too; only a feature this file bans is left out. Check each behaviour against node v26 itself, not against the specification alone.
 
+## Known faults are not tolerated
+
+The maintainer's rule, 30 December 2026: "Known faults are not tolerated."
+
 ## Whatever works in Bun's standard library works the same in jsn
 
 The maintainer's rule, 27 December 2026: "I want 100% compatibility with bun std lib as well. Not including dynamic code, deprecated or banned features." Bun's standard library is the `Bun` global, the `bun:*` modules and what Bun adds to the global object, `process` and `import.meta`, and Bun 1.4.5, which `scripts/install-bun.sh` pins, is its reference. For a name node has too, node stays the reference, as the section above says. The other rules here hold for Bun's API as for node's: port Bun's own source faithfully or use an unmodified library, leave out what Bun's type definitions mark `@deprecated`, and leave out what this file bans, such as `bun:ffi`, `Bun.build`, `Bun.Transpiler` and `ShadowRealm`. Leave out nothing else without the maintainer's acceptance. [docs/bun.md](docs/bun.md) explains the goal, and `scripts/check-compat-bun.sh` measures it.
