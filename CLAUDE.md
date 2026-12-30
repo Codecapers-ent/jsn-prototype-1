@@ -49,7 +49,7 @@ The maintainer's rules, 28 December 2026: "debug builds are the default and used
 
 ## No branches
 
-The maintainer's rule, 28 December 2026: "agents should not use branches unless instructed explicitly by the human." Work and push on main unless the maintainer explicitly asks for a branch.
+The maintainer's rule, 30 December 2026: "No other branches are allowed ever." Everything goes directly on main: commit and push to main only, never create or push another branch, and never open a pull request. This replaces the rule of 28 December 2026, which allowed a branch when the maintainer asked for one.
 
 ## Commit messages
 
