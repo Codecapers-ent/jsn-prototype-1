@@ -261,7 +261,7 @@ From the maintainer, for this project:
 1. Run `mise install`, which installs Zig and what-changed, the tools `mise.toml` pins.
 2. Install node v26.15.0 and put it on the PATH. The checklists and the conformance run compare against it.
 3. Run `zig build`.
-4. Leave the pre-commit hook off until the maintainer asks for it, as CLAUDE.md says. `scripts/install-hooks.sh` then turns it on. It needs the what-changed that `mise install` put on the PATH. Its first commit in a clone runs the build, the unit tests and the smoke tests, since none has passed there yet.
+4. Run `scripts/install-hooks.sh`, once in each clone, to turn on the pre-commit hook, which is on at the maintainer's word of 31 December 2026. It needs the what-changed that `mise install` put on the PATH. Its first commit in a clone runs the build, the unit tests and the smoke tests, since none has passed there yet.
 
 `scripts/check-completion.sh` runs the six checklists and prints the completion percentage with one command. The README points people to it, so keep it working when a checklist's script or arguments change.
 
