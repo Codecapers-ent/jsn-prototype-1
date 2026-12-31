@@ -71,7 +71,6 @@ These are not faults, so they are left out: what [scope.md](docs/scope.md#skippe
 - **Repeated capture groups on long input:** a pattern such as `/(ab)*/` can run out of stack and end the process. [regexp.md](docs/regexp.md#limits)
 - **Lookbehind with an unbounded repeat:** `(?<=^x*)` takes time that grows with the square of the input's length. [regexp.md](docs/regexp.md#limits)
 - **The `i` flag on wide ranges:** a class range of more than 16,384 characters ignores `i`. [regexp.md](docs/regexp.md#case-insensitive-matching)
-- **`Intl.Segmenter`:** it can't split Thai, Lao, Khmer, Myanmar, Chinese or Japanese text into words, so each run is one word. [intl.md](docs/intl.md)
 - **`Intl.DurationFormat`:** a string field from 2^63 to 2^64 is refused where node wraps it, and a digital duration whose milliseconds overflow prints other seconds than node's. [intl.md](docs/intl.md)
 - **`Temporal` calendars:** only `iso8601` works, and node's others, such as `gregory` and `japanese`, throw. [temporal.md](docs/temporal.md)
 - **`Temporal` and the `era` option:** used alone it writes the date too, and with a time field, or alone on a year-month, it throws, where node gives text. [temporal.md](docs/temporal.md)
@@ -80,7 +79,6 @@ These are not faults, so they are left out: what [scope.md](docs/scope.md#skippe
 - **`structuredClone` transfers:** only ArrayBuffers can be transferred, not a `MessagePort`, an `AbortSignal` or node's other transferable objects. [node-modules.md](docs/node-modules.md#globals), [abort.md](docs/abort.md#departure)
 - **`structuredClone` of a `Proxy`:** it can't tell the proxy from its target. [scope.md](docs/scope.md#node-globals)
 - **`ArrayBuffer.prototype.transfer`:** it doesn't refuse a buffer marked untransferable. [node-modules.md](docs/node-modules.md#globals)
-- **`navigator.language`:** always `en-US`, where node reads the system's locale. [node-modules.md](docs/node-modules.md#globals)
 - **`navigator.locks.query`:** it lists held locks in the order they were granted, where node's order is its hash table's. [node-modules.md](docs/node-modules.md#globals)
 
 ## Event loop
@@ -144,7 +142,7 @@ These are not faults, so they are left out: what [scope.md](docs/scope.md#skippe
 - **`SHARE_ENV`:** a worker doesn't share `process.env` with its parent. [node-worker.zig](src/runtime/builtins/node-worker.zig)
 - **`resourceLimits`:** passed on and reported, but not enforced. [worker-threads.md](docs/worker-threads.md#worker_threads-worker)
 - **`worker.getHeapSnapshot`, `startCpuProfile` and `startHeapProfile`:** reject with `ERR_NOT_IMPLEMENTED`. [node-worker.zig](src/runtime/builtins/node-worker.zig)
-- **`postMessageToThread`:** can't reach another worker's port, and its rejection comes before timers and immediates that node runs first. [node-modules.md](docs/node-modules.md#nodeworker_threads)
+- **`postMessageToThread`:** can't reach another worker's port. [node-modules.md](docs/node-modules.md#nodeworker_threads)
 - **Printing a `MessagePort` or `BroadcastChannel`:** node's own form for them is missing. [node-modules.md](docs/node-modules.md#globals)
 
 ## Networking
@@ -206,7 +204,6 @@ These come from jsn's own SQL engine, which the real SQLite is to replace.
 - **`%o` in `util.format`:** leaves out hidden properties such as `[length]`. [HANDOVER.md](docs/HANDOVER.md#known-problems)
 - **Symbol keys in `util.inspect`:** the handover says node prints `[Symbol(k)]` where jsn prints `Symbol(k)`, but the comment in the code says node v26 prints `Symbol(k)` too. Not confirmed. [HANDOVER.md](docs/HANDOVER.md#known-problems), [inspect.zig](src/runtime/inspect.zig)
 - **`util.styleText`:** never colours text for a stream, since jsn's standard streams are never a colour terminal. [scope.md](docs/scope.md#node-modules)
-- **`assert.ok` with no message:** the error says `assert.ok(value)` where node quotes the caller's own expression. The doc calls it a difference that is not accepted, though quoting needs source text, which CLAUDE.md bans. [node-modules.md](docs/node-modules.md)
 - **Deep equality of keys:** `util.isDeepStrictEqual` and `node:assert` lack node's checks for `Buffer`, `KeyObject` and `CryptoKey`. [node-comparisons.zig](src/runtime/builtins/node-comparisons.zig)
 - **`console.context()`:** the console it gives lists its methods in another order than node's. [node-modules.md](docs/node-modules.md#nodeconsole)
 - **Largest Buffer:** 4 GiB, where node allows 2^53 - 1 bytes. [node-modules.md](docs/node-modules.md)
@@ -214,7 +211,6 @@ These come from jsn's own SQL engine, which the real SQLite is to replace.
 - **`path.resolve("C:file")` on Windows:** uses the drive's root, where node uses the drive's own current folder. [node-modules.md](docs/node-modules.md#nodepath)
 - **International domain names:** some characters, such as ligatures, can give another label than node's. [url.md](docs/url.md#domains)
 - **`URLPattern`:** a regular expression node refuses can fail with the engine's error instead of node's. [url.md](docs/url.md#what-is-left-out)
-- **`module.registerHooks`:** the hooks are kept but never called. [node-module-hooks.zig](src/runtime/builtins/node-module-hooks.zig)
 - **`module.findPackageJSON`:** gives no "Did you mean to import" hint, and throws `ERR_NOT_IMPLEMENTED` for an empty specifier that reaches a package with `"exports"`. [node-modules.md](docs/node-modules.md)
 - **`node:trace_events`:** an enabled category records nothing and writes no file. [node-modules.md](docs/node-modules.md)
 - **`async_hooks` callbacks that throw:** the error is dropped, where node ends the program. [async-hooks.md](docs/async-hooks.md#differences-from-node)
@@ -243,7 +239,7 @@ These come from jsn's own SQL engine, which the real SQLite is to replace.
 
 ## Code that is not a faithful port
 
-CLAUDE.md allows only an unmodified library or a faithful port of the original, and these are neither. All are from [faithful-port-audit.md](docs/faithful-port-audit.md), which names the source each has to match. Its open entries for behaviour already listed above are not repeated.
+CLAUDE.md allows only an unmodified library or a faithful port of the original, and these are neither. All are from [faithful-port-audit.md](docs/faithful-port-audit.md), which names the source each has to match. Its open entries for behaviour already listed above, or for what is skipped on purpose, are left out.
 
 ### Whole files to translate again or replace
 
@@ -270,7 +266,6 @@ CLAUDE.md allows only an unmodified library or a faithful port of the original, 
 - **`node-stream.zig`:** `node:stream`.
 - **`inspect.zig`:** `util.inspect`.
 - **`ClonedAbortSignal` and the transfer methods in `node-abort.zig`:** `transferableAbortSignal` and `transferableAbortController` give ordinary ones.
-- **`report_uncaught` in `runtime.zig`:** an uncaught error is not printed as node prints it, so an unhandled `'error'` event lacks "Emitted 'error' event at".
 - **`node-crypto-core.zig`:** hand-written RIPEMD-160, AES-192 and AES modes, to be replaced by OpenSSL.
 - **`node-crypto-ec.zig`:** to be replaced by OpenSSL.
 - **`node-crypto-ec-curves.zig`:** to be replaced by OpenSSL.
@@ -307,7 +302,6 @@ Each count is of node's functions whose names the file doesn't have, out of all 
 - **`node-ipc-serdes.zig`:** 14 of 17.
 - **`node-dns.zig`:** 11 of 24.
 - **`node-messaging.zig`:** no count, and `createWorkerStdio` and `lazyMessageEvent` are among them.
-- **`node-module-hooks.zig`:** 11 of 12.
 - **`node-zlib-stream.zig`:** 10 of 43.
 - **`node-v8.zig`:** 8 of 38.
 - **`node-worker-threads.zig`:** 8 of 15.
