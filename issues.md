@@ -15,6 +15,11 @@ These are not faults, so they are left out: what jsn leaves out on purpose, whic
 - **Checks off on the Macs:** conformance, the five compatibility checklists and the completion figure don't run in CI on either Mac, because they ran past their time limits. The cause of the slowness is not known. [remaining-work.md](docs/remaining-work.md#checks-off-in-ci-on-windows-and-the-macs)
 - **Checks off on Windows:** the five compatibility checklists and the completion figure don't run in CI on Windows, for the same reason. [remaining-work.md](docs/remaining-work.md#checks-off-in-ci-on-windows-and-the-macs)
 - **Unit tests slow on the Apple silicon Mac:** they take 19 to 23 minutes there and a slow machine has taken longer, against about 5 on Linux. CI stops them at the limit of their step. [test-aarch64-macos.yaml](.github/workflows/test-aarch64-macos.yaml)
+- **Unit tests that reach outside their process:** 29 test files use real sockets, processes or files of the machine, where a unit test should use a mock. The list comes from reading the tests, on 31 December 2026. None of them contacts an internet host.
+  - Real sockets, on the loopback address or in Unix socket pairs: `node-net.test.zig`, `node-http.test.zig`, `node-http2-binding.test.zig`, `node-http2-server.test.zig`, `node-http2-session.test.zig`, `node-undici.test.zig`, `node-websocket.test.zig`, `node-fetch-index.test.zig`, `node-dgram.test.zig`, `node-udp-wrap.test.zig`, `node-ipc-channel.test.zig`, `node-worker.test.zig`, `platform.test.zig`, `platform-linux.test.zig` and `platform-linux-datagram.test.zig`.
+  - Real processes, started or forked: `measure.test.zig`, `x86-64-backend.test.zig`, `aarch64-backend.test.zig`, `platform.test.zig`, `platform-macos-network.test.zig` and `node-worker.test.zig`.
+  - Real files, most of them in temporary folders: `main.test.zig`, `measure.test.zig`, `platform.test.zig`, `exports-elements.test.zig`, `node-fs.test.zig`, `node-package-json.test.zig`, `node-globals-process.test.zig`, `node-v8.test.zig`, `node-zip.test.zig`, `node-sqlite.test.zig` and `node-http2-stream.test.zig`.
+  - The system's own files, such as those in `/proc`: `executable.test.zig`, `platform-linux.test.zig` and `node-fetch-index.test.zig`.
 
 ## Compiler and modules
 
