@@ -11,7 +11,7 @@ jsn uses [what-changed](https://github.com/ashleydavis/what-changed) to run, bef
 | `.what-changed/` | The tool's hash cache and the baseline of each target, local to the clone and in `.gitignore`. |
 | [scripts/test-everything.sh](../scripts/test-everything.md) | The "test everything" script of what-changed's guide: runs `compile`, `unit-tests` and `smoke-tests` when `what-changed targets` prints them, in parallel and failing fast, or all three with `--force`, runs any other target when `--only` names it, and with `--plan` prints them and runs nothing. It records no baseline itself. |
 | [scripts/baseline-lib.sh](../scripts/baseline-lib.sh) | `record_baseline`, which each target's own command calls as its last step: the suite's script, or [scripts/build.sh](../scripts/build.sh) for `compile`. It runs `what-changed baseline capture <target>` only after the whole suite passed, so a pass is recorded however the command was started, by hand, by the script or by the hook. |
-| `.githooks/pre-commit` | Runs `test-everything.sh` (through `mise exec` when mise is installed) and refuses the commit when it fails. |
+| `.githooks/pre-commit` | Runs `test-everything.sh` (through `mise exec` when mise is installed) and refuses the commit when it fails. A commit that holds only Markdown and workflow files runs nothing. |
 | `.githooks/commit-msg` | Refuses a commit that changes `src/runtime/graph.zon` without a `Graph: <part>: ...` line in its message for each part it changes ([runtime-graph.md](runtime-graph.md)). |
 | [scripts/install-hooks.sh](../scripts/install-hooks.md) | Links both hooks into the clone's hooks directory, once per clone, with no change to git's configuration. |
 
@@ -42,7 +42,11 @@ A local run, the hook's included, runs `compile`, `unit-tests` and `smoke-tests`
 | `compat-esm`, `compat-stdlib`, `compat-node`, `compat-typescript` | `src`, their checks and scripts | the compatibility checklists, which never fail on a failed check |
 | `conformance` | `src`, its script | the JavaScript conformance checklist, which `test-everything.sh` runs only with `--ci` or `--only conformance`, so the hook leaves it out and CI runs it |
 
-Every target also watches `build.zig`, `build.zig.zon`, `mise.toml`, `scripts/baseline-lib.sh` and `scripts/build.sh`. A change to the workflows, `what-changed.yaml` or Markdown runs no target, so the hook takes seconds for it. CI's Windows unit tests run in the `unit-tests` target on a Windows machine; jsn has no local way to run them on another system.
+Every target also watches `build.zig`, `build.zig.zon`, `mise.toml`, `scripts/baseline-lib.sh` and `scripts/build.sh`. A change to the workflows, `what-changed.yaml` or Markdown runs no target, so the hook takes seconds for it.
+
+what-changed compares the files in the clone with the last passing run, whatever the commit holds. So the hook looks at the commit first: when every file in it is Markdown or in `.github/workflows/`, the hook ends before it asks what-changed, even where source files differ from the last passing run. It records no baseline then, so those source files are tested at the next commit that holds any other file.
+
+CI's Windows unit tests run in the `unit-tests` target on a Windows machine; jsn has no local way to run them on another system.
 
 ## Where it differs from what-changed's guide
 

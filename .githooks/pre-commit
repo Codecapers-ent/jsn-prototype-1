@@ -2,15 +2,39 @@
 #
 # Refuses a commit whose tests do not pass: runs scripts/test-everything.sh, which runs the build,
 # the unit tests and the smoke tests, each when a file it watches changed since it last passed, as
-# what-changed decides. The test workflows run every other test after the push. A change none of
-# them watches, such as documentation alone, runs nothing. It changes and
-# stages nothing. scripts/install-hooks.sh enables it in a clone, and docs/what-changed.md
-# explains it. Named without an extension because git only runs hooks by their exact names.
+# what-changed decides. The test workflows run every other test after the push. A commit that holds
+# only Markdown and workflow files runs nothing, whatever else differs from the last passing run.
+# It changes and stages nothing. scripts/install-hooks.sh enables it in a clone, and
+# docs/what-changed.md explains it. Named without an extension because git only runs hooks by
+# their exact names.
 #
 
 set -uo pipefail
 
 repository_root="$(git rev-parse --show-toplevel)"
+
+#
+# Whether the commit holds only Markdown and workflow files, which no local test reads. Asked
+# while git's own index is still named below, because "git commit <files>" commits from an index
+# of its own. A moved file counts under both names. No baseline is recorded for a commit that runs
+# nothing, so code that is not tested yet is tested at the commit that holds it.
+#
+holds_only_documents() {
+  local file files
+  files=$(git -c core.quotePath=false diff --cached --name-only --no-renames) || return 1
+  [ -n "$files" ] || return 1
+  while IFS= read -r file; do
+    case "$file" in
+      *.md | .github/workflows/*) ;;
+      *) return 1 ;;
+    esac
+  done <<< "$files"
+}
+
+if holds_only_documents; then
+  echo "Nothing to test: this commit holds only Markdown and workflow files."
+  exit 0
+fi
 
 #
 # Git exports these to hooks; a test that runs git in a scratch repository would otherwise act
