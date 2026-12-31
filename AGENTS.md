@@ -6,7 +6,7 @@ Keep `CLAUDE.md` and `AGENTS.md` in sync: update the other file in the same edit
 
 The maintainer's rule, 31 December 2026: "the agent only updates this file when requested by the human. The agent must not update this file without a request."
 
-A new rule from the maintainer is that request, 31 December 2026: "Rules already go in claude.md. Where else would you store a rule? Update so you don't forget."
+Something becomes a rule in this file only when the maintainer says it is a rule, 31 December 2026: "Rules already go in claude.md." and "I have to say it's a rule. You don't decide on rules."
 
 ## Follow the maintainer's global rules
 
