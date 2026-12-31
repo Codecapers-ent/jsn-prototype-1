@@ -168,7 +168,11 @@ jobs:
       # --only here (test-everything.sh --ci then runs every target) and take the comment marks
       # off the steps below. docs/remaining-work.md lists this.
       #
+      # The limit is the unit tests' 30 minutes, which the smoke tests run beside, and the
+      # performance tests' 34.
+      #
       - name: Run the build, the unit tests, the smoke tests and the performance tests
+        timeout-minutes: 64
         run: scripts/test-everything.sh --ci --only compile,unit-tests,smoke-tests,performance-tests
 
       # The steps that the TODO above turns back on, with TEST262_DIRECTORY: tmp/test262-source

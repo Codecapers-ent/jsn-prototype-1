@@ -134,7 +134,7 @@ compat_has_line() {
 # processes as it can: the folders and names come from the shell's own expansions, each run
 # changes into its folder without a subshell, and a marker program's PASS is found by the shell,
 # since starting a process takes far longer on Windows and macOS, where the TypeScript checklist's
-# 2,377 programs ran past its target time on 29 December 2026 while each started about 22.
+# 2,377 programs ran past its time limit on 29 December 2026 while each started about 22.
 #
 compat_run_one_job() {
   local index=$1 mode=$2 category=$3 name=$4 entry=$5 expected=$6

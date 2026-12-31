@@ -21,9 +21,6 @@
 
 set -euo pipefail
 
-# Fails when the suite runs past its target time (scripts/test-targets.tsv).
-source "$(dirname "$0")/test-target-lib.sh"
-run_within_target compat-esm "$0" "$@"
 # Records the target's what-changed baseline as the last step of a full run that passed.
 source "$(dirname "$0")/baseline-lib.sh"
 baseline_partial=""

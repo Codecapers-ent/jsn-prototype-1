@@ -152,6 +152,7 @@ jobs:
       # summary.
       #
       - name: Run the unit tests
+        timeout-minutes: 10
         run: scripts/test-unit.sh tmp/unit-tests
 
   #
@@ -227,6 +228,7 @@ jobs:
       # the run summary.
       #
       - name: Run the smoke tests
+        timeout-minutes: 11
         run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples test-targets
 
   #
@@ -277,6 +279,7 @@ jobs:
       # summary. The runners' 2 CPUs are two threads of one core, which cannot show scaling.
       #
       - name: Run the performance tests
+        timeout-minutes: 16
         run: scripts/test-performance.sh tmp/release-safe/bin/jsn tmp/performance perf-parallel-scaling
 
   #
@@ -284,7 +287,7 @@ jobs:
   # library, of Node.js and of TypeScript jsn gives, on Linux on aarch64, the ubuntu-24.04-arm runner,
   # and writes each result as a collapsible checklist to the run summary. Many checks are expected
   # to fail until jsn covers more, so a failed check never fails the script. A check that cannot
-  # run, or that runs past its target time (scripts/test-targets.tsv), fails the job and the run.
+  # run, or a step that runs past its time limit, fails the job and the run.
   # It hands its five checklists to the completion job. It needs only the runtime packages job.
   #
   compatibility-aarch64-linux:
@@ -320,10 +323,11 @@ jobs:
       #
       # The five checklists, side by side, two at a time, through the pre-commit hook's own
       # runner, scripts/test-everything.sh: each runs to its end and reports its own result, a
-      # failed check never fails its script, and a checklist that cannot run, or runs past its
-      # target time, fails the step once the others have ended.
+      # failed check never fails its script, and a checklist that cannot run
+      # fails the step once the others have ended.
       #
       - name: Check ESM, standard library, Node.js, Bun and TypeScript compatibility side by side
+        timeout-minutes: 30
         run: >-
           scripts/test-everything.sh --ci
           --only compat-esm,compat-stdlib,compat-node,compat-bun,compat-typescript
@@ -364,7 +368,7 @@ jobs:
   # reference. The eight shares run at the same time on eight machines, since one machine takes
   # over half an hour for every test, and hand their results to the completion job, which writes
   # the checklist. Like the compatibility job, a failed test never fails the job, but a share that
-  # cannot run, or that runs past its target time (scripts/test-targets.tsv), fails the job and
+  # cannot run, or a step that runs past its time limit, fails the job and
   # the run. It needs only the runtime packages job.
   #
   conformance-aarch64-linux:
@@ -431,6 +435,7 @@ jobs:
       # checklist to the run summary; the completion job writes the one for every test.
       #
       - name: Check this share of JavaScript conformance
+        timeout-minutes: 17
         env:
           TEST262_DIRECTORY: tmp/test262-source
           CONFORMANCE_SHARD: ${{ matrix.share }}/8

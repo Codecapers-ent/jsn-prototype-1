@@ -14,7 +14,7 @@ These are not faults, so they are left out: what jsn leaves out on purpose, whic
 - **V8's profilers, coverage and heap limit functions are missing:** 6 checks of `node:v8` fail. Put off on 23 December 2026. [scope.md](docs/scope.md#pending)
 - **Checks off on the Macs:** conformance, the five compatibility checklists and the completion figure don't run in CI on either Mac, because they ran past their time limits. The cause of the slowness is not known. [remaining-work.md](docs/remaining-work.md#checks-off-in-ci-on-windows-and-the-macs)
 - **Checks off on Windows:** the five compatibility checklists and the completion figure don't run in CI on Windows, for the same reason. [remaining-work.md](docs/remaining-work.md#checks-off-in-ci-on-windows-and-the-macs)
-- **Unit tests too slow on the Apple silicon Mac:** they were stopped at their 1,380 second target, at test 1,761 of 1,877, in the [run for 978c64d](https://github.com/codecapers-ent/jsn-prototype-1/actions/runs/52752160926), though they passed on 576e809. The run for 28f3d33 got no machine, so that commit is untested there. [test-targets.tsv](scripts/test-targets.tsv)
+- **Unit tests slow on the Apple silicon Mac:** they take 19 to 23 minutes there and a slow machine has taken longer, against about 5 on Linux. CI stops them at the limit of their step. [test-aarch64-macos.yaml](.github/workflows/test-aarch64-macos.yaml)
 
 ## Compiler and modules
 

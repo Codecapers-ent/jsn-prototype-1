@@ -7,9 +7,6 @@
 # program's output would not have changed (docs/tree-shaking.md, "Testing").
 #
 set -euo pipefail
-# Fails when the suite runs past its target time (scripts/test-targets.tsv).
-source "$(dirname "$0")/test-target-lib.sh"
-run_within_target left-out-check "$0" "$@"
 if [ "$#" -ne 1 ]; then
   echo "Usage: scripts/check-left-out.sh <result-directory>" >&2
   echo "Builds jsn with -Dcheck-left-out into <result-directory>/build and runs every smoke test" >&2

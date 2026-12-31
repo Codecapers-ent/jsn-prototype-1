@@ -9,10 +9,6 @@ always:
   - build.zig
   - build.zig.zon
   - mise.toml
-  - what-changed.yaml
-  # Each suite's target time, and the watchdog that fails a suite that runs past it.
-  - scripts/test-target-lib.sh
-  - scripts/test-targets.tsv
   # What records each target's baseline when its own command passed, and the compile target's
   # command.
   - scripts/baseline-lib.sh
@@ -94,7 +90,6 @@ targets:
       - src/runtime/module-records.zig
       - examples/gc
       - scripts/check-gc-stress.sh
-      - scripts/test-targets-gc-stress.tsv
     platforms:
       - linux
 

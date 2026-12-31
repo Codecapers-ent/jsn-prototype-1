@@ -17,7 +17,7 @@ GC_STRESS_INTERVAL=1 scripts/check-gc-stress.sh tmp/gc-stress
 
 - **Smoke tests.** Every smoke test runs with the stress build, each run with up to `JSN_SMOKE_TIME_LIMIT` seconds (default 900).
 - **Conformance.** The share runs with the stress build and with `zig-out/bin/jsn`, which the script builds with plain `zig build` first, each test with up to `TEST262_TIMEOUT` seconds (default 300). A test that passes with the normal build and not the stress build fails the check, and `conformance-differences.txt` lists them.
-- **Time.** The check as a whole has its target in `scripts/test-targets-gc-stress.tsv`, which the suites inside it read in place of `scripts/test-targets.tsv`.
+- **Time.** CI's stress job stops at 120 minutes, its `timeout-minutes` in [the Linux x86_64 workflow](../.github/workflows/test-x86_64-linux.yaml).
 - **How often it collects.** `GC_STRESS_INTERVAL=<n>` sets `n`, the allocations from one collection to the next. The default, 97, is the fast mode: thousands of times more collections than the normal build, which waits for 8 MiB, while a smoke test takes minutes, not hours. 97 is prime, so the collections don't fall in step with a program's own pattern of allocations. `1`, the full mode, collects before every allocation, so no value can live unreached even for one allocation, but an Express app or `examples/gc/holds-values.js` then takes more than an hour. Nothing else changes between the two, so either mode needs only the setting.
 
 It prints `PASS` or `FAIL` for each part and exits with code 1 when either failed. [garbage-collection.md](../docs/garbage-collection.md#testing-the-collector) explains the stress build.

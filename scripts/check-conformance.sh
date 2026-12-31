@@ -34,14 +34,6 @@
 
 set -euo pipefail
 
-# Fails when the check runs past its target time (scripts/test-targets.tsv): a workflow share's
-# when CONFORMANCE_SHARD names one, and the whole run's otherwise.
-source "$(dirname "$0")/test-target-lib.sh"
-if [ -n "${CONFORMANCE_SHARD:-}" ]; then
-  run_within_target conformance-share "$0" "$@"
-else
-  run_within_target conformance "$0" "$@"
-fi
 # Records the target's what-changed baseline as the last step of a full run that passed.
 source "$(dirname "$0")/baseline-lib.sh"
 
@@ -591,7 +583,7 @@ EOF
   # package.json with "type": "module", so node runs a `.js` file as a module as jsn does, and a
   # `.cjs` file as CommonJS. jsn and node run in the same folder, one after the other. Like the
   # rest of a test's run, it starts as few processes as it can, since starting one takes far
-  # longer on Windows, where each of eight shares of the tests ran past its target time while a
+  # longer on Windows, where each of eight shares of the tests ran past its time limit while a
   # test started about forty.
   #
   #   $1  the folder

@@ -13,9 +13,9 @@
 # one, and returns what-changed's exit code; returns 0 after saying why when it records nothing.
 # `compiler` is the jsn the suite ran, or empty for a suite that builds its own binaries, and
 # `partial`, when given, says how this run checked less than the hook does, such as an example
-# left out or a lower coverage minimum. A full run is one with no `partial`, outside CI, with the
-# target times of scripts/test-targets.tsv and with this repository's own build of jsn, which a
-# build that changes nothing shows is up to date with the source.
+# left out or a lower coverage minimum. A full run is one with no `partial`, outside CI and with
+# this repository's own build of jsn, which a build that changes nothing shows is up to date with
+# the source.
 #
 record_baseline() {
   local target=$1 compiler=${2:-} partial=${3:-}
@@ -27,11 +27,7 @@ record_baseline() {
     return 0
   fi
   if [ "${CI:-}" = "true" ]; then
-    echo "$not: CI holds suites to its own target times, not the hook's."
-    return 0
-  fi
-  if [ -n "${JSN_TEST_TARGETS_FILE:-}" ]; then
-    echo "$not: the run used another file of target times."
+    echo "$not: the run is in CI, which keeps no baselines."
     return 0
   fi
   if ! command -v what-changed > /dev/null 2>&1; then

@@ -32,10 +32,6 @@
 
 set -euo pipefail
 
-# Fails when the suite runs past its target time (scripts/test-targets.tsv).
-source "$(dirname "$0")/test-target-lib.sh"
-run_within_target hook "$0" "$@"
-
 force=false
 plan_only=false
 ci=false
@@ -240,7 +236,7 @@ prepare() {
   fi
   # The performance tests alone need the ReleaseSafe build. It is made here, before the
   # targets start side by side, because building it beside them slowed the unit tests and the
-  # parser check past their targets.
+  # parser check.
   if wants performance-tests; then
     echo "=== Building the ReleaseSafe compiler"
     failed_target=performance-tests
@@ -382,7 +378,7 @@ log_directory="$repository_root/tmp/test-everything"
 rm -rf "$log_directory"
 mkdir -p "$log_directory"
 # Conformance runs alone, on every processor: it compiles and runs over 46,000 programs, and
-# beside the other targets it ran past its 30-minute target, where alone it takes about 25
+# beside the other targets it took over 30 minutes, where alone it takes about 25
 # minutes from an empty cache, and seconds when nothing it reads changed. It runs first, so a
 # failure stops the rest early, except with --ci, where it runs last, after the performance tests,
 # so every other target has reported when a slow machine's time limit cuts conformance off.

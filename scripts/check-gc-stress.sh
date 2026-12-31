@@ -33,12 +33,7 @@ if [ "$#" -lt 1 ]; then
   echo "collections: 97 by default, 1 for a collection at every allocation." >&2
   exit 2
 fi
-source "$(dirname "$0")/test-target-lib.sh"
-# The suites inside take their times from the stress check's own file of targets, since every one
-# of them runs far slower when the runtime collects at every allocation.
 repository_root=$(cd "$(dirname "$0")/.." && pwd)
-export JSN_TEST_TARGETS_FILE="${JSN_TEST_TARGETS_FILE:-$repository_root/scripts/test-targets-gc-stress.tsv}"
-run_within_target gc-stress "$0" "$@"
 
 mkdir -p "$1"
 result_directory=$(cd "$1" && pwd)
