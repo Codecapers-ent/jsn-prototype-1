@@ -246,7 +246,7 @@ Node is the only reference: the smoke tests read no stored output, except the tw
 | `scripts/check-compat-bun.sh zig-out/bin/jsn tmp/compat-bun` | Checks how much of [Bun's standard library](docs/bun.md) jsn gives, against Bun 1.4.5's own type definitions and `compat/bun`, as a checklist. A failed check never fails it. |
 | `scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript` | Checks how much of TypeScript jsn gives, against the TypeScript Handbook's chapters in `compat/typescript` and TypeScript's conformance tests, as a checklist. A failed check never fails it. |
 
-[docs/testing.md](docs/testing.md) explains every kind of test and how to add one. Each script has a `.md` file beside it with its arguments. The [test workflows](docs/workflows/test-compiler.md), one for each platform, run the unit, smoke and performance tests on every platform, and the coverage check, on every push to `main` and on pull requests.
+[docs/testing.md](docs/testing.md) explains every kind of test and how to add one. Each script has a `.md` file beside it with its arguments. The [test workflows](docs/workflows/test-compiler.md), one for each platform, run the unit, smoke and performance tests on every platform, and the coverage check, on every push to `main` and on pull requests, but not on one that changes only documentation.
 
 ## Layout
 

@@ -12,6 +12,7 @@
 # packages, since a job cannot depend on a job of another workflow. It only reads the repository and
 # changes nothing. It runs on every push to main and to claude/project-thread-yrsdjz, on pull
 # requests that change the compiler, its examples or its tests, and by hand from the Actions tab.
+# A push or a pull request that changes only documentation, .md files, does not start it.
 # docs/workflows/test-compiler.md describes the five workflows.
 #
 name: Test x86_64-linux
@@ -21,6 +22,10 @@ on:
     branches:
       - main
       - claude/project-thread-yrsdjz
+    # A push whose every changed file is documentation starts nothing. One that changes any other
+    # file too runs everything.
+    paths-ignore:
+      - "**/*.md"
   pull_request:
     paths:
       - "src/**"
@@ -31,6 +36,8 @@ on:
       - "build.zig.zon"
       - "mise.toml"
       - ".github/workflows/test-x86_64-linux.yaml"
+      # Documentation in those folders does not count.
+      - "!**/*.md"
   workflow_dispatch:
 
 permissions:
