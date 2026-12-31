@@ -199,6 +199,10 @@ The performance tests, and the ReleaseSafe build that only they use, are left ou
 
 The maintainer's rule, 31 December 2026: "You may start your next task (same repo) while CI is running. If CI fails though you must stash the work in progress and focus on fixing CI. Only when CI is fully passing can you unstash and resume that next task."
 
+## Don't check GitHub frequently
+
+The maintainer's rule, 31 December 2026: "if the agent checks github frequently, the agent gets rate limited, severely limiting their ability to work."
+
 ## One build per push
 
 The maintainer's rule, 30 December 2026: "No second builds ever." A local run builds jsn once, the debug build, and every test of the run uses that build: `scripts/test-everything.sh` makes it before its targets start and no target builds again. Locally, make no ReleaseSafe build and no stress build; CI's performance and stress jobs make their own. Don't add a step that builds jsn a second time, and when a bug can only be chased with another build, ask the maintainer first.
