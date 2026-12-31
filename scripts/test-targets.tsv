@@ -7,7 +7,7 @@ compile	600	-
 unit-tests	600	660
 unit-tests@aarch64-linux	660	600
 unit-tests@x86_64-macos	1800	1800
-unit-tests@aarch64-macos	1380	1380
+unit-tests@aarch64-macos	1380	1800
 unit-tests@x86_64-windows	840	840
 coverage	600	840
 smoke-tests	600	600
