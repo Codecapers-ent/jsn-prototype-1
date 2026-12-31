@@ -6,6 +6,23 @@ Keep `CLAUDE.md` and `AGENTS.md` in sync: update the other file in the same edit
 
 The maintainer's rule, 31 December 2026: "the agent only updates this file when requested by the human. The agent must not update this file without a request."
 
+A new rule from the maintainer is that request, 31 December 2026: "Rules already go in claude.md. Where else would you store a rule? Update so you don't forget."
+
+## Follow the maintainer's global rules
+
+The maintainer's rule, 31 December 2026: "add a reference to it from claude.md so I know you will follow the rules from now on. Prior to commit you must check that your changes follow the rules." The rules are in the maintainer's [agent-config](https://github.com/ashleydavis/agent-config) repository.
+
+- At the start of every task, read its [CLAUDE.md](https://github.com/ashleydavis/agent-config/blob/HEAD/home/.claude/CLAUDE.md) and the rule files it lists for that kind of work. Follow them.
+- Before every commit, check the changes and the commit message against them.
+
+## Estimate and time every task
+
+The maintainer's rules, 31 December 2026: "For every task I ask you measure the duration from start to push and tell me at the end of the task. As you collect these numbers in a local file you can use them to give me time estimates for each new task." and "Any task you do comes with an estimate at the start."
+
+- At the start of a task, give the maintainer an estimate based on the times in the file.
+- At the end, add the time from start to push to the file and report it to the maintainer.
+- The file is `/mnt/project-files/jsn-task-times.tsv`, kept outside the repository.
+
 ## No dynamically compiled code
 
 jsn compiles every program ahead of time, and it must never compile or run code from a string at run time. That rules out `eval`, `Function` and `new Function` with code strings, the `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction` constructors, and any other way to turn text into code while a program runs. Each of these must stay an error: a compile error where jsn can see it, otherwise an `EvalError` when it runs. `Function()` with no arguments compiles nothing and may keep working. Don't add an interpreter, a JIT or anything else that would make these work, and leave their compatibility checks out instead of fixing them (see `docs/scope.md`). The same goes for the parts such a feature would need: the runtime holds no parser or lowering for source text, never writes machine code into memory or makes memory executable, and the executables import no function for it, such as `pthread_jit_write_protect_np` or `FlushInstructionCache`. Don't add them back, even unused.
@@ -74,6 +91,10 @@ The maintainer's rule, 30 December 2026: "Making patch files is banned." Never m
 ## Commit messages
 
 Title every commit by what it changes, like "Bound the parameters of a generator or async generator at its call". Never put a batch name or number in a commit message.
+
+## One commit and push for stacked edits
+
+The maintainer's rule, 31 December 2026: "when multiple edits like that are stacked up you Merge them into one commit/push."
 
 ## No compiler code in a generated binary
 
