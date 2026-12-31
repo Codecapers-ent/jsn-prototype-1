@@ -2074,12 +2074,20 @@ const test_failures = [_]linker.LinkFailure{
         .message = "lib/unlinked.js:1:10: The requested module does not provide an export with " ++
             "this name.",
     },
+    .{
+        .path = "lib/refused.ts",
+        .kind = .attributes,
+        .message = "\x0b\x00\x00\x00/value.json",
+        .loaded_modules = &.{0},
+        .import_type = "css",
+    },
 };
 
 //
 // Checks that link_program gives each module that cannot run a ModuleInfo record after the
-// modules, with no code, its failure flag, its path and its message, counts them in the program's
-// module count, and lists each address field of theirs in the relocation table on macOS.
+// modules, with no code, its failure flag, its path, its message, the modules loaded before it
+// failed and its `type` import attribute, counts them in the program's module count, and lists
+// each address field of theirs in the relocation table on macOS.
 //
 test "link_program writes a record for each module that cannot run" {
     const gpa = testing.allocator;
@@ -2103,10 +2111,10 @@ test "link_program writes a record for each module that cannot run" {
         defer gpa.free(bytes);
 
         const info = bytes[layout.data_offset + layout.program_info_offset ..];
-        try testing.expectEqual(@as(u64, 3), std.mem.readInt(u64, info[0..8], .little));
+        try testing.expectEqual(@as(u64, 1 + test_failures.len), std.mem.readInt(u64, info[0..8], .little));
         for (test_failures, 1..) |failure, index| {
             const record = info[linker.program_info_size + index * linker.module_info_size ..];
-            var words: [12]u64 = undefined;
+            var words: [14]u64 = undefined;
             for (&words, 0..) |*word, field| {
                 word.* = std.mem.readInt(u64, record[field * 8 ..][0..8], .little);
             }
@@ -2116,8 +2124,22 @@ test "link_program writes a record for each module that cannot run" {
             const path_offset = words[3] - layout.base;
             try testing.expectEqual(@as(u64, failure.path.len), words[4]);
             try testing.expectEqualStrings(failure.path, bytes[path_offset..][0..failure.path.len]);
-            try testing.expectEqual(@as(u64, 0), words[6]);
+            const loaded_offset = words[5] - layout.base;
+            try testing.expectEqual(@as(u64, 0), loaded_offset % 8);
+            try testing.expectEqual(@as(u64, failure.loaded_modules.len), words[6]);
+            for (failure.loaded_modules, 0..) |loaded, position| {
+                const entry = bytes[loaded_offset + position * 8 ..][0..8];
+                try testing.expectEqual(@as(u64, loaded), std.mem.readInt(u64, entry, .little));
+            }
             try testing.expectEqual(@as(u64, 0), words[9]);
+            const import_type = failure.import_type orelse "";
+            try testing.expectEqual(@as(u64, import_type.len), words[13]);
+            if (failure.import_type == null) {
+                try testing.expectEqual(@as(u64, 0), words[12]);
+            } else {
+                const type_offset = words[12] - layout.base;
+                try testing.expectEqualStrings(import_type, bytes[type_offset..][0..import_type.len]);
+            }
             const message_offset = words[10] - layout.base;
             try testing.expectEqual(@as(u64, failure.message.len), words[11]);
             try testing.expectEqualStrings(
@@ -2126,7 +2148,7 @@ test "link_program writes a record for each module that cannot run" {
             );
         }
         const exports_address = layout.base + layout.data_offset + layout.program_info_offset +
-            linker.program_info_size + 3 * linker.module_info_size;
+            linker.program_info_size + (1 + test_failures.len) * linker.module_info_size;
         const entry_record = info[linker.program_info_size..];
         try testing.expectEqual(
             exports_address,
@@ -2140,7 +2162,7 @@ test "link_program writes a record for each module that cannot run" {
                 data_count += module.module_code.data_relocations.len;
             }
             try testing.expectEqual(
-                2 + 5 + 4 * test_failures.len + export_count + runtime_count + data_count,
+                2 + 5 + 4 * test_failures.len + 1 + export_count + runtime_count + data_count,
                 layout.relocation_count,
             );
         }
@@ -2157,10 +2179,13 @@ test "failures_rodata_size and failure_flag describe the modules that cannot run
     for (test_failures) |failure| {
         expected += failure.path.len + failure.message.len;
     }
+    // The attributes failure holds one loaded module's index and the type css.
+    expected += 8 + 3;
     try testing.expectEqual(expected, linker.failures_rodata_size(&test_failures));
     try testing.expectEqual(linker.module_flag_failed_resolution, linker.failure_flag(.resolution));
     try testing.expectEqual(linker.module_flag_failed_syntax, linker.failure_flag(.syntax));
     try testing.expectEqual(linker.module_flag_failed_link, linker.failure_flag(.link));
+    try testing.expectEqual(linker.module_flag_failed_attributes, linker.failure_flag(.attributes));
 }
 
 test "position_at finds the source position of the code at an offset" {

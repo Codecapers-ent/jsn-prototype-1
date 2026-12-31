@@ -31,6 +31,7 @@ const macho_code_signature = @import("lib/macho-code-signature.zig");
 const macho_file = @import("lib/macho-file.zig");
 const measure = @import("measure.zig");
 const module_linker = @import("lib/module-linker.zig");
+const module_resolver = @import("lib/module-resolver.zig");
 const node_modules = @import("lib/node-modules.zig");
 const os_imports = @import("lib/os-imports.zig");
 const parse_classes = @import("lib/parse-classes.zig");
@@ -207,7 +208,7 @@ pub fn run(
         return 2;
     };
 
-    const disk_file_opener: RunDiskFileOpener = .{
+    var disk_file_opener: RunDiskFileOpener = .{
         .io = io,
         .directory = directory,
     };
@@ -248,6 +249,7 @@ pub fn run(
 
     var base_buffer: [std.fs.max_path_bytes]u8 = undefined;
     const base_directory = base_directory_of(io, directory, &base_buffer);
+    disk_file_opener.base_directory = base_directory;
 
     var executable_file: RunExecutableFile = .{
         .io = io,
@@ -265,6 +267,7 @@ pub fn run(
             .context = &disk_file_opener,
             .open_file = __run_open_file_callback,
             .close_file = __run_close_file_callback,
+            .real_path = __run_real_path_callback,
         },
         .{
             .parallel = run_arguments.parallel,
@@ -711,6 +714,11 @@ pub const RunDiskFileOpener = struct {
     // The directory the paths are relative to.
     //
     directory: std.Io.Dir,
+
+    //
+    // The absolute path of the directory, or null when it is not known.
+    //
+    base_directory: ?[]const u8 = null,
 };
 
 //
@@ -755,6 +763,93 @@ pub fn __run_open_file_callback(
     };
     open_file.reader = open_file.file.reader(io, buffer);
     return &open_file.reader.interface;
+}
+
+//
+// Returns the path of the file the symbolic links in `path` lead to, for the compiler, through the
+// RunDiskFileOpener `context` points at: an absolute path for an absolute one, and otherwise a path
+// relative to its directory. Returns null when `path` goes through no link, nothing is there, or
+// the directory's own path is not known. The caller owns the result.
+//
+pub fn __run_real_path_callback(
+    context: *const anyopaque,
+    gpa: Allocator,
+    path: []const u8,
+) Allocator.Error!?[]u8 {
+    assert(path.len > 0);
+
+    const disk_file_opener: *const RunDiskFileOpener = @ptrCast(@alignCast(context));
+    const base_directory = disk_file_opener.base_directory orelse return null;
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const windows = module_resolver.on_windows;
+    const absolute = try module_resolver.resolve_path(gpa, windows, base_directory, path);
+    defer gpa.free(absolute);
+    const real = if (windows)
+        follow_links(disk_file_opener.io, windows, absolute, &buffer) orelse return null
+    else
+        buffer[0 .. disk_file_opener.directory.realPathFile(disk_file_opener.io, path, &buffer) catch return null];
+    if (std.mem.eql(u8, absolute, real)) {
+        return null;
+    }
+    const root = module_resolver.root_length(windows, real);
+    if (module_resolver.root_length(windows, path) > 0 or
+        !std.mem.eql(u8, real[0..root], base_directory[0..module_resolver.root_length(windows, base_directory)]))
+    {
+        return try gpa.dupe(u8, real);
+    }
+    return try std.fs.path.relativePosix(gpa, "/", base_directory, real);
+}
+
+//
+// How many links follow_links follows before it takes the path to go round in a circle, which is
+// how many Windows follows.
+//
+const link_limit = 63;
+
+//
+// Returns the path of the file the symbolic links and junctions in the absolute path `path` lead to,
+// written into `buffer`, or null when nothing is there. It is the walk of node's fs.realpathSync on
+// Windows, which keeps the drive, the short names and the case of `path`, where the system's own
+// call does not.
+//
+pub fn follow_links(io: std.Io, windows: bool, path: []const u8, buffer: *[std.fs.max_path_bytes]u8) ?[]const u8 {
+    if (path.len > buffer.len) {
+        return null;
+    }
+    @memcpy(buffer[0..path.len], path);
+    var length = path.len;
+    var link_count: u32 = 0;
+    var position = module_resolver.root_length(windows, path);
+    while (position < length) {
+        const end = std.mem.indexOfScalarPos(u8, buffer[0..length], position, '/') orelse length;
+        var target_buffer: [std.fs.max_path_bytes]u8 = undefined;
+        const target_length = std.Io.Dir.cwd().readLink(io, buffer[0..end], &target_buffer) catch |err| switch (err) {
+            error.NotLink, error.UnsupportedReparsePointType => {
+                position = end + 1;
+                continue;
+            },
+            else => return null,
+        };
+        link_count += 1;
+        if (link_count > link_limit) {
+            return null;
+        }
+        var memory: [4 * std.fs.max_path_bytes]u8 = undefined;
+        var fixed: std.heap.FixedBufferAllocator = .init(&memory);
+        const gpa = fixed.allocator();
+        const target = module_resolver.slash_path(gpa, windows, target_buffer[0..target_length]) catch return null;
+        const directory = module_resolver.dirname(windows, buffer[0..end]) orelse return null;
+        const linked = module_resolver.resolve_path(gpa, windows, directory, target) catch return null;
+        const rest = if (end == length) "" else buffer[end + 1 .. length];
+        const followed = module_resolver.resolve_path(gpa, windows, linked, rest) catch return null;
+        if (followed.len > buffer.len) {
+            return null;
+        }
+        @memmove(buffer[0..followed.len], followed);
+        length = followed.len;
+        position = module_resolver.root_length(windows, followed);
+    }
+    return buffer[0..length];
 }
 
 //
@@ -863,12 +958,19 @@ test {
 // Returns the absolute path of `directory`, written into `buffer`, which gives each module its
 // absolute path in the executable and lets the module resolver look above the directory. The
 // current directory has no path of its own to look up, so for it the process's current path is
-// used. A Windows path is not a POSIX path, so on Windows, or when neither path is known, it
-// returns null and the paths stay relative.
+// used. On Windows the path has `/` between its folders, and the path of the current directory is
+// the one the process has, since node starts from that one and follows the links in it itself.
+// Returns null when neither path is known, and the paths stay relative.
 //
-pub fn base_directory_of(io: std.Io, directory: std.Io.Dir, buffer: []u8) ?[]const u8 {
-    if (builtin.os.tag == .windows) {
-        return null;
+pub fn base_directory_of(io: std.Io, directory: std.Io.Dir, buffer: *[std.fs.max_path_bytes]u8) ?[]const u8 {
+    if (module_resolver.on_windows) {
+        const is_current = directory.handle == std.Io.Dir.cwd().handle;
+        const current_length = if (is_current) std.process.currentPath(io, buffer) else directory.realPath(io, buffer);
+        const path = buffer[0 .. current_length catch return null];
+        std.mem.replaceScalar(u8, path, '\\', '/');
+        var typed: [std.fs.max_path_bytes]u8 = undefined;
+        @memcpy(typed[0..path.len], path);
+        return follow_links(io, true, typed[0..path.len], buffer);
     }
     if (directory.realPath(io, buffer)) |length| {
         return buffer[0..length];

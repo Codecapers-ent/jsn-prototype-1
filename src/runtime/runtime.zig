@@ -134,6 +134,7 @@ pub fn run_program_status(rt: *Runtime) u8 {
     // decides whether a later import() of one of them checks its import attributes.
     import_attributes.mark_entry(rt, entry);
     const evaluation = module_records.evaluate(rt, entry);
+    module_records.note_entry_evaluation(rt, entry, evaluation);
     var entry_settled = false;
     // Node 26 evaluates an entry module whose graph has no top-level await synchronously, and
     // runs its tick queue before the microtasks; a graph with one is evaluated inside a promise

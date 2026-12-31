@@ -1161,12 +1161,40 @@ fn load_files(
     entry_path: []const u8,
     files: []const MemoryFile,
 ) Allocator.Error!void {
+    return load_files_by_rules(gpa, test_load, entry_path, files, .plain);
+}
+
+//
+// Loads the program at `entry_path` in `files` into `test_load` as load_files does, with node's
+// rules for the format of each file.
+//
+fn load_node_files(
+    gpa: Allocator,
+    test_load: *TestLoad,
+    entry_path: []const u8,
+    files: []const MemoryFile,
+) Allocator.Error!void {
+    return load_files_by_rules(gpa, test_load, entry_path, files, .node);
+}
+
+//
+// Loads the program at `entry_path` in `files` into `test_load` under `module_rules`.
+//
+fn load_files_by_rules(
+    gpa: Allocator,
+    test_load: *TestLoad,
+    entry_path: []const u8,
+    files: []const MemoryFile,
+    module_rules: compiler.ModuleRules,
+) Allocator.Error!void {
     var open_count: std.atomic.Value(u32) = .init(0);
     const memory_files: MemoryFiles = .{
         .files = files,
         .open_count = &open_count,
         .timeout_milliseconds = short_wait,
     };
+    var worker_settings = memory_worker_settings(&memory_files);
+    worker_settings.module_rules = module_rules;
     var job_buffer: [1]compiler.LoadJob = undefined;
     var report_buffer: [1]compiler.LoadReport = undefined;
     var channels: compiler.LoadChannels = .{
@@ -1181,7 +1209,7 @@ fn load_files(
         0,
         &test_load.own_results,
         entry_path,
-        &memory_worker_settings(&memory_files),
+        &worker_settings,
     );
 }
 
@@ -1239,7 +1267,7 @@ test "__compile_free_load_results frees every result" {
     const files = [_]MemoryFile{
         .{
             .path = "bad.js",
-            .source = "import { c } from \"./c.js\"\n@",
+            .source = "import { c } from \"./c.js\";\n@",
         },
     };
     var open_count: std.atomic.Value(u32) = .init(0);
@@ -1616,7 +1644,7 @@ test "__compile_load_file records why a file did not load" {
         },
         .{
             .path = "bad.js",
-            .source = "import { c } from \"./c.js\"\n@",
+            .source = "import { c } from \"./c.js\";\n@",
         },
     };
 
@@ -1762,7 +1790,8 @@ test "__compile_load_file returns an allocation that fails" {
 }
 
 //
-// Calls __compile_load_file_on_import for `module_path` from the file at `importer_path`,
+// Calls __compile_load_file_on_import for `module_path`, with `attributes`, from the file at
+// `importer_path`,
 // recording it in `load_result`.
 //
 fn on_import(
@@ -1770,6 +1799,7 @@ fn on_import(
     load_result: *compiler.LoadResult,
     importer_path: []const u8,
     module_path: []const u8,
+    attributes: []const syntax_tree.RequestAttribute,
 ) !void {
     var open_count: std.atomic.Value(u32) = .init(0);
     const memory_files: MemoryFiles = .{ .files = &.{}, .open_count = &open_count };
@@ -1779,7 +1809,7 @@ fn on_import(
         .load_result = load_result,
         .worker_settings = &settings,
     };
-    try compiler.__compile_load_file_on_import(&import_context, gpa, module_path, .{
+    try compiler.__compile_load_file_on_import(&import_context, gpa, module_path, attributes, .{
         .line = 3,
         .column = 19,
     });
@@ -1810,9 +1840,9 @@ test "__compile_load_file_on_import records the resolved path" {
     var load_result = empty_result();
     defer free_one_file(gpa, &load_result);
 
-    try on_import(gpa, &load_result, "main.js", "./app/a.js");
-    try on_import(gpa, &load_result, "app/lib/nested.js", "../a.js");
-    try on_import(gpa, &load_result, "app/lib/nested.js", "./b.js");
+    try on_import(gpa, &load_result, "main.js", "./app/a.js", &.{});
+    try on_import(gpa, &load_result, "app/lib/nested.js", "../a.js", &.{});
+    try on_import(gpa, &load_result, "app/lib/nested.js", "./b.js", &.{});
 
     const imports = load_result.imports.items;
     try expectEqual(3, imports.len);
@@ -1829,7 +1859,95 @@ test "__compile_load_file_on_import records the resolved path" {
 fn on_import_example(gpa: Allocator) !void {
     var load_result = empty_result();
     defer free_one_file(gpa, &load_result);
-    try on_import(gpa, &load_result, "main.js", "./a.js");
+    try on_import(gpa, &load_result, "main.js", "./a.js", &.{});
+}
+
+//
+// Calls __compile_load_file_on_import for an import node refuses and for one of a TypeScript file
+// under a type, with the allocator checkAllAllocationFailures gives.
+//
+fn attributed_import_example(gpa: Allocator) !void {
+    var load_result = empty_result();
+    defer free_one_file(gpa, &load_result);
+    try on_import(gpa, &load_result, "main.js", "./data.json", &.{.{
+        .key = "mode",
+        .value = "fast",
+    }});
+    try on_import(gpa, &load_result, "main.js", "./a.ts", &.{.{
+        .key = "type",
+        .value = "json",
+    }});
+}
+
+//
+// Checks an import whose attributes node refuses is recorded with why, and brings in
+// node:internal/errors for the error, and that a TypeScript file imported with a type has a key of
+// its own.
+//
+test "__compile_load_file_on_import records refused attributes and import types" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
+    const gpa = std.testing.allocator;
+    var load_result = empty_result();
+    defer free_one_file(gpa, &load_result);
+    try on_import(gpa, &load_result, "main.js", "./data.json", &.{.{
+        .key = "mode",
+        .value = "fast",
+    }});
+    try on_import(gpa, &load_result, "main.js", "./a.ts", &.{.{
+        .key = "type",
+        .value = "json",
+    }});
+    const imports = load_result.imports.items;
+    try expectEqual(@as(usize, 3), imports.len);
+    try expectEqualStrings(compiler.attribute_unsupported_message, imports[0].refusal.?.message);
+    try expectEqualStrings("\x04\x00\x00\x00mode\x04\x00\x00\x00fast", imports[0].refusal.?.attributes);
+    try expectEqualStrings("node:internal/errors", imports[1].path);
+    try expect(imports[1].is_dynamic);
+    try expectEqualStrings("a.ts\x00json", imports[2].path);
+    try expect(imports[2].refusal == null);
+    try expectEqualStrings("a.ts", compiler.__compile_key_path(imports[2].path));
+    try std.testing.checkAllAllocationFailures(gpa, attributed_import_example, .{});
+}
+
+//
+// Checks __compile_check_attributes takes and refuses import attributes as node's
+// validateAttributes does for a JSON file, a JavaScript file, a TypeScript file and a built-in
+// module.
+//
+test "__compile_check_attributes follows node's validateAttributes" {
+    const gpa = std.testing.allocator;
+    const json: syntax_tree.RequestAttribute = .{ .key = "type", .value = "json" };
+    const css: syntax_tree.RequestAttribute = .{ .key = "type", .value = "css" };
+    const mode: syntax_tree.RequestAttribute = .{ .key = "mode", .value = "fast" };
+    const Case = struct {
+        path: []const u8,
+        attributes: []const syntax_tree.RequestAttribute,
+        message: ?[]const u8,
+        has_right_type: bool = false,
+    };
+    const cases = [_]Case{
+        .{ .path = "data.json", .attributes = &.{json}, .message = null },
+        .{ .path = "data.json", .attributes = &.{}, .message = compiler.attribute_missing_message },
+        .{ .path = "data.json", .attributes = &.{css}, .message = compiler.attribute_type_unsupported_message },
+        .{ .path = "data.json", .attributes = &.{ mode, json }, .message = compiler.attribute_unsupported_message, .has_right_type = true },
+        .{ .path = "main.js", .attributes = &.{}, .message = null },
+        .{ .path = "main.js", .attributes = &.{json}, .message = compiler.attribute_type_incompatible_message },
+        .{ .path = "main.js", .attributes = &.{mode}, .message = compiler.attribute_unsupported_message, .has_right_type = true },
+        .{ .path = "types.mts", .attributes = &.{css}, .message = null },
+        .{ .path = "types.ts", .attributes = &.{ mode, css }, .message = compiler.attribute_unsupported_message, .has_right_type = true },
+        .{ .path = "node:fs", .attributes = &.{json}, .message = compiler.attribute_type_incompatible_message },
+    };
+    for (cases) |case| {
+        const refusal = try compiler.__compile_check_attributes(gpa, case.path, case.attributes) orelse {
+            try expect(case.message == null);
+            continue;
+        };
+        defer gpa.free(refusal.attributes);
+        try expectEqualStrings(case.message.?, refusal.message);
+        try expectEqual(case.has_right_type, refusal.has_right_type);
+    }
 }
 
 //
@@ -3055,6 +3173,160 @@ fn link_failures_example(gpa: Allocator, load_state: *const LoadState) !void {
 }
 
 //
+// Modules whose imports have attributes node refuses, TypeScript modules imported under types, and
+// a module that fails to link.
+//
+const attributed_import_files = [_]MemoryFile{
+    .{
+        .path = "main.js",
+        .source = "import \"./first.js\"\nimport \"./types.ts\" with { type: \"a\" }\n" ++
+            "import(\"./refused.js\")\nimport(\"./cached.js\")\nimport(\"./types.ts\")\n" ++
+            "import(\"./types.ts\", { with: { type: \"a\" } })\nimport(\"./kept.js\")\n",
+    },
+    .{
+        .path = "first.js",
+        .source = "export const first = 1\n",
+    },
+    .{
+        .path = "types.ts",
+        .source = "export const typed: number = 1\n",
+    },
+    .{
+        .path = "refused.js",
+        .source = "import \"./kept.js\"\nimport \"./data.json\"\nimport \"./gone.js\"\n",
+    },
+    .{
+        .path = "cached.js",
+        .source = "import \"./first.js\" with { mode: \"fast\" }\n",
+    },
+    .{
+        .path = "kept.js",
+        .source = "export const kept = 1\n",
+    },
+    .{
+        .path = "data.json",
+        .source = "{ \"value\": 1 }",
+    },
+};
+
+//
+// Checks a module with an import node refuses the attributes of becomes a LoadFailure, found before
+// the missing file after it, with the modules loaded before it, that an attribute beside the right
+// type is taken for a module already loaded, that a TypeScript file is a module for each type, and
+// that such an import among what the entry file imports statically fails the compile.
+//
+test "import attributes node refuses fail the import of the module that has them" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
+    const gpa = std.testing.allocator;
+    var test_load: TestLoad = .empty;
+    defer free_test_load(gpa, &test_load);
+    try load_files(gpa, &test_load, "main.js", &attributed_import_files);
+    const files = test_load.load_state.files.items;
+
+    var module_diagnostic: ModuleDiagnostic = undefined;
+    var plan = try compiler.__compile_load_order(gpa, files, &module_diagnostic);
+    defer compiler.free_load_plan(gpa, &plan);
+    try expectEqual(@as(usize, 1), plan.failures.len);
+    const refused = plan.failures[0];
+    try expectEqual(file_index_of(files, "refused.js"), refused.file_index);
+    try expectEqual(linker.FailureKind.attributes, refused.kind);
+    try expectEqual(file_index_of(files, "data.json"), refused.refused_file_index);
+    try expectEqualStrings(compiler.attribute_missing_message, refused.diagnostic.message);
+
+    var typed_count: usize = 0;
+    for (files) |file| {
+        if (std.mem.eql(u8, file.path, "types.ts")) {
+            typed_count += 1;
+            if (file.import_type) |import_type| {
+                try expectEqualStrings("a", import_type);
+            }
+        }
+    }
+    try expectEqual(@as(usize, 2), typed_count);
+
+    const positions = try compiler.__compile_positions(gpa, files.len, &plan);
+    defer gpa.free(positions);
+    var conditions: std.ArrayList(compiler.LoadCondition) = .empty;
+    defer conditions.deinit(gpa);
+    const loaded = try compiler.__compile_loaded_modules(gpa, files, refused.file_index, positions, &conditions);
+    defer gpa.free(loaded);
+    try expectEqualSlices(u32, &.{positions[file_index_of(files, "kept.js")]}, loaded);
+    const message = try compiler.__compile_refusal_message(gpa, "/d.json", refused.refusal.?.attributes);
+    defer gpa.free(message);
+    try expectEqualStrings("\x07\x00\x00\x00/d.json", message);
+    try std.testing.checkAllAllocationFailures(gpa, link_failures_example, .{&test_load.load_state});
+
+    _ = try expect_compile_loads(std.testing.io, "main.js", &attributed_import_files, 1);
+    try expect_compile_error(
+        "main.js",
+        &.{
+            .{
+                .path = "main.js",
+                .source = "\nimport data from \"./data.json\"\n",
+            },
+            .{
+                .path = "data.json",
+                .source = "1",
+            },
+        },
+        1,
+        short_wait,
+        error.InvalidProgram,
+        .{
+            .module_path = "main.js",
+            .line = 2,
+            .column = 18,
+            .message = compiler.attribute_missing_message,
+        },
+    );
+}
+
+//
+// Checks a CommonJS TypeScript file imported under several types is one module with the file's code,
+// since node's CommonJS loader runs it once, and a module for each type that only gives the exports of
+// that one, whether it is imported without a type or not.
+//
+test "a CommonJS TypeScript file is one module with a namespace for each type" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
+    const gpa = std.testing.allocator;
+    for ([_][]const u8{
+        "import \"./c.cts\" with { type: \"a\" }\nimport \"./c.cts\"\n",
+        "import \"./c.cts\" with { type: \"a\" }\nimport \"./c.cts\" with { type: \"b\" }\n",
+    }, [_]usize{ 1, 2 }) |source, expected_count| {
+        var test_load: TestLoad = .empty;
+        defer free_test_load(gpa, &test_load);
+        try load_node_files(gpa, &test_load, "main.mjs", &.{
+            .{
+                .path = "main.mjs",
+                .source = source,
+            },
+            .{
+                .path = "c.cts",
+                .source = "module.exports = 1\n",
+            },
+        });
+        const files = test_load.load_state.files.items;
+        const plain = test_load.load_state.file_indexes.get("c.cts").?;
+        try expect(files[plain].module_code.?.lowered.is_commonjs);
+        var typed_count: usize = 0;
+        for (files) |file| {
+            if (file.import_type == null) {
+                continue;
+            }
+            typed_count += 1;
+            try expect(!file.module_code.?.lowered.is_commonjs);
+            try expectEqual(@as(usize, 1), file.imports.items.len);
+            try expectEqual(plain, file.imports.items[0].file_index);
+        }
+        try expectEqual(expected_count, typed_count);
+    }
+}
+
+//
 // Checks __compile_first_load_error finds the first error in what a module imports statically,
 // breadth first, the module's imports before its own syntax error, ignores what it only loads
 // with import(), and finds nothing in modules that load.
@@ -3077,7 +3349,7 @@ test "__compile_first_load_error finds the first error a module imports statical
         },
         .{
             .path = "b.js",
-            .source = "import \"./gone.js\"\n@\n",
+            .source = "import \"./gone.js\";\n@\n",
         },
         .{
             .path = "broken.js",

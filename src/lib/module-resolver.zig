@@ -8,6 +8,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const node_modules = @import("node-modules.zig");
 
 const assert = std.debug.assert;
@@ -250,7 +251,77 @@ pub fn read_package(
 // Returns the folder of the file at `path`, "" when it has no folder part. The caller owns it.
 //
 pub fn directory_of(gpa: Allocator, path: []const u8) Allocator.Error![]u8 {
-    return gpa.dupe(u8, std.fs.path.dirnamePosix(path) orelse "");
+    return gpa.dupe(u8, dirname(on_windows, path) orelse "");
+}
+
+//
+// Whether the compiler runs on Windows, whose absolute paths start with a drive, as in
+// `C:/app/main.js`, or with a server and a share, as in `//server/share/main.js`. The compiler
+// writes them with `/` between folders.
+//
+pub const on_windows = builtin.os.tag == .windows;
+
+//
+// Returns how many bytes of `path` are its root: `/`, or on Windows a drive or a share with the `/`
+// after it too. Returns 0 for a relative path.
+//
+pub fn root_length(windows: bool, path: []const u8) usize {
+    if (windows and path.len >= 3 and std.ascii.isAlphabetic(path[0]) and path[1] == ':' and path[2] == '/') {
+        return 3;
+    }
+    if (windows and std.mem.startsWith(u8, path, "//")) {
+        const server_end = std.mem.indexOfScalarPos(u8, path, 2, '/') orelse return 1;
+        const share_end = std.mem.indexOfScalarPos(u8, path, server_end + 1, '/') orelse path.len;
+        return @min(share_end + 1, path.len);
+    }
+    return @intFromBool(path.len > 0 and path[0] == '/');
+}
+
+//
+// Returns the folder `path` is in, or null for a root and for a name with no folder before it.
+//
+pub fn dirname(windows: bool, path: []const u8) ?[]const u8 {
+    const root = root_length(windows, path);
+    if (root <= 1) {
+        return std.fs.path.dirnamePosix(path);
+    }
+    if (root == path.len) {
+        return null;
+    }
+    const last = std.mem.lastIndexOfScalar(u8, path[root..], '/') orelse return path[0..root];
+    return path[0 .. root + last];
+}
+
+//
+// Returns `path` from the folder `directory`, without `.` and `..` parts, and `path` alone when it
+// is absolute. On Windows a path that starts with one `/` is on the drive or share of `directory`.
+// The caller owns the result.
+//
+pub fn resolve_path(gpa: Allocator, windows: bool, directory: []const u8, path: []const u8) Allocator.Error![]u8 {
+    const path_root = root_length(windows, path);
+    const root = if (path_root > 1) path[0..path_root] else directory[0..root_length(windows, directory)];
+    if (root.len <= 1) {
+        return std.fs.path.resolvePosix(gpa, &.{ directory, path });
+    }
+    const rest = try std.fs.path.resolvePosix(
+        gpa,
+        &.{ "/", if (path_root > 0) "" else directory[root.len..], path[if (path_root > 1) path_root else 0..] },
+    );
+    defer gpa.free(rest);
+    const separator = if (root[root.len - 1] == '/' or rest.len == 1) "" else "/";
+    return std.mem.concat(gpa, u8, &.{ root, separator, rest[1..] });
+}
+
+//
+// Returns `path` as the compiler writes paths, with `/` for each `\` on Windows. The caller owns the
+// result.
+//
+pub fn slash_path(gpa: Allocator, windows: bool, path: []const u8) Allocator.Error![]u8 {
+    const slashed = try gpa.dupe(u8, path);
+    if (windows) {
+        std.mem.replaceScalar(u8, slashed, '\\', '/');
+    }
+    return slashed;
 }
 
 //
@@ -262,8 +333,8 @@ pub fn parent_directory(
     directory: []const u8,
     options: ResolveOptions,
 ) Allocator.Error!?[]u8 {
-    if (std.fs.path.isAbsolutePosix(directory)) {
-        const parent = std.fs.path.dirnamePosix(directory) orelse return null;
+    if (root_length(on_windows, directory) > 0) {
+        const parent = dirname(on_windows, directory) orelse return null;
         return try gpa.dupe(u8, parent);
     }
     if (__ups_of(directory)) |ups| {
@@ -301,7 +372,7 @@ pub fn __ups_of(directory: []const u8) ?u32 {
 // Returns `directory` and `name` joined and normalized, with no leading "./". The caller owns it.
 //
 pub fn join(gpa: Allocator, directory: []const u8, name: []const u8) Allocator.Error![]u8 {
-    const path = try std.fs.path.resolvePosix(gpa, &.{ directory, name });
+    const path = try resolve_path(gpa, on_windows, directory, name);
     if (std.mem.eql(u8, path, ".")) {
         gpa.free(path);
         return gpa.dupe(u8, "");
@@ -331,11 +402,15 @@ pub fn resolve(
     gpa: Allocator,
     file_system: FileSystem,
     importer_path: []const u8,
-    specifier: []const u8,
+    written_specifier: []const u8,
     kind: RequestKind,
     options: ResolveOptions,
 ) Allocator.Error![]u8 {
     assert(importer_path.len > 0);
+
+    // `require` takes a path the way Windows writes it.
+    const specifier = try slash_path(gpa, on_windows and kind == .require, written_specifier);
+    defer gpa.free(specifier);
 
     if (node_modules.module_path(specifier)) |builtin_path| {
         return gpa.dupe(u8, builtin_path);
@@ -346,8 +421,10 @@ pub fn resolve(
         }
     }
     const is_builtin_importer = node_modules.is_builtin_path(importer_path);
-    const directory = if (is_builtin_importer) "" else std.fs.path.dirnamePosix(importer_path) orelse "";
-    if (is_path_specifier(specifier) or specifier.len == 0) {
+    const directory = if (is_builtin_importer) "" else dirname(on_windows, importer_path) orelse "";
+    if (is_path_specifier(specifier) or specifier.len == 0 or
+        (kind == .require and root_length(on_windows, specifier) > 0))
+    {
         const path = try join(gpa, directory, specifier);
         if (kind == .require) {
             const found_file = __load_as_file_or_directory(gpa, file_system, path) catch |err| {

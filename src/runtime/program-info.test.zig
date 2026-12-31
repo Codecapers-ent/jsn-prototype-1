@@ -138,6 +138,27 @@ test "path_of and requested_modules_of read the module's slices" {
     try testing.expectEqualSlices(u64, &requested, program_info.requested_modules_of(&module));
 }
 
+//
+// Checks import_type_of tells a module without a `type` import attribute from one whose type is
+// empty, and FailedAttributes reads each string of a failure message.
+//
+test "import_type_of and FailedAttributes read import attributes" {
+    var module = empty_module();
+    try testing.expect(program_info.import_type_of(&module) == null);
+    const import_type = "json";
+    module.import_type_address = @intFromPtr(import_type.ptr);
+    module.import_type_length = import_type.len;
+    try testing.expectEqualStrings(import_type, program_info.import_type_of(&module).?);
+    module.import_type_length = 0;
+    try testing.expectEqualStrings("", program_info.import_type_of(&module).?);
+
+    var strings: program_info.FailedAttributes = .{ .rest = "\x02\x00\x00\x00/a\x00\x00\x00\x00\x01\x00\x00\x00b" };
+    try testing.expectEqualStrings("/a", strings.next().?);
+    try testing.expectEqualStrings("", strings.next().?);
+    try testing.expectEqualStrings("b", strings.next().?);
+    try testing.expect(strings.next() == null);
+}
+
 test "exports_of and export_name_of read export records" {
     const name = "default";
     const records = [_]ExportInfo{

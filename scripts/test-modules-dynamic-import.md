@@ -2,7 +2,7 @@
 
 A smoke test of modules. It runs each `.js` file in `examples/modules/dynamic-import` and its subfolders with node v26, compiles it with the given compiler and runs the executable. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails. A file that another example imports is checked as an entry too, since node runs it as one.
 
-The examples cover import() of literal paths: awaited, with then, more than once, from inside a function, and of a module that throws.
+The examples cover import() of literal paths: awaited, with then, more than once, from inside a function, of a module that throws, of modules that wait at a top-level await, and of TypeScript modules under different `type` import attributes.
 
 ```sh
 zig build

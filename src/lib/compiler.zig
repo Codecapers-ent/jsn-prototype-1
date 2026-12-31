@@ -140,6 +140,18 @@ pub const FileOpener = struct {
         gpa: Allocator,
         reader: *std.Io.Reader,
     ) void,
+
+    //
+    // Returns the path of the file the symbolic links in `path` lead to, in the same form as
+    // `path`, so a file reached through a link and through its own path is one module, as in
+    // node. Returns null when `path` goes through no link or nothing is there. The caller owns
+    // the result. Null for an opener whose files have no links.
+    //
+    real_path: ?*const fn (
+        context: *const anyopaque,
+        gpa: Allocator,
+        path: []const u8,
+    ) Allocator.Error!?[]u8 = null,
 };
 
 //
@@ -368,8 +380,9 @@ pub const ModuleRules = enum {
 //
 pub fn __compile_parent_depth(directory: ?[]const u8) u32 {
     const path = directory orelse return 0;
+    const root = module_resolver.root_length(module_resolver.on_windows, path);
     var depth: u32 = 0;
-    var parts = std.mem.tokenizeScalar(u8, path, '/');
+    var parts = std.mem.tokenizeScalar(u8, path[root..], '/');
     while (parts.next()) |_| {
         depth += 1;
     }
@@ -454,6 +467,10 @@ pub fn compile(
         .runtime = options.runtime,
         .module_rules = options.module_rules,
         .parent_depth = __compile_parent_depth(options.base_directory),
+        .relative_to = if (module_resolver.root_length(module_resolver.on_windows, entry_path) == 0)
+            options.base_directory
+        else
+            null,
         .frees_modules = options.frees_modules,
         .kept = options.kept,
     };
@@ -577,6 +594,12 @@ pub const WorkerSettings = struct {
     parent_depth: u32 = 0,
 
     //
+    // The absolute path of the folder the paths are relative to, or null when the entry file's path is
+    // absolute, so every path is, and when the folder's path is not known.
+    //
+    relative_to: ?[]const u8 = null,
+
+    //
     // Whether each worker gives back its memory when it stops, from CompileOptions.frees_modules.
     //
     frees_modules: bool = true,
@@ -635,26 +658,24 @@ pub fn __compile_link(
 
     const link_modules = try gpa.alloc(linker.LinkModule, load_order.len);
     defer gpa.free(link_modules);
+    var condition_count: usize = 0;
+    defer for (link_modules[0..condition_count]) |link_module| {
+        gpa.free(link_module.conditions);
+    };
 
     var request_start: usize = 0;
     for (load_order, link_modules) |file_index, *link_module| {
         const file = files[file_index];
         const module_code = file.module_code orelse unreachable;
         const request_count = module_code.lowered.requested_modules.len;
-        var link_path: []const u8 = file.path;
-        if (options.base_directory) |base_directory| {
-            if (!node_modules.is_builtin_path(file.path)) {
-                try absolute_paths.ensureUnusedCapacity(gpa, 1);
-                const absolute = try std.fs.path.resolvePosix(gpa, &.{ base_directory, file.path });
-                absolute_paths.appendAssumeCapacity(absolute);
-                link_path = absolute;
-            }
-        }
         link_module.* = .{
-            .path = link_path,
+            .path = try __compile_link_path(gpa, options.base_directory, file.path, &absolute_paths),
             .module_code = module_code,
             .request_modules = request_modules.items[request_start..][0..request_count],
+            .import_type = file.import_type,
+            .conditions = try __compile_module_conditions(gpa, files, file, positions, options.base_directory),
         };
+        condition_count += 1;
         request_start += request_count;
     }
     assert(request_start == request_modules.items.len);
@@ -664,28 +685,34 @@ pub fn __compile_link(
     var failure_count: usize = 0;
     defer for (failures[0..failure_count]) |failure| {
         gpa.free(failure.message);
+        gpa.free(failure.loaded_modules);
+        gpa.free(failure.conditions);
     };
     for (plan.failures, failures) |load_failure, *failure| {
         const file = files[load_failure.file_index];
-        var link_path: []const u8 = file.path;
-        if (options.base_directory) |base_directory| {
-            if (!node_modules.is_builtin_path(file.path)) {
-                try absolute_paths.ensureUnusedCapacity(gpa, 1);
-                const absolute = try std.fs.path.resolvePosix(gpa, &.{ base_directory, file.path });
-                absolute_paths.appendAssumeCapacity(absolute);
-                link_path = absolute;
-            }
-        }
-        const location = load_failure.diagnostic.location;
+        const link_path = try __compile_link_path(gpa, options.base_directory, file.path, &absolute_paths);
+        const message = if (load_failure.refusal) |refusal| blk: {
+            const refused_path = files[load_failure.refused_file_index].path;
+            const url_path = try __compile_link_path(gpa, options.base_directory, refused_path, &absolute_paths);
+            break :blk try __compile_refusal_message(gpa, url_path, refusal.attributes);
+        } else try std.fmt.allocPrint(gpa, "{s}:{d}:{d}: {s}", .{
+            files[load_failure.error_file_index].path,
+            load_failure.diagnostic.location.line,
+            load_failure.diagnostic.location.column,
+            load_failure.diagnostic.message,
+        });
+        errdefer gpa.free(message);
+        var conditions: std.ArrayList(LoadCondition) = .empty;
+        defer conditions.deinit(gpa);
+        const loaded_modules = try __compile_loaded_modules(gpa, files, load_failure.file_index, positions, &conditions);
+        errdefer gpa.free(loaded_modules);
         failure.* = .{
             .path = link_path,
             .kind = load_failure.kind,
-            .message = try std.fmt.allocPrint(gpa, "{s}:{d}:{d}: {s}", .{
-                files[load_failure.error_file_index].path,
-                location.line,
-                location.column,
-                load_failure.diagnostic.message,
-            }),
+            .message = message,
+            .loaded_modules = loaded_modules,
+            .import_type = file.import_type,
+            .conditions = try __compile_encode_conditions(gpa, files, conditions.items, positions, options.base_directory),
         };
         failure_count += 1;
     }
@@ -707,8 +734,111 @@ pub fn __compile_link(
 }
 
 //
-// Returns the load order index of the module at `request_path`, the path a worker resolved one
-// request of a module to, or linker.missing_module when that file is not part of the program: a
+// Returns the conditions of the static imports of `file`, in the form the runtime reads: for each
+// import whose attributes node refuses for a module it has not loaded, which of the module's static
+// requests it is and what __compile_encode_conditions writes. The caller owns the result.
+//
+pub fn __compile_module_conditions(
+    gpa: Allocator,
+    files: []const *LoadedFile,
+    file: *const LoadedFile,
+    positions: []const u32,
+    base_directory: ?[]const u8,
+) Allocator.Error![]u8 {
+    var conditions: std.ArrayList(LoadCondition) = .empty;
+    defer conditions.deinit(gpa);
+    var position: u32 = 0;
+    for (file.module_code.?.lowered.requested_modules) |request| {
+        if (!request.is_static) {
+            continue;
+        }
+        for (file.imports.items) |import| {
+            const refusal = import.refusal orelse continue;
+            if (import.location.line == request.location.line and import.location.column == request.location.column) {
+                assert(refusal.has_right_type);
+                try conditions.append(gpa, .{
+                    .position = position,
+                    .file_index = import.file_index,
+                    .refusal = refusal,
+                });
+                break;
+            }
+        }
+        position += 1;
+    }
+    return __compile_encode_conditions(gpa, files, conditions.items, positions, base_directory);
+}
+
+//
+// Returns `conditions` as program-info.zig's LoadConditions reads them: for each its position, the
+// index in the program of the module it names, or 0xFFFFFFFF for one the program does not hold, and
+// the failure message for its attributes, whose length comes first. The caller owns the result.
+//
+pub fn __compile_encode_conditions(
+    gpa: Allocator,
+    files: []const *LoadedFile,
+    conditions: []const LoadCondition,
+    positions: []const u32,
+    base_directory: ?[]const u8,
+) Allocator.Error![]u8 {
+    var encoded: std.ArrayList(u8) = .empty;
+    errdefer encoded.deinit(gpa);
+    for (conditions) |condition| {
+        var absolute_paths: std.ArrayList([]u8) = .empty;
+        defer {
+            for (absolute_paths.items) |path| {
+                gpa.free(path);
+            }
+            absolute_paths.deinit(gpa);
+        }
+        const path = try __compile_link_path(gpa, base_directory, files[condition.file_index].path, &absolute_paths);
+        const message = try __compile_refusal_message(gpa, path, condition.refusal.attributes);
+        defer gpa.free(message);
+        for ([_]u32{ condition.position, positions[condition.file_index], @intCast(message.len) }) |word| {
+            var bytes: [4]u8 = undefined;
+            std.mem.writeInt(u32, &bytes, word, .little);
+            try encoded.appendSlice(gpa, &bytes);
+        }
+        try encoded.appendSlice(gpa, message);
+    }
+    return encoded.toOwnedSlice(gpa);
+}
+
+//
+// Returns the path the executable holds for the module at `path`: its absolute path below
+// `base_directory`, which it adds to `absolute_paths` for the caller to free, or `path` itself for
+// a built-in module or when the folder the paths are relative to is not known.
+//
+pub fn __compile_link_path(
+    gpa: Allocator,
+    base_directory: ?[]const u8,
+    path: []const u8,
+    absolute_paths: *std.ArrayList([]u8),
+) Allocator.Error![]const u8 {
+    const base = base_directory orelse return path;
+    if (node_modules.is_builtin_path(path)) {
+        return path;
+    }
+    try absolute_paths.ensureUnusedCapacity(gpa, 1);
+    const absolute = try module_resolver.resolve_path(gpa, module_resolver.on_windows, base, path);
+    absolute_paths.appendAssumeCapacity(absolute);
+    return absolute;
+}
+
+//
+// Returns the failure message of a module that imports the module at `path` with the import
+// attributes `attributes`, as AttributeRefusal holds them: the path, as a length and its bytes,
+// then the attributes. The runtime makes node's error from it. The caller owns the result.
+//
+pub fn __compile_refusal_message(gpa: Allocator, path: []const u8, attributes: []const u8) Allocator.Error![]u8 {
+    var length: [4]u8 = undefined;
+    std.mem.writeInt(u32, &length, @intCast(path.len), .little);
+    return std.mem.concat(gpa, u8, &.{ &length, path, attributes });
+}
+
+//
+// Returns the load order index of the module whose key is `request_path`, what a worker resolved
+// one request of a module to, or linker.missing_module when that file is not part of the program: a
 // file only `import()` or `require` names that could not be loaded, whose request fails when it
 // runs. `positions` holds the load order index of each file in `load_state`.
 //
@@ -740,7 +870,7 @@ pub fn __compile_resolve_request(
 ) Allocator.Error![]u8 {
     assert(importer_path.len > 0);
 
-    return module_resolver.resolve(
+    const path = try module_resolver.resolve(
         gpa,
         __compile_file_system(&worker_settings.file_opener),
         importer_path,
@@ -751,6 +881,45 @@ pub fn __compile_resolve_request(
             .allows_internal = allows_internal or node_modules.is_builtin_path(importer_path),
         },
     );
+    return __compile_real_path(gpa, worker_settings, path);
+}
+
+//
+// Returns the path of the file the symbolic links in `path`, which it takes, lead to, as node's
+// resolver ends with fs.realpathSync (finalizeResolution in lib/internal/modules/esm/resolve.js
+// and toRealPath in lib/internal/modules/cjs/loader.js), or `path` itself when it goes through no
+// link, names nothing or is a built-in module's. An absolute path becomes a relative one when the
+// program's paths are relative, so a file is one module whichever way it is named. The caller owns
+// the result.
+//
+pub fn __compile_real_path(gpa: Allocator, worker_settings: *const WorkerSettings, path: []u8) Allocator.Error![]u8 {
+    if (node_modules.is_builtin_path(path)) {
+        return path;
+    }
+    const real = try __compile_follow_links(gpa, &worker_settings.file_opener, path);
+    const base = worker_settings.relative_to orelse return real;
+    const windows = module_resolver.on_windows;
+    const root = module_resolver.root_length(windows, real);
+    if (root == 0 or !std.mem.eql(u8, real[0..root], base[0..module_resolver.root_length(windows, base)])) {
+        return real;
+    }
+    defer gpa.free(real);
+    return module_resolver.protect_path(gpa, try std.fs.path.relativePosix(gpa, "/", base, real));
+}
+
+//
+// Returns the path of the file the symbolic links in `path`, which it takes, lead to, or `path` when
+// it goes through no link. The caller owns the result.
+//
+pub fn __compile_follow_links(gpa: Allocator, file_opener: *const FileOpener, path: []u8) Allocator.Error![]u8 {
+    const real_path = file_opener.real_path orelse return path;
+    const found = real_path(file_opener.context, gpa, path) catch |err| {
+        gpa.free(path);
+        return err;
+    };
+    const real = found orelse return path;
+    gpa.free(path);
+    return module_resolver.protect_path(gpa, real);
 }
 
 //
@@ -910,8 +1079,9 @@ pub const FileOutcome = enum {
 //
 pub const FoundImport = struct {
     //
-    // The path of the imported file, resolved against the directory of the importing file and
-    // normalized, so two paths to the same file are equal. The worker's allocator owns it.
+    // The key of the imported module, as __compile_module_key makes it: the path of the file,
+    // resolved against the directory of the importing file and normalized, so two paths to the
+    // same file are equal. The worker's allocator owns it.
     //
     path: []u8,
 
@@ -925,6 +1095,35 @@ pub const FoundImport = struct {
     // a file that cannot be loaded makes the import reject when it runs instead of being an error.
     //
     is_dynamic: bool,
+
+    //
+    // Why node refuses the import attributes of a static import, or null when it takes them. The
+    // worker's allocator owns its attributes.
+    //
+    refusal: ?AttributeRefusal = null,
+};
+
+//
+// Import attributes node's loader refuses, with ERR_IMPORT_ATTRIBUTE_MISSING,
+// ERR_IMPORT_ATTRIBUTE_UNSUPPORTED or ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE.
+//
+pub const AttributeRefusal = struct {
+    //
+    // The compile error of an import with them that runs when the program starts.
+    //
+    message: []const u8,
+
+    //
+    // Whether their `type` is the one the module's format takes, so node takes them after all
+    // once its loader has the module, and refuses only another attribute beside it.
+    //
+    has_right_type: bool,
+
+    //
+    // The key and value of each attribute, in the order of their keys, each string a
+    // little-endian u32 length and its bytes, for the runtime to make node's error from.
+    //
+    attributes: []u8,
 };
 
 //
@@ -961,11 +1160,17 @@ pub const LoadResult = struct {
     message: []u8,
 
     //
-    // The resolved path of each request of the compiled module, in the order of its
+    // The key of the module each request of the compiled module names, in the order of its
     // LoweredModule's requested_modules, so the linker gives each the module the worker found.
-    // Each path is owned.
+    // Each key is owned.
     //
     request_paths: std.ArrayList([]u8) = .empty,
+
+    //
+    // Whether the module only gives the exports of the CommonJS TypeScript module at its path, for
+    // the `type` attribute it is imported with, as native-module.zig's lower_alias_module makes it.
+    //
+    is_alias: bool = false,
 };
 
 //
@@ -981,6 +1186,12 @@ pub const LoadJob = struct {
     // The path of the file. The calling thread owns it and keeps it until compiling is over.
     //
     path: []const u8,
+
+    //
+    // The `type` import attribute that names this instance of a TypeScript module, or null. The
+    // calling thread owns it as it does the path.
+    //
+    import_type: ?[]const u8 = null,
 };
 
 //
@@ -1035,6 +1246,12 @@ pub const LoadedImport = struct {
     // Whether only `import()` names the file.
     //
     is_dynamic: bool,
+
+    //
+    // Why node refuses the import attributes of a static import, or null, borrowed from the
+    // worker's LoadResult.
+    //
+    refusal: ?AttributeRefusal = null,
 };
 
 //
@@ -1042,9 +1259,20 @@ pub const LoadedImport = struct {
 //
 pub const LoadedFile = struct {
     //
-    // The path, normalized so two paths to the same file are equal. Owned.
+    // The module's key, as __compile_module_key makes it. Owned.
     //
-    path: []u8,
+    key: []u8,
+
+    //
+    // The path, normalized so two paths to the same file are equal: the start of the key.
+    //
+    path: []const u8,
+
+    //
+    // The `type` import attribute that names this instance of a TypeScript module, the end of the
+    // key, or null.
+    //
+    import_type: ?[]const u8,
 
     //
     // What loading the file gave.
@@ -1086,7 +1314,7 @@ pub const LoadState = struct {
     files: std.ArrayList(*LoadedFile),
 
     //
-    // The index in `files` of the file at each path. Its keys are the paths of the files.
+    // The index in `files` of the file with each key, which the files own.
     //
     file_indexes: std.StringHashMapUnmanaged(u32),
 
@@ -1114,7 +1342,7 @@ pub fn __compile_free_load_state(gpa: Allocator, load_state: *LoadState) void {
 
     for (load_state.files.items) |file| {
         file.imports.deinit(gpa);
-        gpa.free(file.path);
+        gpa.free(file.key);
         gpa.destroy(file);
     }
     load_state.files.deinit(gpa);
@@ -1165,10 +1393,20 @@ pub fn __compile_free_load_result(gpa: Allocator, load_result: *LoadResult) void
 //
 pub fn __compile_free_imports(gpa: Allocator, load_result: *LoadResult) void {
     for (load_result.imports.items) |found_import| {
-        gpa.free(found_import.path);
+        __compile_free_import(gpa, found_import);
     }
     load_result.imports.deinit(gpa);
     load_result.imports = .empty;
+}
+
+//
+// Frees what `found_import` holds.
+//
+pub fn __compile_free_import(gpa: Allocator, found_import: FoundImport) void {
+    gpa.free(found_import.path);
+    if (found_import.refusal) |refusal| {
+        gpa.free(refusal.attributes);
+    }
 }
 
 //
@@ -1480,6 +1718,9 @@ pub fn __compile_load_file_lower(
     }
     const file_opener = worker_settings.file_opener;
     const format = try __compile_module_format(gpa, worker_settings, load_job.path);
+    if (format == .commonjs and load_job.import_type != null) {
+        return __compile_lower_alias(gpa, load_result, load_job.path, lowered);
+    }
     const reader = open_module(file_opener, gpa, load_job.path, buffer) catch |err| {
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -1500,7 +1741,7 @@ pub fn __compile_load_file_lower(
             is_wrapped.* = true;
             return __compile_lower_commonjs(gpa, load_result, load_job.path, worker_settings, reader, lowered);
         },
-        .detect => return __compile_lower_detected(gpa, load_result, load_job.path, worker_settings, reader, lowered, is_wrapped),
+        .detect => return __compile_lower_detected(gpa, load_result, load_job, worker_settings, reader, lowered, is_wrapped),
         .json => {},
     }
     // A JSON module (`with { type: "json" }`) is the module `export default (<the JSON text>);`:
@@ -1977,11 +2218,13 @@ pub fn __compile_ignore_request(
     context: *anyopaque,
     gpa: Allocator,
     specifier: []const u8,
+    attributes: []const syntax_tree.RequestAttribute,
     location: SourceLocation,
 ) Allocator.Error!void {
     _ = context;
     _ = gpa;
     _ = specifier;
+    _ = attributes;
     _ = location;
 }
 
@@ -1994,12 +2237,13 @@ pub fn __compile_ignore_request(
 pub fn __compile_lower_detected(
     gpa: Allocator,
     load_result: *LoadResult,
-    path: []const u8,
+    load_job: LoadJob,
     worker_settings: *const WorkerSettings,
     reader: *std.Io.Reader,
     lowered: *lower_module.LoweredModule,
     is_wrapped: *bool,
 ) Allocator.Error!bool {
+    const path = load_job.path;
     var tree: syntax_tree.Tree = undefined;
     syntax_tree.init_tree(&tree);
     defer syntax_tree.deinit_tree(gpa, &tree);
@@ -2051,8 +2295,28 @@ pub fn __compile_lower_detected(
         return false;
     }
     __compile_free_imports(gpa, load_result);
+    if (load_job.import_type != null) {
+        return __compile_lower_alias(gpa, load_result, path, lowered);
+    }
     is_wrapped.* = true;
     return __compile_lower_wrapped(gpa, load_result, path, worker_settings, &analysis, lowered);
+}
+
+//
+// Lowers the CommonJS TypeScript module at `path`, imported with a `type` attribute, into
+// `lowered`: node's CommonJS loader runs such a module once, whichever type asks for it, and each
+// type has a namespace around its exports, so this is a module that imports the one without a type
+// and gives its exports.
+//
+pub fn __compile_lower_alias(
+    gpa: Allocator,
+    load_result: *LoadResult,
+    path: []const u8,
+    lowered: *lower_module.LoweredModule,
+) Allocator.Error!bool {
+    try native_module.lower_alias_module(gpa, path, lowered);
+    load_result.is_alias = true;
+    return true;
 }
 
 //
@@ -2409,11 +2673,11 @@ pub fn __compile_erase_missing_imports(
             {
                 continue;
             }
-            if (try __compile_module_exists(gpa, import_context.worker_settings, found.path)) {
+            if (try __compile_module_exists(gpa, import_context.worker_settings, __compile_key_path(found.path))) {
                 break;
             }
             tree.nodes.items[declaration.node].data = .empty_statement;
-            gpa.free(found.path);
+            __compile_free_import(gpa, found);
             _ = imports.orderedRemove(index);
             break;
         }
@@ -2450,7 +2714,7 @@ pub fn __compile_module_exists(
 // module the compiler wrote source around (`is_wrapped`), which may also import the internal
 // built-in modules, `import` for the rest. It adds each file only
 // `import()` or `require` names to the imports of `load_result`, so it is loaded and compiled in
-// for the request to find when it runs. A native built-in module has no parse to record its
+// for the request to find when it runs. A native built-in module and an alias have no parse to record their
 // dependencies as imports, so its static requests are added to the imports here, as the parser
 // records a JavaScript module's.
 //
@@ -2468,7 +2732,7 @@ pub fn __compile_load_file_requests(
     try load_result.request_paths.ensureTotalCapacity(gpa, lowered.requested_modules.len);
     for (lowered.requested_modules) |request| {
         const kind: module_resolver.RequestKind = if (request.is_require) .require else .import;
-        const path = try __compile_resolve_request(
+        const path = if (load_result.is_alias) try gpa.dupe(u8, importer_path) else try __compile_resolve_request(
             gpa,
             worker_settings,
             importer_path,
@@ -2478,14 +2742,15 @@ pub fn __compile_load_file_requests(
                 (request.is_static and
                     __compile_allows_typescript_import(importer_path, request.specifier)),
         );
-        load_result.request_paths.appendAssumeCapacity(path);
+        const key = try __compile_module_key(gpa, path, request.attributes);
+        load_result.request_paths.appendAssumeCapacity(key);
         const is_native_dependency = request.is_static and
-            node_modules.native_of(importer_path) != null;
+            (load_result.is_alias or node_modules.native_of(importer_path) != null);
         if (request.is_static and !is_native_dependency) {
             continue;
         }
         try load_result.imports.ensureUnusedCapacity(gpa, 1);
-        const import_path = try gpa.dupe(u8, path);
+        const import_path = try gpa.dupe(u8, key);
         load_result.imports.appendAssumeCapacity(.{
             .path = import_path,
             .location = request.location,
@@ -2583,12 +2848,15 @@ pub const ImportContext = struct {
 //
 // Resolves `specifier`, the module specifier of an import or export at `location`, against the
 // directory of the file the ImportContext `context` names, and records the import in its
-// LoadResult, as the ModuleRequestListener __compile_load_file_parse gives the parser.
+// LoadResult, with why node refuses its import attributes `attributes` when it does, as the
+// ModuleRequestListener __compile_load_file_parse gives the parser. The program then holds
+// node:internal/errors, which node's error for them comes from.
 //
 pub fn __compile_load_file_on_import(
     context: *anyopaque,
     gpa: Allocator,
     specifier: []const u8,
+    attributes: []const syntax_tree.RequestAttribute,
     location: SourceLocation,
 ) Allocator.Error!void {
     assert(location.line >= 1);
@@ -2606,11 +2874,119 @@ pub fn __compile_load_file_on_import(
         __compile_allows_internal(import_context.allows_internal, .import, location) or
             __compile_allows_typescript_import(import_context.importer_path, specifier),
     );
+    const key = try __compile_module_key(gpa, path, attributes);
+    const refusal = __compile_check_attributes(gpa, __compile_key_path(key), attributes) catch |err| {
+        gpa.free(key);
+        return err;
+    };
     imports.appendAssumeCapacity(.{
-        .path = path,
+        .path = key,
         .location = location,
         .is_dynamic = false,
+        .refusal = refusal,
     });
+    if (refusal != null) {
+        try __compile_load_import_errors(gpa, import_context.load_result);
+    }
+}
+
+//
+// Returns whether the module at `path` runs once for each `type` import attribute it is imported
+// with: a TypeScript file, whose formats node's formatTypeMap leaves out, so node takes any type
+// for one and its loader keeps a module for each.
+//
+pub fn __compile_takes_any_type(path: []const u8) bool {
+    if (node_modules.is_builtin_path(path)) {
+        return false;
+    }
+    return std.mem.endsWith(u8, path, ".ts") or std.mem.endsWith(u8, path, ".mts") or
+        std.mem.endsWith(u8, path, ".cts");
+}
+
+//
+// Returns the key the module at `path`, which it takes, has in the program when it is imported
+// with `attributes`, as node's loader keys its cache by the URL and the `type` attribute: the path
+// alone, or, for a TypeScript file imported with a type, the path, a zero byte, which no path
+// holds, and the type. The caller owns the result.
+//
+pub fn __compile_module_key(
+    gpa: Allocator,
+    path: []u8,
+    attributes: []const syntax_tree.RequestAttribute,
+) Allocator.Error![]u8 {
+    const import_type = syntax_tree.type_attribute(attributes) orelse return path;
+    if (!__compile_takes_any_type(path)) {
+        return path;
+    }
+    defer gpa.free(path);
+    return std.mem.concat(gpa, u8, &.{ path, "\x00", import_type });
+}
+
+//
+// Returns the path in the module key `key`.
+//
+pub fn __compile_key_path(key: []const u8) []const u8 {
+    const end = std.mem.indexOfScalar(u8, key, 0) orelse return key;
+    return key[0..end];
+}
+
+//
+// The compile errors of a static import whose attributes node refuses.
+//
+pub const attribute_unsupported_message = "The only import attribute is `type`.";
+pub const attribute_missing_message = "An import of a JSON file needs `with { type: \"json\" }` " ++
+    "after the file's path.";
+pub const attribute_type_unsupported_message = "The only import type is \"json\".";
+pub const attribute_type_incompatible_message = "Only a JSON file is imported with the type " ++
+    "\"json\".";
+
+//
+// Checks the import attributes `attributes` of a static import of the module at `path` as node's
+// validateAttributes does (lib/internal/modules/esm/assert.js): an attribute other than `type` is
+// refused; then a TypeScript file takes any type, a JSON file needs the type json, and any other
+// module takes none. Returns null when node takes them, or why it refuses them, whose attributes
+// the caller owns.
+//
+pub fn __compile_check_attributes(
+    gpa: Allocator,
+    path: []const u8,
+    attributes: []const syntax_tree.RequestAttribute,
+) Allocator.Error!?AttributeRefusal {
+    const import_type = syntax_tree.type_attribute(attributes);
+    const is_json = !node_modules.is_builtin_path(path) and std.mem.endsWith(u8, path, ".json");
+    var has_right_type = import_type == null;
+    if (__compile_takes_any_type(path)) {
+        has_right_type = true;
+    } else if (is_json) {
+        has_right_type = import_type != null and std.mem.eql(u8, import_type.?, "json");
+    }
+    const has_other = attributes.len > @intFromBool(import_type != null);
+    if (has_right_type and !has_other) {
+        return null;
+    }
+    var message: []const u8 = attribute_type_incompatible_message;
+    if (has_other) {
+        message = attribute_unsupported_message;
+    } else if (import_type == null) {
+        message = attribute_missing_message;
+    } else if (!std.mem.eql(u8, import_type.?, "json")) {
+        message = attribute_type_unsupported_message;
+    }
+    var encoded: std.ArrayList(u8) = .empty;
+    errdefer encoded.deinit(gpa);
+    for (attributes) |attribute| {
+        for ([_][]const u8{ attribute.key, attribute.value }) |text| {
+            var length: [4]u8 = undefined;
+            std.mem.writeInt(u32, &length, @intCast(text.len), .little);
+            try encoded.appendSlice(gpa, &length);
+            try encoded.appendSlice(gpa, text);
+        }
+    }
+    return .{
+        .message = message,
+        .has_right_type = has_right_type,
+        .attributes = try encoded.toOwnedSlice(gpa),
+    };
 }
 
 //
@@ -2634,7 +3010,10 @@ pub fn __compile_load_files(
     assert(load_state.files.items.len == 0);
     assert(channels.jobs.capacity() >= @max(worker_count, 1));
 
-    const path = try std.fs.path.resolvePosix(gpa, &.{entry_path});
+    const slashed_path = try module_resolver.slash_path(gpa, module_resolver.on_windows, entry_path);
+    defer gpa.free(slashed_path);
+    const typed_path = try module_resolver.resolve_path(gpa, module_resolver.on_windows, "", slashed_path);
+    const path = try __compile_real_path(gpa, worker_settings, typed_path);
     defer gpa.free(path);
     const entry_index = try __compile_queue_file(gpa, load_state, path);
     assert(entry_index == 0);
@@ -2689,6 +3068,7 @@ pub fn __compile_next_job(load_state: *LoadState) LoadJob {
     return .{
         .file_index = file_index,
         .path = file.path,
+        .import_type = file.import_type,
     };
 }
 
@@ -2714,6 +3094,7 @@ pub fn __compile_record_report(
             .file_index = file_index,
             .location = found_import.location,
             .is_dynamic = found_import.is_dynamic,
+            .refusal = found_import.refusal,
         });
     }
     file.outcome = load_result.outcome;
@@ -2739,9 +3120,9 @@ pub fn __compile_record_report(
 }
 
 //
-// Adds the file at `path` to the back of the queue unless the queue has held it before, and
-// returns its index in `load_state.files`, so each file is loaded once however many imports name
-// it. It keeps a copy of `path` for a new file.
+// Adds the module with the key `path`, as __compile_module_key makes it, to the back of the queue
+// unless the queue has held it before, and returns its index in `load_state.files`, so each module
+// is loaded once however many imports name it. It keeps a copy of the key for a new file.
 //
 pub fn __compile_queue_file(
     gpa: Allocator,
@@ -2755,11 +3136,14 @@ pub fn __compile_queue_file(
     }
     try load_state.files.ensureUnusedCapacity(gpa, 1);
     try load_state.file_indexes.ensureUnusedCapacity(gpa, 1);
-    const owned_path = try gpa.dupe(u8, path);
-    errdefer gpa.free(owned_path);
+    const owned_key = try gpa.dupe(u8, path);
+    errdefer gpa.free(owned_key);
     const file = try gpa.create(LoadedFile);
+    const file_path = __compile_key_path(owned_key);
     file.* = .{
-        .path = owned_path,
+        .key = owned_key,
+        .path = file_path,
+        .import_type = if (file_path.len == owned_key.len) null else owned_key[file_path.len + 1 ..],
         .outcome = .waiting,
         .diagnostic = undefined,
         .imports = .empty,
@@ -2767,7 +3151,7 @@ pub fn __compile_queue_file(
     };
     const file_index: u32 = @intCast(load_state.files.items.len);
     load_state.files.appendAssumeCapacity(file);
-    load_state.file_indexes.putAssumeCapacityNoClobber(owned_path, file_index);
+    load_state.file_indexes.putAssumeCapacityNoClobber(owned_key, file_index);
     assert(load_state.files.items[file_index] == file);
     return file_index;
 }
@@ -2811,6 +3195,13 @@ pub const LoadFailure = struct {
     // Why the module cannot run, which decides the error the runtime gives.
     //
     kind: linker.FailureKind,
+
+    //
+    // For import attributes node refuses, what they are, and the index in LoadState.files of the
+    // module they are for.
+    //
+    refusal: ?AttributeRefusal = null,
+    refused_file_index: u32 = 0,
 };
 
 //
@@ -2857,6 +3248,35 @@ pub const LoadError = struct {
     // What kind of error it is.
     //
     kind: LoadErrorKind,
+
+    //
+    // For import attributes node refuses, what they are, and the index in `files` of the module
+    // they are for.
+    //
+    refusal: ?AttributeRefusal = null,
+    refused_file_index: u32 = 0,
+};
+
+//
+// A static import whose attributes node refuses unless its loader has a job for the module under
+// their type, which an earlier import() may have made. The runtime checks it as it loads the
+// importing module (mark_job in import-attributes.zig).
+//
+pub const LoadCondition = struct {
+    //
+    // How many modules have loaded when node's loader comes to the import.
+    //
+    position: u32,
+
+    //
+    // The index in `files` of the module the import names.
+    //
+    file_index: u32,
+
+    //
+    // What node refuses, when it does.
+    //
+    refusal: AttributeRefusal,
 };
 
 //
@@ -2878,6 +3298,11 @@ pub const LoadErrorKind = enum {
     // of the compiler, so it fails the compile wherever the file is.
     //
     missing_runtime_function,
+
+    //
+    // A static import has import attributes node refuses.
+    //
+    attributes,
 };
 
 //
@@ -2959,6 +3384,195 @@ pub fn __compile_first_load_error(
 }
 
 //
+// Returns the error the file `file` itself gives, at `file_index`, which its imports have no part
+// in: a syntax error, or a call of a runtime function the runtime image does not have.
+//
+pub fn __compile_own_load_error(file: *const LoadedFile, file_index: u32) ?LoadError {
+    const kind: LoadErrorKind = switch (file.outcome) {
+        .invalid_syntax => .syntax,
+        .missing_runtime_function => .missing_runtime_function,
+        else => return null,
+    };
+    return .{
+        .file_index = file_index,
+        .diagnostic = file.diagnostic,
+        .kind = kind,
+    };
+}
+
+//
+// Loads the file at `root` and what it imports statically as node's ModuleJobSync does (syncLink
+// in lib/internal/modules/esm/module_job.js): a file whose source compiles joins the loader's
+// cache, then each of its imports is resolved, found in the cache under its type or checked
+// against its import attributes, and loaded with what it imports before the next one. `is_loaded`
+// is the cache, a flag for each file, and gets the files loaded here. Adds each file to `loaded`
+// once all it imports is loaded. Returns the first error, which stops the walk and takes the files
+// still loading out of the cache again, or null.
+//
+pub fn __compile_walk_load(
+    gpa: Allocator,
+    files: []const *LoadedFile,
+    root: u32,
+    is_loaded: []bool,
+    loaded: *std.ArrayList(u32),
+    conditions: *std.ArrayList(LoadCondition),
+) Allocator.Error!?LoadError {
+    assert(root < files.len);
+    assert(is_loaded.len == files.len);
+
+    //
+    // A file that is loading, and the index of its next import.
+    //
+    const Frame = struct {
+        file: u32,
+        next_import: usize,
+    };
+    if (is_loaded[root]) {
+        return null;
+    }
+    if (__compile_own_load_error(files[root], root)) |load_error| {
+        return load_error;
+    }
+    var stack: std.ArrayList(Frame) = .empty;
+    defer {
+        for (stack.items) |frame| {
+            is_loaded[frame.file] = false;
+        }
+        stack.deinit(gpa);
+    }
+    try stack.append(gpa, .{
+        .file = root,
+        .next_import = 0,
+    });
+    is_loaded[root] = true;
+    while (stack.items.len > 0) {
+        const frame = &stack.items[stack.items.len - 1];
+        const file_index = frame.file;
+        const file = files[file_index];
+        assert(file.outcome == .compiled);
+        if (frame.next_import == file.imports.items.len) {
+            try loaded.append(gpa, file_index);
+            _ = stack.pop();
+            continue;
+        }
+        const import = file.imports.items[frame.next_import];
+        frame.next_import += 1;
+        if (import.is_dynamic) {
+            continue;
+        }
+        const target = import.file_index;
+        const imported_file = files[target];
+        const missing_message: ?[]const u8 = switch (imported_file.outcome) {
+            .not_found => file_not_found_message,
+            .unreadable => file_unreadable_message,
+            else => null,
+        };
+        if (missing_message) |message| {
+            return .{
+                .file_index = file_index,
+                .diagnostic = .{
+                    .location = import.location,
+                    .message = message,
+                },
+                .kind = .resolution,
+            };
+        }
+        if (import.refusal) |refusal| {
+            // Another import() may have loaded the module by the time this one runs, and node then
+            // checks nothing, so the runtime decides.
+            if (!is_loaded[target] and refusal.has_right_type and root != 0) {
+                try conditions.append(gpa, .{
+                    .position = @intCast(loaded.items.len),
+                    .file_index = target,
+                    .refusal = refusal,
+                });
+            } else if (!is_loaded[target] or !refusal.has_right_type) {
+                return .{
+                    .file_index = file_index,
+                    .diagnostic = .{
+                        .location = import.location,
+                        .message = refusal.message,
+                    },
+                    .kind = .attributes,
+                    .refusal = refusal,
+                    .refused_file_index = target,
+                };
+            }
+        }
+        if (is_loaded[target]) {
+            continue;
+        }
+        if (__compile_own_load_error(imported_file, target)) |load_error| {
+            return load_error;
+        }
+        is_loaded[target] = true;
+        try stack.append(gpa, .{
+            .file = target,
+            .next_import = 0,
+        });
+    }
+    return null;
+}
+
+//
+// Loads the entry file and what it imports statically as __compile_walk_load does, leaving in
+// `is_loaded` the files node's ES module loader has before the program's code runs: none when the
+// entry file is a CommonJS module, which node's CommonJS loader runs. Returns the first error.
+//
+pub fn __compile_walk_entry(gpa: Allocator, files: []const *LoadedFile, is_loaded: []bool) Allocator.Error!?LoadError {
+    @memset(is_loaded, false);
+    var loaded: std.ArrayList(u32) = .empty;
+    defer loaded.deinit(gpa);
+    var conditions: std.ArrayList(LoadCondition) = .empty;
+    defer conditions.deinit(gpa);
+    const load_error = try __compile_walk_load(gpa, files, 0, is_loaded, &loaded, &conditions);
+    assert(conditions.items.len == 0);
+    if (load_error == null and files[0].module_code.?.lowered.is_commonjs) {
+        @memset(is_loaded, false);
+    }
+    return load_error;
+}
+
+//
+// Returns the load order indexes of the modules of the program node's loader has loaded by the
+// time the module at `root`, which cannot run, fails, other than the module itself: the jobs its
+// linking makes, which stay in the loader's cache. `positions` holds the load order index of each
+// file. The caller owns the list.
+//
+pub fn __compile_loaded_modules(
+    gpa: Allocator,
+    files: []const *LoadedFile,
+    root: u32,
+    positions: []const u32,
+    conditions: *std.ArrayList(LoadCondition),
+) Allocator.Error![]u32 {
+    const is_loaded = try gpa.alloc(bool, files.len);
+    defer gpa.free(is_loaded);
+    const entry_error = try __compile_walk_entry(gpa, files, is_loaded);
+    assert(entry_error == null);
+    var loaded: std.ArrayList(u32) = .empty;
+    errdefer loaded.deinit(gpa);
+    _ = try __compile_walk_load(gpa, files, root, is_loaded, &loaded, conditions);
+    var count: usize = 0;
+    var condition: usize = 0;
+    for (loaded.items, 0..) |file_index, order| {
+        while (condition < conditions.items.len and conditions.items[condition].position == order) : (condition += 1) {
+            conditions.items[condition].position = @intCast(count);
+        }
+        const position = positions[file_index];
+        if (file_index != root and position != linker.missing_module) {
+            loaded.items[count] = position;
+            count += 1;
+        }
+    }
+    for (conditions.items[condition..]) |*rest| {
+        rest.position = @intCast(count);
+    }
+    loaded.shrinkRetainingCapacity(count);
+    return loaded.toOwnedSlice(gpa);
+}
+
+//
 // Points `module_diagnostic` at `load_error` and returns the compile error it gives: a syntax
 // error in error.InvalidSyntax, any other in error.InvalidProgram.
 //
@@ -3012,7 +3626,8 @@ pub fn __compile_load_order(
 // Walks the imports from the entry file, as __compile_load_order says, and returns the plan.
 // `failure_of` holds, for each file the caller already knows cannot run, its LoadFailure, and the
 // walk fills in the others it finds: each file a dynamic request reaches is checked once with
-// __compile_first_load_error. The entry file's static imports must already have been checked.
+// __compile_walk_load. The files the entry file imports statically must already have loaded. An
+// import among them whose attributes node refuses fails the compile, in error.InvalidProgram.
 //
 pub fn __compile_plan(
     gpa: Allocator,
@@ -3024,9 +3639,6 @@ pub fn __compile_plan(
     assert(failure_of.len == files.len);
     assert(failure_of[0] == null);
 
-    const is_queued = try gpa.alloc(bool, files.len);
-    defer gpa.free(is_queued);
-    @memset(is_queued, false);
     const is_checked = try gpa.alloc(bool, files.len);
     defer gpa.free(is_checked);
     @memset(is_checked, false);
@@ -3041,6 +3653,20 @@ pub fn __compile_plan(
     errdefer load_order.deinit(gpa);
     var failures: std.ArrayList(LoadFailure) = .empty;
     errdefer failures.deinit(gpa);
+
+    // The files node's loader has before any import() runs, and a copy each import() starts from.
+    const is_loaded_at_start = try gpa.alloc(bool, files.len);
+    defer gpa.free(is_loaded_at_start);
+    if (try __compile_walk_entry(gpa, files, is_loaded_at_start)) |load_error| {
+        assert(load_error.kind == .attributes);
+        return __compile_report_load_error(module_diagnostic, load_error);
+    }
+    const is_loaded = try gpa.alloc(bool, files.len);
+    defer gpa.free(is_loaded);
+    var loaded: std.ArrayList(u32) = .empty;
+    defer loaded.deinit(gpa);
+    var conditions: std.ArrayList(LoadCondition) = .empty;
+    defer conditions.deinit(gpa);
 
     load_order.appendAssumeCapacity(0);
     is_ordered[0] = true;
@@ -3061,10 +3687,14 @@ pub fn __compile_plan(
                 failure_of[target] == null)
             {
                 is_checked[target] = true;
-                if (try __compile_first_load_error(gpa, files, target, is_queued)) |load_error| {
+                @memcpy(is_loaded, is_loaded_at_start);
+                loaded.clearRetainingCapacity();
+                conditions.clearRetainingCapacity();
+                if (try __compile_walk_load(gpa, files, target, is_loaded, &loaded, &conditions)) |load_error| {
                     const kind: linker.FailureKind = switch (load_error.kind) {
                         .resolution => .resolution,
                         .syntax => .syntax,
+                        .attributes => .attributes,
                         .missing_runtime_function => {
                             return __compile_report_load_error(module_diagnostic, load_error);
                         },
@@ -3074,6 +3704,8 @@ pub fn __compile_plan(
                         .error_file_index = load_error.file_index,
                         .diagnostic = load_error.diagnostic,
                         .kind = kind,
+                        .refusal = load_error.refusal,
+                        .refused_file_index = load_error.refused_file_index,
                     };
                 }
             }
@@ -3082,6 +3714,13 @@ pub fn __compile_plan(
                 if (!is_listed[target]) {
                     is_listed[target] = true;
                     try failures.append(gpa, failure);
+                    if (failure.kind == .attributes) {
+                        const errors_index = __compile_errors_file(files);
+                        if (!is_ordered[errors_index]) {
+                            is_ordered[errors_index] = true;
+                            load_order.appendAssumeCapacity(errors_index);
+                        }
+                    }
                 }
                 continue;
             }
@@ -3098,6 +3737,19 @@ pub fn __compile_plan(
         .order = order,
         .failures = try failures.toOwnedSlice(gpa),
     };
+}
+
+//
+// Returns the index in `files` of node:internal/errors, which every file with refused import
+// attributes loads.
+//
+pub fn __compile_errors_file(files: []const *LoadedFile) u32 {
+    for (files, 0..) |file, index| {
+        if (std.mem.eql(u8, file.path, node_modules.internal_errors_path)) {
+            return @intCast(index);
+        }
+    }
+    unreachable;
 }
 
 //

@@ -143,6 +143,71 @@ test "add_string and string_bytes keep a copy of each string" {
 // Checks clear_tree empties the tree and keeps its memory, so the next item's nodes start at
 // index 0 again without new allocations.
 //
+//
+// Checks request_attributes gives the attributes in the order of their keys, whether a key is a
+// name or a string, frees what it made when it runs out of memory, and that type_attribute finds
+// the type.
+//
+test "request_attributes sorts import attributes by key" {
+    const gpa = std.testing.allocator;
+    const Example = struct {
+        fn run(allocator: std.mem.Allocator) !void {
+            var tree: Tree = undefined;
+            syntax_tree.init_tree(&tree);
+            defer syntax_tree.deinit_tree(allocator, &tree);
+            const place: @FieldType(Node, "location") = .{
+                .line = 1,
+                .column = 1,
+            };
+            const type_key = try syntax_tree.add_string(allocator, &tree, "type");
+            const type_text = try syntax_tree.add_string(allocator, &tree, "json");
+            const mode_key = try syntax_tree.add_string(allocator, &tree, "mode");
+            const mode_text = try syntax_tree.add_string(allocator, &tree, "fast");
+            const type_attribute = try syntax_tree.add_node(allocator, &tree, .{
+                .location = place,
+                .is_parenthesized = false,
+                .data = .{ .import_attribute = .{
+                    .key = try syntax_tree.add_node(allocator, &tree, .{
+                        .location = place,
+                        .is_parenthesized = false,
+                        .data = .{ .identifier = type_key },
+                    }),
+                    .value = try syntax_tree.add_node(allocator, &tree, .{
+                        .location = place,
+                        .is_parenthesized = false,
+                        .data = .{ .string_literal = type_text },
+                    }),
+                } },
+            });
+            const mode_attribute = try syntax_tree.add_node(allocator, &tree, .{
+                .location = place,
+                .is_parenthesized = false,
+                .data = .{ .import_attribute = .{
+                    .key = try syntax_tree.add_node(allocator, &tree, .{
+                        .location = place,
+                        .is_parenthesized = false,
+                        .data = .{ .string_literal = mode_key },
+                    }),
+                    .value = try syntax_tree.add_node(allocator, &tree, .{
+                        .location = place,
+                        .is_parenthesized = false,
+                        .data = .{ .string_literal = mode_text },
+                    }),
+                } },
+            });
+            const list = try syntax_tree.add_node_list(allocator, &tree, &.{ type_attribute, mode_attribute });
+            const attributes = try syntax_tree.request_attributes(allocator, &tree, list);
+            defer allocator.free(attributes);
+            try expectEqual(@as(usize, 2), attributes.len);
+            try std.testing.expectEqualStrings("mode", attributes[0].key);
+            try std.testing.expectEqualStrings("fast", attributes[0].value);
+            try std.testing.expectEqualStrings("json", syntax_tree.type_attribute(attributes).?);
+            try std.testing.expect(syntax_tree.type_attribute(attributes[0..1]) == null);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(gpa, Example.run, .{});
+}
+
 test "clear_tree empties the tree and keeps its memory" {
     const gpa = std.testing.allocator;
     var tree: Tree = undefined;

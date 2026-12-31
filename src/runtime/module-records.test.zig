@@ -3,8 +3,10 @@
 //
 
 const std = @import("std");
+const string = @import("string.zig");
 const inspect = @import("inspect.zig");
 const module_records = @import("module-records.zig");
+const object_layout = @import("object-layout.zig");
 const program_info = @import("program-info.zig");
 const promise = @import("promise.zig");
 const runtime_state = @import("runtime-state.zig");
@@ -217,6 +219,11 @@ test "import_meta_of gives dirname and filename for POSIX and Windows paths" {
     try testing.expect(module_records.is_drive_path("c:/"));
     try testing.expect(!module_records.is_drive_path("c:"));
     try testing.expect(!module_records.is_drive_path("1:/a"));
+    try testing.expect(module_records.is_windows_path("//server/share/a.js"));
+    try testing.expect(!module_records.is_windows_path("/a.js"));
+    try testing.expect(string.equals_latin1(rt, module_records.file_name_value(rt, "C:/app/a.js"), "C:\\app\\a.js"));
+    try testing.expect(string.equals_latin1(rt, module_records.file_name_value(rt, "/app/a.js"), "/app/a.js"));
+    try testing.expectEqual(module_records.index_of_path(rt, "C:\\app\\main.js"), module_records.index_of_path(rt, "C:/app/main.js"));
 }
 
 test "evaluate_global_modules evaluates only the modules that define globals and throws their error" {
@@ -282,12 +289,14 @@ fn failed_module(path: []const u8, flags: u64, message: []const u8) ModuleInfo {
 }
 
 //
-// Returns the `message` property of the reason `rejected`, a rejected promise, holds.
+// Returns the `message` property of the reason `rejected`, a promise that rejects once the jobs
+// queued have run, holds.
 //
 fn rejection_message(rt: *runtime_state.Runtime, rejected: value_module.Value) test_runtime.Outcome {
     const state = promise.promise_of(rejected);
-    std.debug.assert(state.state == @import("object-layout.zig").promise_state.rejected);
     state.is_handled = 1;
+    std.debug.assert(promise.run_jobs(rt) == null);
+    std.debug.assert(state.state == object_layout.promise_state.rejected);
     promise.untrack_rejection(rt, rejected);
     return test_runtime.outcome_of(rt, object.get_property(rt, state.result, define.key_of(rt, "message")));
 }
@@ -341,8 +350,8 @@ test "a module that cannot run rejects every evaluation and source phase import 
 
     const specifier = test_runtime.text(rt, "./broken.js");
     const loaded = try (module_records.dynamic_import_source(rt, 0, specifier));
-    try testing.expectEqual(reason, promise.promise_of(loaded).result);
     _ = rejection_message(rt, loaded);
+    try testing.expectEqual(reason, promise.promise_of(loaded).result);
     const unlinked = try (module_records.dynamic_import_source(rt, 2, specifier));
     try test_runtime.expect_text(
         rt,
@@ -363,4 +372,93 @@ test "a module that cannot run rejects every evaluation and source phase import 
         rejection_message(rt, builtin),
         "Source phase import object is not defined for module 'node:fs'",
     );
+}
+
+//
+// Checks settle_import_later settles a promise in the job it is asked to, whether it fulfills or
+// rejects, which keeps import() promises in node's order.
+//
+test "settle_import_later settles after the number of jobs given" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    for ([_]bool{ false, true }) |is_rejected| {
+        const result = promise.create_intrinsic_promise(rt);
+        promise.promise_of(result).is_handled = 1;
+        module_records.settle_import_later(rt, result, test_runtime.number(7), is_rejected, 3);
+        for (0..3) |_| {
+            try testing.expect(promise.is_pending(result));
+            const job = rt.jobs.items[rt.job_queue_head];
+            rt.job_queue_head += 1;
+            try promise.run_job(rt, job);
+        }
+        try testing.expect(promise.run_jobs(rt) == null);
+        const settled: @TypeOf(object_layout.promise_state.rejected) = if (is_rejected)
+            object_layout.promise_state.rejected
+        else
+            object_layout.promise_state.fulfilled;
+        try testing.expectEqual(settled, promise.promise_of(result).state);
+        try testing.expectEqual(test_runtime.number(7), promise.promise_of(result).result);
+    }
+}
+
+//
+// Checks has_async_graph looks through every module a module imports, circles included,
+// note_entry_evaluation keeps only an evaluation that is still going, and index_of_path takes the
+// module without an import type first.
+//
+test "has_async_graph, note_entry_evaluation and index_of_path read the modules" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const main_requests = [_]u64{1};
+    const middle_requests = [_]u64{ 0, 2 };
+    const import_type = "json";
+    var program: ThreeModules = .{
+        .program = .{
+            .module_count = 3,
+            .globals_address = 0,
+            .globals_count = 0,
+            .relocations_address = 0,
+            .relocation_count = 0,
+            .linked_image_base = 0,
+        },
+        .modules = .{
+            module_with_path("/work/main.ts"),
+            module_with_path("/work/typed.ts"),
+            module_with_path("/work/typed.ts"),
+        },
+    };
+    program.modules[0].requested_modules_address = @intFromPtr(&main_requests);
+    program.modules[0].requested_module_count = main_requests.len;
+    program.modules[1].requested_modules_address = @intFromPtr(&middle_requests);
+    program.modules[1].requested_module_count = middle_requests.len;
+    program.modules[1].import_type_address = @intFromPtr(import_type.ptr);
+    program.modules[1].import_type_length = import_type.len;
+    rt.program = &program.program;
+    module_records.init_module_records(rt);
+    defer module_records.deinit_module_records(rt);
+
+    for (0..3) |index| {
+        module_records.record_of(rt, index).has_top_level_await = false;
+    }
+    try testing.expect(!module_records.has_async_graph(rt, 0));
+    module_records.record_of(rt, 2).has_top_level_await = true;
+    try testing.expect(module_records.has_async_graph(rt, 0));
+    try testing.expect(module_records.has_async_graph(rt, 1));
+
+    const evaluation = promise.create_intrinsic_promise(rt);
+    module_records.note_entry_evaluation(rt, 0, evaluation);
+    try testing.expectEqual(evaluation, module_records.record_of(rt, 0).evaluation_promise);
+    promise.fulfill_promise(rt, evaluation, value_module.undefined_value);
+    module_records.note_entry_evaluation(rt, 1, evaluation);
+    try testing.expectEqual(value_module.undefined_value, module_records.record_of(rt, 1).evaluation_promise);
+
+    try testing.expectEqual(@as(u64, 2), module_records.index_of_path(rt, "/work/typed.ts"));
+    try testing.expectEqual(module_records.missing_module, module_records.index_of_path(rt, "/work/no-such-file.ts"));
+    try testing.expectEqual(module_records.missing_module, module_records.index_of_path(rt, "node:nothing"));
+    program.modules[2].path_length = 0;
+    try testing.expectEqual(@as(u64, 1), module_records.index_of_path(rt, "/work/typed.ts"));
 }

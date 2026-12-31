@@ -419,8 +419,11 @@ pub fn dynamic_import_source_specifier(rt: *Runtime, referrer: u64, specifier: V
     const referrer_path = program_info.path_of(module_records.info_of(rt, referrer));
     const index = find_module(rt, referrer_path, bytes.items);
     if (index == module_records.missing_module) {
-        reject_unloadable_source(rt, referrer_path, bytes.items) catch {
-            return module_records.rejected_promise(rt);
+        var jobs = module_records.import_settle_jobs;
+        reject_unloadable_source(rt, referrer_path, bytes.items, &jobs) catch {
+            const result = promise.create_intrinsic_promise(rt);
+            module_records.settle_import_later(rt, result, promise.take_exception(rt), true, jobs);
+            return result;
         };
     }
     return module_records.dynamic_import_source(rt, index, text);
@@ -447,7 +450,7 @@ pub fn dynamic_import_specifier(rt: *Runtime, referrer: u64, specifier: Value, o
     const index = find_module(rt, referrer_path, bytes.items);
     if (index == module_records.missing_module) {
         reject_unloadable(rt, referrer_path, bytes.items) catch {
-            return module_records.rejected_promise(rt);
+            return module_records.failed_import(rt, promise.take_exception(rt));
         };
     }
     return module_records.dynamic_import_with(rt, index, text, attributes);
@@ -600,9 +603,15 @@ pub fn reject_unloadable(rt: *Runtime, referrer_path: []const u8, specifier: []c
 // attributes), and for a JavaScript file node's ERR_SOURCE_PHASE_NOT_DEFINED SyntaxError, since a
 // JavaScript module has no source object. A package or any other kind of file would need jsn to
 // compile it while the program runs, which it cannot, so it throws the EvalError
-// throw_not_compiled gives.
+// throw_not_compiled gives. `jobs` holds how many jobs after the call the import() rejects, and
+// gets one more for the SyntaxError, which node throws once the module's job has loaded.
 //
-pub fn reject_unloadable_source(rt: *Runtime, referrer_path: []const u8, specifier: []const u8) Thrown!void {
+pub fn reject_unloadable_source(
+    rt: *Runtime,
+    referrer_path: []const u8,
+    specifier: []const u8,
+    jobs: *u32,
+) Thrown!void {
     var buffer: [4096]u8 = undefined;
     const found = find_unloadable(rt, &buffer, referrer_path, specifier);
     const path = switch (found) {
@@ -633,6 +642,7 @@ pub fn reject_unloadable_source(rt: *Runtime, referrer_path: []const u8, specifi
     errors.append_text(rt, &message, url.items);
     errors.append_text(rt, &message, "'");
     const reason = errors.create_error(rt, .syntax_error, message.items);
+    jobs.* += 1;
     try object.set_property(rt, reason, object.key_from_bytes(rt, "code"), string.string_from_wtf8(rt, "ERR_SOURCE_PHASE_NOT_DEFINED"));
     return runtime_state.throw_value(rt, reason);
 }
@@ -671,15 +681,7 @@ pub fn find_module(rt: *Runtime, referrer_path: []const u8, specifier: []const u
         };
     }
     const resolved = normalize(&buffer, joined) orelse return module_records.missing_module;
-    const program = rt.program.?;
-    var index: u64 = 0;
-    while (index < program.module_count) : (index += 1) {
-        const path = program_info.path_of(module_records.info_of(rt, index));
-        if (std.mem.eql(u8, path, resolved)) {
-            return index;
-        }
-    }
-    return module_records.missing_module;
+    return module_records.index_of_path(rt, resolved);
 }
 
 //

@@ -413,7 +413,7 @@ pub fn file_name_of(rt: *Runtime, info: *const FunctionInfo) Value {
         return null_value;
     }
     if (module.flags & program_info.module_flag_commonjs != 0) {
-        return string.string_from_wtf8(rt, path);
+        return module_records.file_name_value(rt, path);
     }
     const gpa = runtime_state.system_allocator(rt);
     var url: std.ArrayList(u8) = .empty;

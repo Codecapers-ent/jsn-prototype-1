@@ -1000,6 +1000,92 @@ test "__run_parse_arguments_count reads only whole numbers in range" {
 }
 
 //
+// Checks __run_real_path_callback gives the path of the file symbolic links lead to, relative to
+// the directory for a relative path and absolute for an absolute one, and null for a path through
+// no link, a file that is not there and a directory whose path is not known.
+//
+test "__run_real_path_callback follows symbolic links" {
+    const gpa = std.testing.allocator;
+    if (@import("builtin").os.tag == .windows) {
+        // Making a link needs a privilege there.
+        var base_buffer: [std.fs.max_path_bytes]u8 = undefined;
+        var opener: main_module.RunDiskFileOpener = .{
+            .io = std.testing.io,
+            .directory = std.Io.Dir.cwd(),
+        };
+        try expect(try main_module.__run_real_path_callback(&opener, gpa, "build.zig") == null);
+        opener.base_directory = main_module.base_directory_of(std.testing.io, std.Io.Dir.cwd(), &base_buffer);
+        try expect(try main_module.__run_real_path_callback(&opener, gpa, "build.zig") == null);
+        return;
+    }
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try write_imports_program(temporary.dir);
+    try temporary.dir.symLink(std.testing.io, "app/lib", "linked", .{});
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const length = try temporary.dir.realPathFile(std.testing.io, ".", &buffer);
+    var opener: main_module.RunDiskFileOpener = .{
+        .io = std.testing.io,
+        .directory = temporary.dir,
+        .base_directory = buffer[0..length],
+    };
+    const relative = (try main_module.__run_real_path_callback(&opener, gpa, "linked/greet.js")).?;
+    defer gpa.free(relative);
+    try expectEqualStrings("app/lib/greet.js", relative);
+    const linked = try std.fs.path.join(gpa, &.{ buffer[0..length], "linked/greet.js" });
+    defer gpa.free(linked);
+    const absolute = (try main_module.__run_real_path_callback(&opener, gpa, linked)).?;
+    defer gpa.free(absolute);
+    try expect(std.mem.endsWith(u8, absolute, "/app/lib/greet.js"));
+    try expect(std.mem.startsWith(u8, absolute, buffer[0..length]));
+    try expect(try main_module.__run_real_path_callback(&opener, gpa, "app/lib/greet.js") == null);
+    try expect(try main_module.__run_real_path_callback(&opener, gpa, "linked/gone.js") == null);
+    opener.base_directory = null;
+    try expect(try main_module.__run_real_path_callback(&opener, gpa, "linked/greet.js") == null);
+}
+
+//
+// Checks follow_links, the walk used on Windows, follows a link to a folder, a link in the folder it
+// leads to and an absolute one, and gives null for a circle of links and for a missing file.
+//
+test "follow_links follows the links in every part of a path" {
+    if (@import("builtin").os.tag == .windows) {
+        // Making a link needs a privilege there.
+        return;
+    }
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try write_imports_program(temporary.dir);
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const base = buffer[0..try temporary.dir.realPathFile(io, ".", &buffer)];
+    const greet = try std.fs.path.join(gpa, &.{ base, "app/lib/greet.js" });
+    defer gpa.free(greet);
+    try temporary.dir.symLink(io, "./app/../app", "linked", .{});
+    try temporary.dir.symLink(io, "../linked/lib", "app/again", .{});
+    try temporary.dir.symLink(io, greet, "greet.js", .{});
+    try temporary.dir.symLink(io, "circle", "circle", .{});
+    for ([_]struct { []const u8, bool }{
+        .{ "linked/again/greet.js", true },
+        .{ "greet.js", true },
+        .{ "app/lib/greet.js", true },
+        .{ "circle/greet.js", false },
+        .{ "linked/gone.js", false },
+    }) |case| {
+        const path = try std.fs.path.join(gpa, &.{ base, case[0] });
+        defer gpa.free(path);
+        var followed_buffer: [std.fs.max_path_bytes]u8 = undefined;
+        const followed = main_module.follow_links(io, true, path, &followed_buffer);
+        if (case[1]) {
+            try expectEqualStrings(greet, followed.?);
+        } else {
+            try expect(followed == null);
+        }
+    }
+}
+
+//
 // Opens the file at `path` in `directory` through __run_open_file_callback, reads the whole
 // stream into memory for the test, closes it and returns the bytes, owned by the caller.
 //
@@ -1121,15 +1207,13 @@ test "base_directory_of gives the absolute path of a directory" {
     defer temporary.cleanup();
     var buffer: [std.fs.max_path_bytes]u8 = undefined;
     const path = main_module.base_directory_of(std.testing.io, temporary.dir, &buffer);
-    if (@import("builtin").os.tag == .windows) {
-        try expectEqual(null, path);
-        return;
-    }
-    try std.testing.expect(std.mem.startsWith(u8, path.?, "/"));
+    const windows = @import("builtin").os.tag == .windows;
+    const start = if (windows) path.?[1..3] else path.?[0..1];
+    try expectEqualStrings(if (windows) ":/" else "/", start);
     try std.testing.expect(std.mem.endsWith(u8, path.?, &temporary.sub_path));
     var current_buffer: [std.fs.max_path_bytes]u8 = undefined;
     const current = main_module.base_directory_of(std.testing.io, std.Io.Dir.cwd(), &current_buffer);
-    try std.testing.expect(std.mem.startsWith(u8, current.?, "/"));
+    try std.testing.expect(std.mem.startsWith(u8, if (windows) current.?[2..] else current.?, "/"));
 }
 
 //

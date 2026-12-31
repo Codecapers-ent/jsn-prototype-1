@@ -45,12 +45,14 @@ fn ignore_module_request(
     context: *anyopaque,
     gpa: Allocator,
     specifier: []const u8,
+    attributes: []const syntax_tree.RequestAttribute,
     location: SourceLocation,
 ) Allocator.Error!void {
     _ = context;
     _ = gpa;
     _ = specifier;
     _ = location;
+    _ = attributes;
 }
 
 //

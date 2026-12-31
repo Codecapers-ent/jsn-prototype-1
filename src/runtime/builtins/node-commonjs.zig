@@ -1103,15 +1103,16 @@ pub fn module_index_of_path(rt: *Runtime, path: Value) Thrown!Value {
     string.append_utf8(rt, &bytes, gpa, path, false) catch {
         return errors.throw_type_error(rt, "Out of memory");
     };
-    const count = module_count(rt);
-    var index: u64 = 0;
-    while (index < count) : (index += 1) {
-        const info = module_records.info_of(rt, index);
-        if (std.mem.eql(u8, program_info.path_of(info), bytes.items)) {
-            return number_value(@floatFromInt(index));
-        }
+    const index = module_records.index_of_path(rt, bytes.items);
+    if (index == module_records.missing_module) {
+        return number_value(-1);
     }
-    return number_value(-1);
+    // A TypeScript ES module is a module for each `type` import attribute, and `require` gives none.
+    const info = module_records.info_of(rt, index);
+    if (program_info.import_type_of(info) != null and info.flags & program_info.module_flag_commonjs == 0) {
+        return number_value(-1);
+    }
+    return number_value(@floatFromInt(index));
 }
 
 //
@@ -1135,15 +1136,15 @@ pub fn checked_module_index(rt: *Runtime, index: Value) Thrown!u64 {
 
 //
 // Returns the path of module `index`: an absolute path when the compiler knew the
-// folder it compiled in, `node:<name>` for a built-in module, as the native
-// modulePath gave it.
+// folder it compiled in, with `\` between folders for a Windows path, and
+// `node:<name>` for a built-in module.
 //
 pub fn module_path_value(rt: *Runtime, index: Value) Thrown!Value {
     assert(index != value_module.empty_value);
     const checked = try checked_module_index(rt, index);
     const path = program_info.path_of(module_records.info_of(rt, checked));
     assert(path.len > 0);
-    return string.string_from_wtf8(rt, path);
+    return module_records.file_name_value(rt, path);
 }
 
 //
@@ -1959,7 +1960,7 @@ pub fn require_from_inner(rt: *Runtime, state: Value, index: Value) Thrown!Requi
     }
     // node's require of an ES module makes its job, and those of what it imports, in the ES
     // module loader's cache before evaluating it.
-    import_attributes.mark_required(rt, try checked_module_index(rt, index));
+    try import_attributes.mark_required(rt, try checked_module_index(rt, index));
     const namespace = try evaluate_module_value(rt, index);
     return RequireOutcome{
         .from_factory = false,

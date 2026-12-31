@@ -211,9 +211,9 @@ test "mark_job makes the jobs node's loader cache holds" {
     program.modules[0].flags = program_info.module_flag_commonjs;
     import_attributes.mark_entry(rt, 0);
     try testing.expectEqual(import_attributes.Job.none, module_records.record_of(rt, 0).job);
-    import_attributes.mark_required(rt, 0);
+    try import_attributes.mark_required(rt, 0);
     try testing.expectEqual(import_attributes.Job.none, module_records.record_of(rt, 0).job);
-    import_attributes.mark_required(rt, 1);
+    try import_attributes.mark_required(rt, 1);
     try testing.expectEqual(import_attributes.Job.none, module_records.record_of(rt, 1).job);
 
     try testing.expect(import_attributes.mark_job(rt, 2, .source));
@@ -249,10 +249,18 @@ test "mark_job makes the jobs node's loader cache holds" {
     // The source phase job stays in the cache, linked, though its linking failed.
     try testing.expectEqual(import_attributes.Job.loaded, module_records.record_of(rt, 2).job);
 
+    // A module that failed to load keeps the jobs of the modules it lists, which had loaded.
+    const loaded_requests = [_]u64{1};
+    module_records.record_of(rt, 1).job = .none;
+    program.modules[3] = module_info("/work/broken.js", program_info.module_flag_failed_attributes, &loaded_requests);
+    try testing.expect(!import_attributes.mark_job(rt, 3, .evaluation));
+    try testing.expectEqual(import_attributes.Job.none, module_records.record_of(rt, 3).job);
+    try testing.expectEqual(import_attributes.Job.loaded, module_records.record_of(rt, 1).job);
+
     // A required ES module makes its jobs.
     module_records.record_of(rt, 1).job = .none;
     program.modules[1] = module_info("/work/other.mjs", 0, &.{});
-    import_attributes.mark_required(rt, 1);
+    try import_attributes.mark_required(rt, 1);
     try testing.expectEqual(import_attributes.Job.loaded, module_records.record_of(rt, 1).job);
 }
 
@@ -358,5 +366,39 @@ test "validate_attributes throws node's import attribute errors" {
     try test_runtime.expect_text(rt, thrown_message(rt, .{ .thrown = state.result }), import_attributes.non_object_argument_message);
     const source_rejected = try module_records.dynamic_import_source(rt, json_index + 0, test_runtime.text(rt, "./data.json"));
     promise.promise_of(source_rejected).is_handled = 1;
-    promise.untrack_rejection(rt, source_rejected);
+    try testing.expect(promise.run_jobs(rt) == null);
+
+    // A module that failed for a static import's attributes throws what validateAttributes does.
+    const failed = test_runtime.outcome_of(rt, blk: {
+        import_attributes.throw_failed_attributes(rt, "\x0f\x00\x00\x00/work/data.json\x04\x00\x00\x00type\x03\x00\x00\x00css") catch break :blk error.Thrown;
+        unreachable;
+    });
+    try test_runtime.expect_text(rt, thrown_message(rt, failed), "Import attribute \"type\" with value \"css\" is not supported in file:///work/data.json");
+
+    // instance_of finds a TypeScript file's module for a type, and throws for a type the program
+    // was not compiled with, after node's own checks of the attributes.
+    const css_type = "css";
+    const css_index: u64 = if (errors_index == 6) 7 else 6;
+    const css_module = &modules.program.modules[css_index];
+    css_module.path_address = @intFromPtr(typed_path.ptr);
+    css_module.path_length = typed_path.len;
+    css_module.import_type_address = @intFromPtr(css_type.ptr);
+    css_module.import_type_length = css_type.len;
+    css_module.flags = 0;
+    modules.program.modules[typed_index].flags = 0;
+    try testing.expectEqual(css_index, try import_attributes.instance_of(rt, typed_index, css));
+    try testing.expectEqual(typed_index, try import_attributes.instance_of(rt, css_index, none));
+    try testing.expectEqual(json_index, try import_attributes.instance_of(rt, json_index, css));
+    const not_compiled = test_runtime.outcome_of(rt, blk: {
+        _ = import_attributes.instance_of(rt, typed_index, json) catch break :blk error.Thrown;
+        break :blk undefined_value;
+    });
+    try test_runtime.expect_thrown(rt, not_compiled, "EvalError");
+    const checked_first = test_runtime.outcome_of(rt, blk: {
+        _ = import_attributes.instance_of(rt, typed_index, json_extra) catch break :blk error.Thrown;
+        break :blk undefined_value;
+    });
+    try test_runtime.expect_thrown(rt, checked_first, "TypeError");
+    modules.program.modules[typed_index].flags = program_info.module_flag_commonjs;
+    try testing.expectEqual(typed_index, try import_attributes.instance_of(rt, typed_index, json));
 }

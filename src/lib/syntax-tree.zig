@@ -1312,6 +1312,64 @@ pub fn string_bytes(tree: *const Tree, reference: StringReference) []const u8 {
     return bytes;
 }
 
+//
+// One import attribute of a static import or export, or of an `import()` whose options are
+// written out: its key and its value as text.
+//
+pub const RequestAttribute = struct {
+    //
+    // The attribute's name, such as `type`.
+    //
+    key: []const u8,
+
+    //
+    // Its value, such as `json`.
+    //
+    value: []const u8,
+};
+
+//
+// Returns the attributes of `list`, ImportAttribute nodes, in the order of their keys, which is
+// the order V8 gives them to node's loader in. The caller owns the list, and its text is borrowed
+// from `tree` until it next grows.
+//
+pub fn request_attributes(gpa: Allocator, tree: *const Tree, list: NodeList) Allocator.Error![]RequestAttribute {
+    const attributes = try gpa.alloc(RequestAttribute, list.count);
+    for (node_list_items(tree, list), attributes) |node, *attribute| {
+        const fields = node_at(tree, node).data.import_attribute;
+        const key = switch (node_at(tree, fields.key).data) {
+            .identifier, .string_literal => |text| text,
+            else => unreachable,
+        };
+        attribute.* = .{
+            .key = string_bytes(tree, key),
+            .value = string_bytes(tree, node_at(tree, fields.value).data.string_literal),
+        };
+    }
+    std.sort.insertion(RequestAttribute, attributes, {}, __request_attributes_less);
+    return attributes;
+}
+
+//
+// Orders attributes by their keys.
+//
+pub fn __request_attributes_less(context: void, left: RequestAttribute, right: RequestAttribute) bool {
+    _ = context;
+    return std.mem.lessThan(u8, left.key, right.key);
+}
+
+//
+// Returns the value of the attribute `type` in `attributes`, or null when it has none.
+//
+pub fn type_attribute(attributes: []const RequestAttribute) ?[]const u8 {
+    for (attributes) |attribute| {
+        if (std.mem.eql(u8, attribute.key, "type")) {
+            return attribute.value;
+        }
+    }
+    return null;
+}
+
 test {
     _ = @import("syntax-tree.test.zig");
 }

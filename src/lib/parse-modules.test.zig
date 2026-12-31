@@ -40,21 +40,27 @@ const Fixture = struct {
 };
 
 //
-// Notes a module specifier in the fixture's requests as `specifier@line:column` and a line feed,
-// so a test can check which specifiers the parser passed on, where, and in what order.
+// Notes a module specifier in the fixture's requests as `specifier@line:column`, its import
+// attributes and a line feed, so a test can check which specifiers the parser passed on, where,
+// and in what order.
 //
 fn note_module_request(
     context: *anyopaque,
     gpa: Allocator,
     specifier: []const u8,
+    attributes: []const syntax_tree.RequestAttribute,
     location: SourceLocation,
 ) Allocator.Error!void {
     const requests: *std.ArrayList(u8) = @ptrCast(@alignCast(context));
-    try requests.print(gpa, "{s}@{d}:{d}\n", .{
+    try requests.print(gpa, "{s}@{d}:{d}", .{
         specifier,
         location.line,
         location.column,
     });
+    for (attributes) |attribute| {
+        try requests.print(gpa, " {s}={s}", .{ attribute.key, attribute.value });
+    }
+    try requests.append(gpa, '\n');
 }
 
 //
@@ -270,6 +276,18 @@ test "parse_import_declaration passes each specifier to the listener before read
     );
     try expectEqualStrings("a@1:8\nc@2:15\n", fixture.requests.items);
     try expect_diagnostic(&fixture, 2, 19, "Expected `;` or a new line here.");
+}
+
+//
+// Checks the listener gets the import attributes of a request in the order of their keys.
+//
+test "parse_import_declaration passes the import attributes to the listener" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "import a from \"b\" with { type: \"json\", \"mode\": \"fast\" };");
+    defer deinit_fixture(gpa, &fixture);
+    _ = try parse_modules.parse_import_declaration(gpa, &fixture.parser);
+    try expectEqualStrings("b@1:15 mode=fast type=json\n", fixture.requests.items);
 }
 
 test "parse_import_declaration refuses a broken clause" {
@@ -727,7 +745,7 @@ test "parse_export_all_declaration parses `*` with or without a name" {
         \\      value: Literal "json"
         \\
     );
-    try expectEqualStrings("c@1:20\n", fixture.requests.items);
+    try expectEqualStrings("c@1:20 type=json\n", fixture.requests.items);
     try expect_parse("export * as \"d e\" from \"f\"", parse_modules.parse_export_declaration,
         \\ExportAllDeclaration
         \\  exported: Literal "d e"

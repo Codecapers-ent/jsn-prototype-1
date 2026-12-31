@@ -37,8 +37,8 @@ const Tree = syntax_tree.Tree;
 pub const ParseError = tokenizer_module.TokenizeError;
 
 //
-// Hears about each module specifier of a static import or export while it is the current token,
-// so the compiler can start loading the module it names while the parser carries on, and a
+// Hears about each module specifier of a static import or export once its import attributes are
+// read, so the compiler can start loading the module it names while the parser carries on, and a
 // syntax error later in the file never hides an import before it.
 //
 pub const ModuleRequestListener = struct {
@@ -48,13 +48,15 @@ pub const ModuleRequestListener = struct {
     context: *anyopaque,
 
     //
-    // Takes note of `specifier`, the value of the string literal at `location`, which is borrowed
-    // until the parser reads on. It can only run out of memory.
+    // Takes note of `specifier`, the value of the string literal at `location`, and of the import
+    // attributes after it, in the order of their keys. Both are borrowed until the parser reads
+    // on. It can only run out of memory.
     //
     on_module_request: *const fn (
         context: *anyopaque,
         gpa: Allocator,
         specifier: []const u8,
+        attributes: []const syntax_tree.RequestAttribute,
         location: SourceLocation,
     ) Allocator.Error!void,
 };

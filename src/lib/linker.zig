@@ -102,7 +102,7 @@ pub const program_info_size: u32 = 10 * 8;
 //
 // The size of one ModuleInfo record.
 //
-pub const module_info_size: u32 = 12 * 8;
+pub const module_info_size: u32 = 14 * 8;
 
 //
 // The size of one ExportInfo record.
@@ -172,6 +172,19 @@ pub const module_flag_failed_link: u64 = 1 << 4;
 pub const module_flag_commonjs: u64 = 1 << 5;
 
 //
+// The ModuleInfo flag of a module that could not be loaded because it, or a module it imports
+// statically, imports a module with import attributes node refuses. The runtime rejects with
+// node's error for them, which it makes from its failure message.
+//
+pub const module_flag_failed_attributes: u64 = 1 << 6;
+
+//
+// The ModuleInfo flag of a module with static imports whose attributes node refuses unless its
+// loader has the module they name. Its failure message starts with these conditions.
+//
+pub const module_flag_conditions: u64 = 1 << 7;
+
+//
 // Why a module that only `import()` or `require` reaches cannot run, which decides the error the
 // runtime gives for it.
 //
@@ -190,6 +203,11 @@ pub const FailureKind = enum {
     // A name it or a module it imports statically imports or re-exports does not resolve.
     //
     link,
+
+    //
+    // It, or a module it imports statically, imports a module with import attributes node refuses.
+    //
+    attributes,
 };
 
 //
@@ -211,9 +229,27 @@ pub const LinkFailure = struct {
 
     //
     // The message of the error the runtime gives: the compile error, after the path, line and
-    // column of the place it is in.
+    // column of the place it is in. For refused import attributes, the strings the runtime makes
+    // node's error from, as program-info.zig's FailedAttributes reads them.
     //
     message: []const u8,
+
+    //
+    // The load order indexes of the modules of the program that node's loader has loaded by the
+    // time the module fails, whose jobs stay in its cache.
+    //
+    loaded_modules: []const u32 = &.{},
+
+    //
+    // The `type` import attribute that names this instance of a TypeScript module, or null.
+    //
+    import_type: ?[]const u8 = null,
+
+    //
+    // The conditions of the static imports on the way to the failure, as program-info.zig's
+    // LoadConditions reads them, or "" for none.
+    //
+    conditions: []const u8 = "",
 };
 
 //
@@ -224,6 +260,7 @@ pub fn failure_flag(kind: FailureKind) u64 {
         .resolution => module_flag_failed_resolution,
         .syntax => module_flag_failed_syntax,
         .link => module_flag_failed_link,
+        .attributes => module_flag_failed_attributes,
     };
 }
 
@@ -757,6 +794,17 @@ pub const LinkModule = struct {
     // The index in load order of the module each of its requests names.
     //
     request_modules: []const u32,
+
+    //
+    // The `type` import attribute that names this instance of a TypeScript module, or null.
+    //
+    import_type: ?[]const u8 = null,
+
+    //
+    // The conditions of the module's static imports, as program-info.zig's LoadConditions reads
+    // them, or "" for none.
+    //
+    conditions: []const u8 = "",
 };
 
 //
@@ -939,6 +987,16 @@ pub const Layout = struct {
     // LinkOptions.failures.
     //
     failure_count: u64 = 0,
+
+    //
+    // How many of them have a `type` import attribute, whose address is a relocation.
+    //
+    failure_type_count: u64 = 0,
+
+    //
+    // How many modules that run have conditions, whose failure message's address is a relocation.
+    //
+    condition_count: u64 = 0,
 };
 
 //
@@ -1445,6 +1503,12 @@ pub fn plan_layout(
         .image_end = 0,
         .failure_count = options.failures.len,
     };
+    for (options.failures) |failure| {
+        layout.failure_type_count += @intFromBool(failure.import_type != null);
+    }
+    for (modules) |module| {
+        layout.condition_count += @intFromBool(module.conditions.len > 0);
+    }
     errdefer free_layout(gpa, layout);
     if (writable_count > 0) {
         layout.segment_count = 3;
@@ -1568,8 +1632,9 @@ pub fn __plan_layout_data(
             runtime_relocation_count;
         for (modules) |module| {
             count += module.module_code.data_relocations.len;
+            count += @intFromBool(module.import_type != null);
         }
-        layout.relocation_count = count;
+        layout.relocation_count = count + layout.failure_type_count + layout.condition_count;
     }
     offset += layout.relocation_count * 8;
     layout.linker_data_size = offset;
@@ -1615,12 +1680,27 @@ pub fn linker_rodata_size(modules: []const LinkModule, link: *const ModuleLink) 
         }
     }
     for (modules) |module| {
-        size += module.path.len;
+        size += module.path.len + import_type_size(module.import_type) + conditions_size(module.conditions);
     }
     for (link.exports) |entry| {
         size += entry.name.len;
     }
     return size + call_sites_rodata_size(modules);
+}
+
+//
+// Returns the bytes `import_type` takes in the read-only data.
+//
+pub fn import_type_size(import_type: ?[]const u8) u64 {
+    const text = import_type orelse return 0;
+    return text.len;
+}
+
+//
+// Returns the bytes `conditions` take in the read-only data, their length before them included.
+//
+pub fn conditions_size(conditions: []const u8) u64 {
+    return if (conditions.len == 0) 0 else 4 + conditions.len;
 }
 
 //
@@ -1685,13 +1765,15 @@ pub fn call_sites_rodata_size(modules: []const LinkModule) u64 {
 
 //
 // Returns the size of the read-only data the records of the modules that cannot run take after
-// linker_rodata_size: each one's path, then its message.
+// linker_rodata_size: its list of the modules loaded before it failed, 8 bytes an entry, its path,
+// its conditions, its message and its `type` import attribute.
 //
 pub fn failures_rodata_size(failures: []const LinkFailure) u64 {
     var size: u64 = 0;
     for (failures) |failure| {
         assert(failure.path.len > 0);
-        size += failure.path.len + failure.message.len;
+        size += failure.loaded_modules.len * 8 + failure.path.len + failure.message.len +
+            import_type_size(failure.import_type) + conditions_size(failure.conditions);
     }
     return size;
 }
@@ -2133,7 +2215,8 @@ pub fn __write_program_program_info(writer: *LinkWriter, linker_rodata: []u8) vo
                 request_count += 1;
             }
         }
-        const flags = module_flags(lowered.has_top_level_await, lowered.is_commonjs, module.path);
+        const flags = module_flags(lowered.has_top_level_await, lowered.is_commonjs, module.path) |
+            condition_flag(module.conditions);
         const module_index: u32 = @intCast(index);
         const record_offset = program_info_size + index * module_info_size;
         const export_start = link.export_starts[index];
@@ -2150,9 +2233,20 @@ pub fn __write_program_program_info(writer: *LinkWriter, linker_rodata: []u8) vo
             link.export_starts[index + 1] - export_start,
             0,
             0,
+            0,
+            0,
         });
         for ([_]u64{ 0, 8, 24, 40, 64 }) |field| {
             __write_program_table_entry(writer, info_address + record_offset + field);
+        }
+    }
+    // The lists of the modules loaded before each failure, beside the modules' own lists, where
+    // each entry is aligned.
+    const loaded_address = base + layout.rodata_offset + rodata_cursor;
+    for (failures) |failure| {
+        for (failure.loaded_modules) |loaded| {
+            std.mem.writeInt(u64, linker_rodata[rodata_cursor..][0..8], loaded, .little);
+            rodata_cursor += 8;
         }
     }
     for (modules, 0..) |module, index| {
@@ -2161,8 +2255,15 @@ pub fn __write_program_program_info(writer: *LinkWriter, linker_rodata: []u8) vo
         rodata_cursor += module.path.len;
         const record_offset = program_info_size + index * module_info_size;
         std.mem.writeInt(u64, info[record_offset + 24 ..][0..8], path_address, .little);
+        __write_program_import_type(writer, linker_rodata, &rodata_cursor, record_offset, module.import_type);
+        if (module.conditions.len > 0) {
+            const message_address = base + layout.rodata_offset + rodata_cursor;
+            __write_program_conditions(linker_rodata, &rodata_cursor, module.conditions);
+            __write_program_words(info, record_offset + 80, &.{ message_address, 4 + module.conditions.len });
+            __write_program_table_entry(writer, info_address + record_offset + 80);
+        }
     }
-    __write_program_failures(writer, linker_rodata, &rodata_cursor);
+    __write_program_failures(writer, linker_rodata, &rodata_cursor, loaded_address);
     for (link.exports, 0..) |entry, index| {
         const name_address = base + layout.rodata_offset + rodata_cursor;
         @memcpy(linker_rodata[rodata_cursor..][0..entry.name.len], entry.name);
@@ -2256,12 +2357,19 @@ pub fn __write_program_call_sites(
 
 //
 // Writes the ModuleInfo record of each module that cannot run, after the modules' records, and
-// its path and message into `linker_rodata` from `rodata_cursor`, which it moves past them. The
-// record has no code: its instantiate and body fields are zero, and it requests and exports
-// nothing, with its lists' addresses pointing at valid places so the runtime can make empty
-// slices of them. Only the export names come after the failures in the read-only data.
+// its path and its message into `linker_rodata` from `rodata_cursor`, which it moves past them.
+// `loaded_address` is where the lists of the modules loaded before each one start. The record has
+// no code: its instantiate and body fields are zero, it requests the modules loaded before it
+// failed, and it exports nothing, with its lists' addresses pointing at valid places so the
+// runtime can make empty slices of them. Only the export names come after the failures in the
+// read-only data.
 //
-pub fn __write_program_failures(writer: *LinkWriter, linker_rodata: []u8, rodata_cursor: *u64) void {
+pub fn __write_program_failures(
+    writer: *LinkWriter,
+    linker_rodata: []u8,
+    rodata_cursor: *u64,
+    loaded_address: u64,
+) void {
     const layout = writer.layout;
     const modules = writer.modules;
     const failures = writer.options.failures;
@@ -2270,32 +2378,83 @@ pub fn __write_program_failures(writer: *LinkWriter, linker_rodata: []u8, rodata
     const info_address = base + layout.data_offset + layout.program_info_offset;
     const exports_address = info_address + program_info_size +
         (modules.len + failures.len) * module_info_size;
+    var requests_address = loaded_address;
     for (failures, modules.len..) |failure, index| {
         const path_address = base + layout.rodata_offset + rodata_cursor.*;
         @memcpy(linker_rodata[rodata_cursor.*..][0..failure.path.len], failure.path);
         rodata_cursor.* += failure.path.len;
         const message_address = base + layout.rodata_offset + rodata_cursor.*;
+        __write_program_conditions(linker_rodata, rodata_cursor, failure.conditions);
         @memcpy(linker_rodata[rodata_cursor.*..][0..failure.message.len], failure.message);
         rodata_cursor.* += failure.message.len;
         const record_offset = program_info_size + index * module_info_size;
         __write_program_words(info, record_offset, &.{
             0,
             0,
-            failure_flag(failure.kind),
+            failure_flag(failure.kind) | condition_flag(failure.conditions),
             path_address,
             failure.path.len,
-            base + layout.rodata_offset,
-            0,
+            requests_address,
+            failure.loaded_modules.len,
             0,
             exports_address,
             0,
             message_address,
-            failure.message.len,
+            conditions_size(failure.conditions) + failure.message.len,
+            0,
+            0,
         });
         for ([_]u64{ 24, 40, 64, 80 }) |field| {
             __write_program_table_entry(writer, info_address + record_offset + field);
         }
+        requests_address += failure.loaded_modules.len * 8;
+        __write_program_import_type(writer, linker_rodata, rodata_cursor, record_offset, failure.import_type);
     }
+}
+
+//
+// Returns the ModuleInfo flag of a module with the conditions `conditions`.
+//
+pub fn condition_flag(conditions: []const u8) u64 {
+    return if (conditions.len == 0) 0 else module_flag_conditions;
+}
+
+//
+// Writes `conditions` after their length into `linker_rodata` from `rodata_cursor`, which it moves
+// past them. Writes nothing for a module without any.
+//
+pub fn __write_program_conditions(linker_rodata: []u8, rodata_cursor: *u64, conditions: []const u8) void {
+    if (conditions.len == 0) {
+        return;
+    }
+    std.mem.writeInt(u32, linker_rodata[rodata_cursor.*..][0..4], @intCast(conditions.len), .little);
+    @memcpy(linker_rodata[rodata_cursor.* + 4 ..][0..conditions.len], conditions);
+    rodata_cursor.* += 4 + conditions.len;
+}
+
+//
+// Writes `import_type`, the `type` import attribute that names an instance of a TypeScript module,
+// into `linker_rodata` from `rodata_cursor`, which it moves past it, and its address and length
+// into the ModuleInfo record at `record_offset`. Writes nothing for a module without one.
+//
+pub fn __write_program_import_type(
+    writer: *LinkWriter,
+    linker_rodata: []u8,
+    rodata_cursor: *u64,
+    record_offset: u64,
+    import_type: ?[]const u8,
+) void {
+    const text = import_type orelse return;
+    const layout = writer.layout;
+    const info = writer.linker_data[layout.program_info_offset..];
+    @memcpy(linker_rodata[rodata_cursor.*..][0..text.len], text);
+    __write_program_words(info, record_offset + 96, &.{
+        layout.base + layout.rodata_offset + rodata_cursor.*,
+        text.len,
+    });
+    rodata_cursor.* += text.len;
+    const info_address = layout.base + layout.data_offset + layout.program_info_offset;
+    __write_program_table_entry(writer, info_address + record_offset + 96);
 }
 
 //

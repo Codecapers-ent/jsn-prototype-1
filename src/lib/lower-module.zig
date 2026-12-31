@@ -134,6 +134,13 @@ pub const ModuleRequest = struct {
     // request is never static.
     //
     is_require: bool = false,
+
+    //
+    // Its import attributes, in the order of their keys, owned by the LoweredModule: all of a
+    // static import's, and of an `import()` only the `type` its options write out as a string.
+    // Two requests of one specifier with other attributes are apart, as V8 keeps them.
+    //
+    attributes: []const syntax_tree.RequestAttribute = &.{},
 };
 
 //
@@ -439,6 +446,7 @@ pub fn free_lowered_module(gpa: Allocator, module: *LoweredModule) void {
     gpa.free(module.data_patches);
     for (module.requested_modules) |request| {
         gpa.free(request.specifier);
+        lower_context.free_request_attributes(gpa, request.attributes);
     }
     gpa.free(module.requested_modules);
     for (module.local_exports) |entry| {
@@ -739,16 +747,27 @@ pub fn module_name_text(tree: *const Tree, node: NodeIndex) []const u8 {
 }
 
 //
-// Adds the request of the module specifier string Literal `source`, static, and returns its index.
+// Adds the request of the module specifier string Literal `source` with the import attributes
+// `attributes`, static, and returns its index.
 //
 pub fn add_static_request(
     gpa: Allocator,
     module: *ModuleLowering,
     source: NodeIndex,
+    attributes: syntax_tree.NodeList,
 ) Allocator.Error!u32 {
     const node = syntax_tree.node_at(module.tree, source);
     const specifier = syntax_tree.string_bytes(module.tree, node.data.string_literal);
-    return lower_context.add_module_request(gpa, module, specifier, node.location, true);
+    const request_attributes = try syntax_tree.request_attributes(gpa, module.tree, attributes);
+    defer gpa.free(request_attributes);
+    return lower_context.add_attributed_request(
+        gpa,
+        module,
+        specifier,
+        request_attributes,
+        node.location,
+        true,
+    );
 }
 
 //
@@ -765,7 +784,7 @@ pub fn gather_records(
     const node = syntax_tree.node_at(tree, item);
     switch (node.data) {
         .import_declaration => |fields| {
-            const request = try add_static_request(gpa, module, fields.source);
+            const request = try add_static_request(gpa, module, fields.source, fields.attributes);
             for (syntax_tree.node_list_items(tree, fields.specifiers)) |specifier| {
                 if (fields.is_source_phase) {
                     try gather_source_import(gpa, module, specifier, request, records);
@@ -781,14 +800,14 @@ pub fn gather_records(
             }
             var request: ?u32 = null;
             if (fields.source) |source| {
-                request = try add_static_request(gpa, module, source);
+                request = try add_static_request(gpa, module, source, fields.attributes);
             }
             for (syntax_tree.node_list_items(tree, fields.specifiers)) |specifier| {
                 try gather_export_specifier(gpa, module, specifier, request, records);
             }
         },
         .export_all_declaration => |fields| {
-            const request = try add_static_request(gpa, module, fields.source);
+            const request = try add_static_request(gpa, module, fields.source, fields.attributes);
             if (fields.exported) |exported| {
                 try add_indirect_export(
                     gpa,

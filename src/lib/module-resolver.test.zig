@@ -401,3 +401,43 @@ test "__string_field gives a string field only" {
     try expectEqual(null, resolver.__string_field(parsed.value, "c"));
     try expectEqual(null, resolver.__string_field(.null, "a"));
 }
+
+//
+// Checks the root, the folder and the resolution of Windows paths: on a drive, on a share, from the
+// root of the drive and relative, and that such paths are ordinary names elsewhere.
+//
+test "Windows paths keep their drive or share" {
+    const gpa = std.testing.allocator;
+    for ([_]struct { []const u8, usize, usize }{
+        .{ "C:/a/b", 3, 0 },
+        .{ "C:", 0, 0 },
+        .{ "//server/share/a", 15, 1 },
+        .{ "//server/share", 14, 1 },
+        .{ "/a", 1, 1 },
+        .{ "a/b", 0, 0 },
+    }) |case| {
+        try std.testing.expectEqual(case[1], resolver.root_length(true, case[0]));
+        try std.testing.expectEqual(case[2], resolver.root_length(false, case[0]));
+    }
+    try std.testing.expectEqualStrings("C:/a", resolver.dirname(true, "C:/a/b").?);
+    try std.testing.expectEqualStrings("C:/", resolver.dirname(true, "C:/a").?);
+    try std.testing.expectEqual(null, resolver.dirname(true, "C:/"));
+    try std.testing.expectEqualStrings("//server/share/", resolver.dirname(true, "//server/share/a").?);
+    for ([_][3][]const u8{
+        .{ "C:/a/b", "../c.js", "C:/a/c.js" },
+        .{ "C:/a", "../../../c.js", "C:/c.js" },
+        .{ "C:/a/b", "/c.js", "C:/c.js" },
+        .{ "C:/a/b", "D:/x/./y", "D:/x/y" },
+        .{ "//server/share/a", "../../b", "//server/share/b" },
+        .{ "//server/share", "b", "//server/share/b" },
+        .{ "a/b", "../c", "a/c" },
+        .{ "", "C:/a/../b", "C:/b" },
+    }) |case| {
+        const resolved = try resolver.resolve_path(gpa, true, case[0], case[1]);
+        defer gpa.free(resolved);
+        try std.testing.expectEqualStrings(case[2], resolved);
+    }
+    const slashed = try resolver.slash_path(gpa, true, "src\\main.js");
+    defer gpa.free(slashed);
+    try std.testing.expectEqualStrings("src/main.js", slashed);
+}

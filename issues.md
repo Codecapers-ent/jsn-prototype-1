@@ -23,18 +23,15 @@ These are not faults, so they are left out: what jsn leaves out on purpose, whic
 
 ## Compiler and modules
 
-- **Static JSON imports:** `import data from "./data.json"` works without `with { type: "json" }`, where node throws `ERR_IMPORT_ATTRIBUTE_MISSING`, and an attribute other than `type` is not refused. [import-attributes.md](docs/import-attributes.md#departures-from-node)
-- **One TypeScript module under two types:** importing it once without a type and once with `type: "json"` runs it once, where node runs it twice. [import-attributes.md](docs/import-attributes.md#departures-from-node)
-- **Imports of a module that failed to link:** a later `import()` of one of them has its attributes checked, where node finds the module already loaded. [import-attributes.md](docs/import-attributes.md#departures-from-node)
-- **Order of failed imports:** when several broken modules load at once, their rejections can come in another order than node's. [front-end.md](docs/front-end.md#modules-that-cannot-run)
-- **Computed `import.source()`:** for a module that only a computed specifier names, one doc says it rejects with a `TypeError` where node gives a `SyntaxError`, and another says it gives node's error. Not confirmed. [runtime-abi.md](docs/runtime-abi.md#import), [front-end.md](docs/front-end.md#modules-that-cannot-run)
-- **Symbolic links:** a file reached through a symbolic link and through its real path becomes two modules, where node has one. [module-formats.md](docs/module-formats.md#what-jsn-cannot-do)
+- **An `import()` of a missing file:** one named by a string rejects with a `TypeError` with no code, as does one of a module whose static import is missing, where node gives an `Error` with the code `ERR_MODULE_NOT_FOUND`. [runtime-abi.md](docs/runtime-abi.md#modules-that-cannot-run)
+- **Repeated `import()` of a broken module:** each one rejects with the same error object, where node makes a new error each time for a module that failed to load or link. [runtime-abi.md](docs/runtime-abi.md#modules-that-cannot-run)
+- **`import.source()` of a module whose own import is broken:** it rejects with that import's error, where node gives `ERR_SOURCE_PHASE_NOT_DEFINED`. [runtime-abi.md](docs/runtime-abi.md#importsource)
+- **A `type` worked out as the program runs:** for a TypeScript module that no import names under that type, `import()` gives an `EvalError`, where node loads it. [import-attributes.md](docs/import-attributes.md#departures-from-node)
 - **CommonJS named exports:** an export node finds in a few more forms, such as `module.exports = require("./other.js")`, can't be imported by name, so the compile fails. [module-formats.md](docs/module-formats.md#import-of-a-commonjs-module)
 - **`file:` and `data:` specifiers:** an import can't name a file by URL. [module-formats.md](docs/module-formats.md#what-jsn-cannot-do)
 - **`import.meta.resolve`:** a package name throws, where node resolves it through `node_modules`. [module-formats.md](docs/module-formats.md#what-jsn-cannot-do)
 - **`require.resolve`:** its `paths` option is not supported. [module-formats.md](docs/module-formats.md#what-jsn-cannot-do)
 - **Computed `require`:** it reads no `package.json`, so it misses a compiled module that is reached through a package's `"exports"` or `"main"`. [module-formats.md](docs/module-formats.md#import-and-computed-specifiers)
-- **Compiling on Windows with a relative path:** module paths stay relative to the entry file, and `node_modules` folders and `package.json` files above that folder are not found. [module-formats.md](docs/module-formats.md#what-jsn-cannot-do)
 - **Deeply nested code:** nothing limits the depth or checks the stack, so the compiler can run out of stack and crash. [front-end.md](docs/front-end.md#limits)
 - **`x += 1` in a strict function inside `with`:** when reading `x` deletes it, jsn always throws, where node does not throw if the strict function itself holds the statement. [strict-mode.md](docs/strict-mode.md#the-with-statement)
 

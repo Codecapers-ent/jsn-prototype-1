@@ -74,6 +74,41 @@ test "import.meta, new.target and dynamic import with and without options" {
     try check_allocation_failures(source);
 }
 
+//
+// Checks written_import_type reads a type written as a string among plain entries, and gives null
+// for options that only running the program tells.
+//
+test "written_import_type reads a type the program writes out" {
+    const gpa = std.testing.allocator;
+    const Case = struct { options: []const u8, expected: ?[]const u8 };
+    const cases = [_]Case{
+        .{ .options = "{ with: { type: 'json' } }", .expected = "json" },
+        .{ .options = "{ 'with': { mode: 1, 2: 3, 'type': 'a', type: 'b' } }", .expected = "b" },
+        .{ .options = "{ with: {} }", .expected = null },
+        .{ .options = "{}", .expected = null },
+        .{ .options = "options", .expected = null },
+        .{ .options = "{ with: { type: kind } }", .expected = null },
+        .{ .options = "{ with: { type: 'json', ...rest } }", .expected = null },
+        .{ .options = "{ with: { ['type']: 'json' } }", .expected = null },
+        .{ .options = "{ with: { get type() { return 'json' } } }", .expected = null },
+        .{ .options = "{ with: { type() {} } }", .expected = null },
+    };
+    for (cases) |case| {
+        const source = try std.fmt.allocPrint(gpa, "import('./x.js', {s});\n", .{case.options});
+        defer gpa.free(source);
+        var fixture: fixture_module.FunctionFixture = undefined;
+        try fixture_module.init_function_fixture(gpa, source, &fixture);
+        defer fixture_module.deinit_function_fixture(gpa, &fixture);
+        const options = for (fixture.parsed.tree.nodes.items) |node| {
+            if (node.data == .import_expression) {
+                break node.data.import_expression.options.?;
+            }
+        } else unreachable;
+        const written = lower_expressions.written_import_type(&fixture.function, options);
+        try std.testing.expectEqualStrings(case.expected orelse "none", written orelse "none");
+    }
+}
+
 test "import.source() calls the source phase import functions" {
     const source = "let s = \"./x.js\";\nimport.source(\"./y.js\");\nimport.source(s);\n";
     try expect_calls_in_order(source, &.{

@@ -75,7 +75,7 @@ import template from "./email.html" with { type: "text" };
 
 The types are `json`, `jsonc`, `json5`, `yaml`, `toml`, `csv`, `tsv`, `xml` and `text`.
 
-A static import needs no `type` when the name says enough. An `import()` of a `.json` file needs `{ with: { type: "json" } }`, as in Node.js, and one of the other kinds doesn't. [import-attributes.md](import-attributes.md) explains how attributes are checked.
+Every import of a `.json` file needs `with { type: "json" }`, as in Node.js. The other kinds need no `type` when the name says enough. [import-attributes.md](import-attributes.md) explains how attributes are checked.
 
 `require("./settings.yaml")` gives the value itself.
 

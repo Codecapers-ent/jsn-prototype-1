@@ -1502,10 +1502,22 @@ pub fn lower_import_call(
     const source = lower_context.node_of(function, fields.source);
     if (source.data == .string_literal) {
         const text = lower_context.string_of(function, source.data.string_literal);
-        const request = try lower_context.add_module_request(
+        var attributes: []const syntax_tree.RequestAttribute = &.{};
+        var type_attribute: [1]syntax_tree.RequestAttribute = undefined;
+        if (fields.options) |options_node| {
+            if (written_import_type(function, options_node)) |import_type| {
+                type_attribute[0] = .{
+                    .key = "type",
+                    .value = import_type,
+                };
+                attributes = &type_attribute;
+            }
+        }
+        const request = try lower_context.add_attributed_request(
             gpa,
             function.module,
             text,
+            attributes,
             source.location,
             false,
         );
@@ -1523,6 +1535,50 @@ pub fn lower_import_call(
         try call(gpa, function, destination, name, &.{ index, specifier, options });
     }
     release_slots(function, mark);
+}
+
+//
+// Returns the `type` import attribute the options of an `import()` call write out, as in
+// `{ with: { type: "json" } }`, or null when they have none or hold anything but plain entries
+// with a string for the type, so only running the program tells it.
+//
+pub fn written_import_type(function: *const FunctionLowering, options: NodeIndex) ?[]const u8 {
+    const attributes = written_property(function, options, "with") orelse return null;
+    const value = written_property(function, attributes, "type") orelse return null;
+    const data = lower_context.node_of(function, value).data;
+    if (data != .string_literal) {
+        return null;
+    }
+    return lower_context.string_of(function, data.string_literal);
+}
+
+//
+// Returns the value of the last entry named `name` of the object literal `node`, or null when
+// `node` is not an object literal, has no such entry, or holds a spread, a method, an accessor or
+// a computed key.
+//
+pub fn written_property(function: *const FunctionLowering, node: NodeIndex, name: []const u8) ?NodeIndex {
+    const data = lower_context.node_of(function, node).data;
+    if (data != .object_expression) {
+        return null;
+    }
+    var found: ?NodeIndex = null;
+    for (syntax_tree.node_list_items(function.module.tree, data.object_expression)) |item| {
+        const entry = lower_context.node_of(function, item).data;
+        if (entry != .property or entry.property.kind != .init or entry.property.is_method or
+            entry.property.is_computed)
+        {
+            return null;
+        }
+        const key = switch (lower_context.node_of(function, entry.property.key).data) {
+            .identifier, .string_literal => |text| lower_context.string_of(function, text),
+            else => continue,
+        };
+        if (std.mem.eql(u8, key, name)) {
+            found = entry.property.value;
+        }
+    }
+    return found;
 }
 
 //

@@ -359,7 +359,7 @@ test "print_module prints the same tree as acorn" {
 //
 test "__print_module_on_module_request takes no note" {
     var context: u8 = 7;
-    try printer.__print_module_on_module_request(&context, std.testing.allocator, "./a.js", .{
+    try printer.__print_module_on_module_request(&context, std.testing.allocator, "./a.js", &.{}, .{
         .line = 1,
         .column = 8,
     });

@@ -112,11 +112,33 @@ pub const module_flag_failed_link: u64 = 1 << 4;
 pub const module_flag_commonjs: u64 = 1 << 5;
 
 //
-// The flag bits of a module that cannot run. Such a module has no code: its instantiate_info and
-// body_info are zero, it requests and exports nothing, and its failure message says why.
+// The ModuleInfo flag bit of a module that could not be loaded because it, or a module it imports
+// statically, imports a module with import attributes node refuses: an `import()` of it rejects
+// with node's error for them. Its failure message holds the path of the module they name and the
+// attributes, as failed_attributes_of reads them.
 //
-pub const module_flags_failed: u64 = module_flag_failed_resolution | module_flag_failed_syntax |
-    module_flag_failed_link;
+pub const module_flag_failed_attributes: u64 = 1 << 6;
+
+//
+// The ModuleInfo flag bit of a module with conditions: static imports whose attributes node
+// refuses unless its loader has a job for the module they name. The failure message then starts
+// with the conditions' length, a little-endian u32, and the conditions, as conditions_of reads
+// them.
+//
+pub const module_flag_conditions: u64 = 1 << 7;
+
+//
+// The flag bits of a module that cannot run. Such a module has no code: its instantiate_info and
+// body_info are zero, it exports nothing, and its failure message says why. The modules it requests
+// are those node's loader has loaded by the time the module fails.
+//
+pub const module_flags_failed: u64 = module_flags_failed_load | module_flag_failed_link;
+
+//
+// The flag bits of a module that could not be loaded, so node's loader keeps no job for it.
+//
+pub const module_flags_failed_load: u64 = module_flag_failed_resolution |
+    module_flag_failed_syntax | module_flag_failed_attributes;
 
 //
 // One module of the program, in load order, the entry module first.
@@ -186,6 +208,18 @@ pub const ModuleInfo = extern struct {
     // The byte length of the failure message.
     //
     failure_message_length: u64 = 0,
+
+    //
+    // For a TypeScript module imported with a `type` import attribute, the address of the
+    // attribute's value, WTF-8 bytes: node runs such a module once for each type, so the program
+    // holds a module for each. Zero for any other module.
+    //
+    import_type_address: u64 = 0,
+
+    //
+    // The byte length of the `type` attribute's value.
+    //
+    import_type_length: u64 = 0,
 };
 
 //
@@ -236,7 +270,7 @@ pub const ExportInfo = extern struct {
 
 comptime {
     assert(@sizeOf(ProgramInfo) == 10 * 8);
-    assert(@sizeOf(ModuleInfo) == 12 * 8);
+    assert(@sizeOf(ModuleInfo) == 14 * 8);
     assert(@sizeOf(ExportInfo) == 5 * 8);
 }
 
@@ -305,12 +339,111 @@ pub fn requested_modules_of(module: *const ModuleInfo) []const u64 {
 // empty slice for any other module.
 //
 pub fn failure_message_of(module: *const ModuleInfo) []const u8 {
+    const text = __failure_text_of(module);
+    if (module.flags & module_flag_conditions == 0) {
+        return text;
+    }
+    return text[4 + std.mem.readInt(u32, text[0..4], .little) ..];
+}
+
+//
+// Returns the conditions of a module's static imports, none for a module without
+// module_flag_conditions.
+//
+pub fn conditions_of(module: *const ModuleInfo) LoadConditions {
+    if (module.flags & module_flag_conditions == 0) {
+        return .{ .rest = "" };
+    }
+    const text = __failure_text_of(module);
+    return .{ .rest = text[4..][0..std.mem.readInt(u32, text[0..4], .little)] };
+}
+
+//
+// Reads a module's conditions, in the order of its requests.
+//
+pub const LoadConditions = struct {
+    //
+    // The bytes not read yet.
+    //
+    rest: []const u8,
+
+    //
+    // One condition: node refuses the import that is the module's request `position`, or comes
+    // before that request where a module that cannot run lists what loaded before it failed, unless
+    // it has a job for `module`, an index in the program, or 0xFFFFFFFF for a module the program
+    // does not hold. `message` is what FailedAttributes reads.
+    //
+    pub const Condition = struct {
+        position: u32,
+        module: u32,
+        message: []const u8,
+    };
+
+    //
+    // Returns the next condition, or null after the last.
+    //
+    pub fn next(conditions: *LoadConditions) ?Condition {
+        const rest = conditions.rest;
+        if (rest.len == 0) {
+            return null;
+        }
+        const length = std.mem.readInt(u32, rest[8..12], .little);
+        conditions.rest = rest[12 + length ..];
+        return .{
+            .position = std.mem.readInt(u32, rest[0..4], .little),
+            .module = std.mem.readInt(u32, rest[4..8], .little),
+            .message = rest[12..][0..length],
+        };
+    }
+};
+
+//
+// Returns the bytes the failure message fields of `module` give, or "" when they are zero.
+//
+pub fn __failure_text_of(module: *const ModuleInfo) []const u8 {
     if (module.failure_message_length == 0) {
         return "";
     }
     const bytes: [*]const u8 = @ptrFromInt(module.failure_message_address);
     return bytes[0..module.failure_message_length];
 }
+
+//
+// Returns the `type` import attribute that names this instance of a TypeScript module, or null
+// for a module imported without one.
+//
+pub fn import_type_of(module: *const ModuleInfo) ?[]const u8 {
+    if (module.import_type_address == 0) {
+        return null;
+    }
+    const bytes: [*]const u8 = @ptrFromInt(module.import_type_address);
+    return bytes[0..module.import_type_length];
+}
+
+//
+// Reads the strings of a failure message of a module with module_flag_failed_attributes, each a
+// little-endian u32 length and its WTF-8 bytes: the path of the module whose import node refuses,
+// then each import attribute's key and value.
+//
+pub const FailedAttributes = struct {
+    //
+    // The bytes not read yet.
+    //
+    rest: []const u8,
+
+    //
+    // Returns the next string, or null after the last.
+    //
+    pub fn next(strings: *FailedAttributes) ?[]const u8 {
+        if (strings.rest.len == 0) {
+            return null;
+        }
+        const length = std.mem.readInt(u32, strings.rest[0..4], .little);
+        const text = strings.rest[4..][0..length];
+        strings.rest = strings.rest[4 + length ..];
+        return text;
+    }
+};
 
 //
 // Returns a module's export records.

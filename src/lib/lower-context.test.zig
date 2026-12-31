@@ -173,6 +173,42 @@ test "add_module_request adds each specifier once and marks it static when a sta
     try expectEqual(no_index, module.request_index_data.items[1]);
 }
 
+//
+// Checks a specifier under other attributes is a request of its own, that the same attributes give
+// the same request, and that add_module_request finds only the one without attributes.
+//
+test "add_attributed_request keeps one request for each set of attributes" {
+    const gpa = std.testing.allocator;
+    var fixture: FunctionFixture = undefined;
+    try fixture_module.init_function_fixture(gpa, "1;\n", &fixture);
+    defer fixture_module.deinit_function_fixture(gpa, &fixture);
+    const module = &fixture.module;
+    const place: @TypeOf(module.requests.items[0].location) = .{
+        .line = 1,
+        .column = 1,
+    };
+    const json = [_]syntax_tree.RequestAttribute{.{
+        .key = "type",
+        .value = "json",
+    }};
+    const css = [_]syntax_tree.RequestAttribute{.{
+        .key = "type",
+        .value = "css",
+    }};
+    const plain = try lower_context.add_module_request(gpa, module, "./a.ts", place, false);
+    const typed = try lower_context.add_attributed_request(gpa, module, "./a.ts", &json, place, false);
+    const other = try lower_context.add_attributed_request(gpa, module, "./a.ts", &css, place, false);
+    const again = try lower_context.add_attributed_request(gpa, module, "./a.ts", &json, place, true);
+    try expectEqual(@as(u32, 0), plain);
+    try expectEqual(@as(u32, 1), typed);
+    try expectEqual(@as(u32, 2), other);
+    try expectEqual(typed, again);
+    try expectEqual(plain, try lower_context.add_module_request(gpa, module, "./a.ts", place, false));
+    try expect(module.requests.items[1].is_static);
+    try expect(!module.requests.items[2].is_static);
+    try expectEqualStrings("json", syntax_tree.type_attribute(module.requests.items[1].attributes).?);
+}
+
 test "add_module_request frees its copy when an allocation fails" {
     const gpa = std.testing.allocator;
     var fixture: FunctionFixture = undefined;
@@ -190,6 +226,19 @@ fn __add_request_once(gpa: Allocator, fixture: *FunctionFixture) !void {
     try lower_context.init_module_lowering(gpa, &module, &fixture.parsed.tree, &fixture.analysis);
     defer lower_context.deinit_module_lowering(gpa, &module);
     _ = try lower_context.add_module_request(gpa, &module, "./a.js", .{
+        .line = 1,
+        .column = 1,
+    }, true);
+    _ = try lower_context.add_attributed_request(gpa, &module, "./a.js", &.{
+        .{
+            .key = "mode",
+            .value = "fast",
+        },
+        .{
+            .key = "type",
+            .value = "json",
+        },
+    }, .{
         .line = 1,
         .column = 1,
     }, true);

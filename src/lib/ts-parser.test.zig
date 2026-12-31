@@ -47,14 +47,19 @@ fn note_module_request(
     context: *anyopaque,
     gpa: Allocator,
     specifier: []const u8,
+    attributes: []const syntax_tree.RequestAttribute,
     location: SourceLocation,
 ) Allocator.Error!void {
     const requests: *std.ArrayList(u8) = @ptrCast(@alignCast(context));
-    try requests.print(gpa, "{s}@{d}:{d}\n", .{
+    try requests.print(gpa, "{s}@{d}:{d}", .{
         specifier,
         location.line,
         location.column,
     });
+    for (attributes) |attribute| {
+        try requests.print(gpa, " {s}={s}", .{ attribute.key, attribute.value });
+    }
+    try requests.append(gpa, '\n');
 }
 
 //
@@ -324,12 +329,12 @@ test "parse_module_item reads an import alias as a `var`" {
 test "parse_module_item passes module specifiers to the listener" {
     const gpa = std.testing.allocator;
     var fixture: Fixture = undefined;
-    try init_fixture(gpa, &fixture, "import \"a\";\nexport * from \"b\";");
+    try init_fixture(gpa, &fixture, "import \"a\";\nexport * from \"b\" with { type: \"c\" };");
     defer deinit_fixture(gpa, &fixture);
     while (try parser_module.parse_module_item(gpa, &fixture.parser)) |_| {
         syntax_tree.clear_tree(&fixture.tree);
     }
-    try expectEqualStrings("a@1:8\nb@2:15\n", fixture.requests.items);
+    try expectEqualStrings("a@1:8\nb@2:15 type=c\n", fixture.requests.items);
 }
 
 test "parse_module_item resets the context before each item" {

@@ -201,7 +201,7 @@ test "import.source() of a computed specifier finds the module or rejects" {
         );
         const state = promise.promise_of(rejected);
         state.is_handled = 1;
-        promise.untrack_rejection(rt, rejected);
+        try testing.expect(promise.run_jobs(rt) == null);
         const reason_message = test_runtime.outcome_of(
             rt,
             object.get_property(rt, state.result, define.key_of(rt, "message")),
@@ -316,7 +316,7 @@ test "computed specifiers that name no compiled-in module reject as node's resol
                 elements.jsn_dynamic_import_specifier(rt, main_index, specifier, value_module.undefined_value);
             const state = promise.promise_of(rejected);
             state.is_handled = 1;
-            promise.untrack_rejection(rt, rejected);
+            try testing.expect(promise.run_jobs(rt) == null);
             const name = test_runtime.outcome_of(rt, object.get_property(rt, state.result, define.key_of(rt, "name")));
             try test_runtime.expect_text(rt, name, case.name);
             if (case.code.len > 0) {
@@ -335,7 +335,7 @@ test "computed specifiers that name no compiled-in module reject as node's resol
     const source_rejected = elements.jsn_dynamic_import_source_specifier(rt, main_index, test_runtime.text(rt, "./there.js"), value_module.undefined_value);
     const source_state = promise.promise_of(source_rejected);
     source_state.is_handled = 1;
-    promise.untrack_rejection(rt, source_rejected);
+    try testing.expect(promise.run_jobs(rt) == null);
     const source_code = test_runtime.outcome_of(rt, object.get_property(rt, source_state.result, define.key_of(rt, "code")));
     try test_runtime.expect_text(rt, source_code, "ERR_SOURCE_PHASE_NOT_DEFINED");
 }

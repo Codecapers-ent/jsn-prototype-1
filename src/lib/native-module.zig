@@ -110,6 +110,35 @@ pub fn lower_native_module(
 }
 
 //
+// Builds the lowered module that gives the exports of the module at `path`, its default export and
+// every other name, and has no code of its own, into `lowered`, which the caller frees with
+// lower_module.free_lowered_module. It is what node gives a CommonJS TypeScript module for each
+// `type` import attribute: a namespace of its own around the one module.exports.
+//
+pub fn lower_alias_module(gpa: Allocator, path: []const u8, lowered: *LoweredModule) Allocator.Error!void {
+    try lower_native_module(gpa, .{
+        .exports = &.{},
+        .dependencies = &.{path},
+        .entry = "",
+    }, lowered);
+    errdefer lower_module.free_lowered_module(gpa, lowered);
+    lowered.star_exports = try gpa.dupe(lower_module.StarExport, &.{.{
+        .request = 0,
+        .location = .{ .line = 1, .column = 1 },
+    }});
+    const export_name = try gpa.dupe(u8, "default");
+    errdefer gpa.free(export_name);
+    const import_name = try gpa.dupe(u8, "default");
+    errdefer gpa.free(import_name);
+    lowered.indirect_exports = try gpa.dupe(lower_module.IndirectExport, &.{.{
+        .export_name = export_name,
+        .request = 0,
+        .import_name = import_name,
+        .location = .{ .line = 1, .column = 1 },
+    }});
+}
+
+//
 // Returns the three data blobs of a native module: the module index word the linker patches,
 // and the FunctionInfo records of its instantiate and body functions. The caller owns them and
 // frees them with free_lowered_module.
@@ -338,7 +367,7 @@ pub fn build_instantiate_function(
 //
 // Returns the body function of a native module: it calls `entry`, the module's runtime function
 // (NativeModule.entry), with the module's index, which fills the export cells in the runtime, and
-// returns undefined. The caller owns the result.
+// returns undefined. With an empty `entry` it calls nothing. The caller owns the result.
 //
 pub fn build_body_function(gpa: Allocator, entry: []const u8) Allocator.Error!lower_module.LoweredFunction {
     var builder: lower_builder.FunctionBuilder = undefined;
@@ -347,17 +376,21 @@ pub fn build_body_function(gpa: Allocator, entry: []const u8) Allocator.Error!lo
     errdefer if (!is_built) lower_builder.deinit_builder(gpa, &builder);
 
     const throw_label = lower_builder.new_label(&builder);
-    const module_index = lower_builder.allocate_slot(&builder);
-    try emit_load_module_index(gpa, &builder, module_index);
     const result = lower_builder.allocate_slot(&builder);
-    try lower_builder.emit_call(
-        gpa,
-        &builder,
-        result,
-        entry,
-        &.{module_index},
-        throw_label,
-    );
+    if (entry.len == 0) {
+        try lower_builder.emit_constant(gpa, &builder, result, values.undefined_value);
+    } else {
+        const module_index = lower_builder.allocate_slot(&builder);
+        try emit_load_module_index(gpa, &builder, module_index);
+        try lower_builder.emit_call(
+            gpa,
+            &builder,
+            result,
+            entry,
+            &.{module_index},
+            throw_label,
+        );
+    }
     try lower_builder.emit_return(gpa, &builder, result);
     try emit_throw_exit(gpa, &builder, throw_label);
     const lowered = try lower_builder.finish_builder(gpa, &builder, 1);

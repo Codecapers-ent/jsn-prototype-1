@@ -495,7 +495,7 @@ The tests hold jsn to that:
 
 - **The smoke tests** run each example in node and in jsn. When node's output ends with a crash report, `smoke_test_remove_crash_reports` in [smoke-test-lib.sh](../scripts/smoke-test-lib.md) takes the report out of both, from its first line to the end, and compares everything before it and the exit code. It knows jsn's report by its first line, `error: Uncaught`, so that line and the place of the report, last on standard error, can't change without changing the script.
 - **The syntax error examples** in `examples/syntax-errors` are run with `node --check` and `jsn --parse`, and both must refuse the file on the same line. They read the one-line form. [test-syntax-errors.sh](../scripts/test-syntax-errors.md) explains it.
-- **The link error examples** in `examples/modules/link-errors` must fail in both, before any module runs.
+- **The link error examples** in `examples/modules/link-errors` must fail in both, before any module runs. They cover names that don't resolve and import attributes node refuses.
 - **The JavaScript conformance checklist** looks for the name of the error, such as `TypeError`, in what jsn printed, so the report always names it as the specification does.
 - **The parser check** reads `jsn --parse` and counts a refusal of `eval` only when its message is exactly `eval is not supported: jsn compiles programs ahead of time`.
 - **The error examples** check the reports themselves, since node can't be their reference. Each is a program with one mistake and, beside it, the report jsn must print. The same program is run in node to check the exit code, the line and, at run time, the error's name and message.

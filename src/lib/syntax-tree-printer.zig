@@ -240,11 +240,13 @@ pub fn __print_module_on_module_request(
     context: *anyopaque,
     gpa: Allocator,
     specifier: []const u8,
+    attributes: []const syntax_tree.RequestAttribute,
     location: SourceLocation,
 ) Allocator.Error!void {
     _ = context;
     _ = gpa;
     _ = specifier;
+    _ = attributes;
     assert(location.line >= 1);
     assert(location.column >= 1);
 }

@@ -8,6 +8,8 @@ The maintainer's rule, 31 December 2026: "the agent only updates this file when 
 
 Something becomes a rule in this file only when the maintainer says it is a rule, 31 December 2026: "Rules already go in claude.md." and "I have to say it's a rule. You don't decide on rules."
 
+The maintainer's rule, 31 December 2026: "you don't come up with any rules by yourself. You don't come up with any random bullshit and tell it to the worker."
+
 ## Follow the maintainer's global rules
 
 The maintainer's rule, 31 December 2026: "add a reference to it from claude.md so I know you will follow the rules from now on. Prior to commit you must check that your changes follow the rules." The rules are in the maintainer's [agent-config](https://github.com/ashleydavis/agent-config) repository.
@@ -67,6 +69,8 @@ The maintainer's rule: "What ever works in node, besides banned features, must w
 ## Known faults are not tolerated
 
 The maintainer's rule, 30 December 2026: "Known faults are not tolerated."
+
+The maintainer's rule, 31 December 2026: "No faults need my approval. You have no excuse to leave faults unfixed."
 
 ## Failing tests first, then the smallest fix
 

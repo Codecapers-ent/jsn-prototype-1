@@ -6,7 +6,13 @@ A smoke test of link errors in modules. It checks each entry module in `examples
 - `ambiguous-star-export.js` imports a name that the module gets from two `export *` declarations, from two modules that each export it, so the name is ambiguous.
 - `circular-re-export.js` imports a name that two modules re-export from each other, so resolving it goes round in a circle.
 
-node v26 runs each entry as an ES module from the folder. It finds the error when it links the modules, so it must exit with a code other than 0, print nothing on standard output, since no module runs, not even one that the entry imports, and print a `SyntaxError` on standard error. jsn finds the same errors when it compiles the program, so the given compiler must exit with a code other than 0 and write no executable. The outputs of node and jsn are not compared byte for byte, since node reports the error when the program runs and jsn when it is compiled. No stored output is read, so the folder holds only the `.js` files.
+Three entries resolve every name and are refused for their import attributes, as [docs/import-attributes.md](../docs/import-attributes.md) explains:
+
+- `static-json-without-type.js` imports a JSON file without `with { type: "json" }`.
+- `static-other-attribute.js` imports a module with attributes other than `type`.
+- `static-type-for-javascript.js` re-exports from a JavaScript module with the type `json`.
+
+node v26 runs each entry as an ES module from the folder. It finds the error when it links the modules, so it must exit with a code other than 0, print nothing on standard output, since no module runs, not even one that the entry imports, and print a `SyntaxError`, or a `TypeError` with an `ERR_IMPORT_ATTRIBUTE_` code, on standard error. jsn finds the same errors when it compiles the program, so the given compiler must exit with a code other than 0 and write no executable. The outputs of node and jsn are not compared byte for byte, since node reports the error when the program runs and jsn when it is compiled. No stored output is read, so the folder holds only the `.js` files.
 
 Only the `.js` files directly in the folder are entries. The modules in `lib/` are what the entries import: run alone, each either links, or fails for the same reason as the entry that imports it.
 

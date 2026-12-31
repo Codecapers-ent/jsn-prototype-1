@@ -185,7 +185,14 @@ pub fn string_is(rt: *Runtime, value: Value, bytes: []const u8) bool {
 // and an ES module take the implicit type.
 //
 pub fn valid_type_of(rt: *Runtime, index: u64) ValidType {
-    const path = program_info.path_of(module_records.info_of(rt, index));
+    return valid_type_of_path(program_info.path_of(module_records.info_of(rt, index)));
+}
+
+//
+// Returns the type node's formatTypeMap gives the format of the module at `path`, as
+// valid_type_of does.
+//
+pub fn valid_type_of_path(path: []const u8) ValidType {
     if (std.mem.startsWith(u8, path, "node:")) {
         return .implicit;
     }
@@ -205,7 +212,13 @@ pub fn valid_type_of(rt: *Runtime, index: u64) ValidType {
 // a built-in module.
 //
 pub fn url_of(rt: *Runtime, index: u64) Value {
-    const path = program_info.path_of(module_records.info_of(rt, index));
+    return url_of_path(rt, program_info.path_of(module_records.info_of(rt, index)));
+}
+
+//
+// Returns the URL node's errors name the module at `path` by, as url_of does.
+//
+pub fn url_of_path(rt: *Runtime, path: []const u8) Value {
     if (std.mem.startsWith(u8, path, "node:")) {
         return string.string_from_wtf8(rt, path);
     }
@@ -257,7 +270,14 @@ pub fn throw_coded(rt: *Runtime, code: []const u8, arguments: []const Value) Thr
 // handleInvalidType.
 //
 pub fn validate_attributes(rt: *Runtime, index: u64, attributes: Value) Thrown!void {
-    const url = url_of(rt, index);
+    return validate_attributes_of_path(rt, program_info.path_of(module_records.info_of(rt, index)), attributes);
+}
+
+//
+// validate_attributes for the module at `path`, which may not be in the program.
+//
+pub fn validate_attributes_of_path(rt: *Runtime, path: []const u8, attributes: Value) Thrown!void {
+    const url = url_of_path(rt, path);
     var position: usize = 0;
     while (position < array.length_of(attributes)) : (position += 2) {
         const items = array.dense_elements_of(attributes);
@@ -267,7 +287,7 @@ pub fn validate_attributes(rt: *Runtime, index: u64, attributes: Value) Thrown!v
         }
     }
     const type_value = attribute_value(rt, attributes, "type");
-    switch (valid_type_of(rt, index)) {
+    switch (valid_type_of_path(path)) {
         .none => return,
         .implicit => {
             if (type_value == value_module.empty_value) {
@@ -307,20 +327,90 @@ pub fn handle_invalid_type(rt: *Runtime, url: Value, type_value: Value) Thrown {
 }
 
 //
+// Throws node's error for the static import whose attributes it refuses, from `message`, the
+// failure message of a module with module_flag_failed_attributes.
+//
+pub fn throw_failed_attributes(rt: *Runtime, message: []const u8) Thrown {
+    var strings: program_info.FailedAttributes = .{ .rest = message };
+    const path = strings.next().?;
+    const attributes = array.create_array(rt, 0);
+    while (strings.next()) |text| {
+        array.append(rt, attributes, string.string_from_wtf8(rt, text));
+    }
+    try validate_attributes_of_path(rt, path, attributes);
+    unreachable;
+}
+
+//
+// Returns the module of the program that is module `index` under the `type` attribute of
+// `attributes`: node runs a TypeScript file once for each type it is imported with, so the program
+// holds a module for each type the compiler could read, and `index` can be another of them. Any
+// other module is the same under every type it takes. A type that the program holds no module for,
+// which only a type worked out while the program runs can name, gives the one module of a CommonJS
+// file, which runs once in node too, and throws an EvalError for an ES module, once node's checks
+// of the attributes have passed.
+//
+pub fn instance_of(rt: *Runtime, index: u64, attributes: Value) Thrown!u64 {
+    const module = module_records.info_of(rt, index);
+    const path = program_info.path_of(module);
+    if (valid_type_of_path(path) != .none) {
+        return index;
+    }
+    const type_value = attribute_value(rt, attributes, "type");
+    const gpa = runtime_state.system_allocator(rt);
+    var wanted: std.ArrayList(u8) = .empty;
+    defer wanted.deinit(gpa);
+    if (type_value != value_module.empty_value) {
+        errors.append_string(rt, &wanted, type_value);
+    }
+    var untyped: ?u64 = null;
+    for (program_info.modules_of(rt.program.?), 0..) |*other, position| {
+        if (!std.mem.eql(u8, program_info.path_of(other), path)) {
+            continue;
+        }
+        const import_type = program_info.import_type_of(other) orelse {
+            if (type_value == value_module.empty_value) {
+                return position;
+            }
+            if (other.flags & program_info.module_flag_commonjs != 0) {
+                untyped = position;
+            }
+            continue;
+        };
+        if (type_value != value_module.empty_value and std.mem.eql(u8, import_type, wanted.items)) {
+            return position;
+        }
+    }
+    try validate_attributes(rt, index, attributes);
+    if (untyped) |position| {
+        return position;
+    }
+    var message: errors.MessageText = .empty;
+    defer message.deinit(gpa);
+    errors.append_text(rt, &message, "jsn cannot load a module at run time that it did not compile: '");
+    errors.append_text(rt, &message, path);
+    errors.append_text(rt, &message, "' with this import type. Write the import's options with the type as a string so jsn " ++
+        "compiles it into the program.");
+    return errors.throw_built(rt, .eval_error, &message);
+}
+
+//
 // Returns whether node's loader cache holds a job for module `index` under the `type` attribute
 // of `attributes`. jsn gives each module one job, made under the type its format takes, which is
 // the only type a job can have passed validate_attributes with, `type: "json"` for a JSON module
-// and none for any other.
+// and none for any other. A TypeScript file is a module for each type (instance_of), so its job is
+// under the type of `attributes`.
 //
 pub fn has_job(rt: *Runtime, index: u64, attributes: Value) bool {
     if (module_records.record_of(rt, index).job == .none) {
         return false;
     }
     const type_value = attribute_value(rt, attributes, "type");
-    if (valid_type_of(rt, index) == .json) {
-        return type_value != value_module.empty_value and string_is(rt, type_value, "json");
-    }
-    return type_value == value_module.empty_value;
+    return switch (valid_type_of(rt, index)) {
+        .none => true,
+        .implicit => type_value == value_module.empty_value,
+        .json => type_value != value_module.empty_value and string_is(rt, type_value, "json"),
+    };
 }
 
 //
@@ -333,12 +423,46 @@ pub fn has_job(rt: *Runtime, index: u64, attributes: Value) bool {
 pub fn load_module(rt: *Runtime, index: u64, attributes: Value, phase: Phase) Thrown!void {
     if (has_job(rt, index, attributes)) {
         if (phase == .evaluation) {
-            _ = mark_job(rt, index, .evaluation);
+            try make_job(rt, index, .evaluation);
         }
         return;
     }
     try validate_attributes(rt, index, attributes);
-    _ = mark_job(rt, index, phase);
+    try make_job(rt, index, phase);
+}
+
+//
+// Makes the job of module `index` with mark_job, and throws node's error when it stopped at a static
+// import whose attributes node refuses for a module it has not loaded.
+//
+pub fn make_job(rt: *Runtime, index: u64, phase: Phase) Thrown!void {
+    if (mark_job(rt, index, phase)) {
+        return;
+    }
+    const table = module_records.table_of(rt);
+    if (table.refused_import) |message| {
+        table.refused_import = null;
+        return throw_failed_attributes(rt, message);
+    }
+}
+
+//
+// Returns whether node refuses a static import of a module on the way to its request `position`:
+// the attributes of the import are for a module with no job. Keeps why in the module table.
+//
+pub fn is_import_refused(rt: *Runtime, conditions: *program_info.LoadConditions, position: u64) bool {
+    while (true) {
+        var after = conditions.*;
+        const condition = after.next() orelse return false;
+        if (condition.position != position) {
+            return false;
+        }
+        conditions.* = after;
+        if (condition.module == 0xFFFF_FFFF or module_records.record_of(rt, condition.module).job == .none) {
+            module_records.table_of(rt).refused_import = condition.message;
+            return true;
+        }
+    }
 }
 
 //
@@ -346,7 +470,8 @@ pub fn load_module(rt: *Runtime, index: u64, attributes: Value, phase: Phase) Th
 // the jobs of every module it imports statically, as ModuleJobSync's syncLink makes them in the
 // order of its imports, the job in the cache while they are made. Returns false when the module,
 // or one it imports, cannot be loaded: node's load throws, so the jobs on the way to it are taken
-// out of the cache again, and those that loaded before it stay. A source phase job that an
+// out of the cache again, and those that loaded before it stay, which the compiler listed as the
+// modules the failed one requests. A source phase job that an
 // evaluation phase import links stays in the cache even when linking fails, as syncLink leaves a
 // job that was there before.
 //
@@ -362,7 +487,10 @@ pub fn mark_job(rt: *Runtime, index: u64, phase: Phase) bool {
         },
         .none => {
             const flags = module_records.info_of(rt, index).flags;
-            if (flags & (program_info.module_flag_failed_resolution | program_info.module_flag_failed_syntax) != 0) {
+            if (flags & program_info.module_flags_failed_load != 0) {
+                if (phase == .evaluation) {
+                    _ = mark_requests(rt, index);
+                }
                 return false;
             }
             if (phase == .source) {
@@ -372,14 +500,39 @@ pub fn mark_job(rt: *Runtime, index: u64, phase: Phase) bool {
         },
     }
     record.job = .linking;
-    for (program_info.requested_modules_of(module_records.info_of(rt, index))) |required| {
-        if (!mark_job(rt, required, .evaluation)) {
-            module_records.record_of(rt, index).job = if (before == .source) .loaded else .none;
-            return false;
-        }
+    if (!mark_requests(rt, index)) {
+        module_records.record_of(rt, index).job = if (before == .source) .loaded else .none;
+        return false;
     }
     module_records.record_of(rt, index).job = .loaded;
     return true;
+}
+
+//
+// Makes the jobs of the modules that module `index` requests, in order, and returns false at the
+// first that cannot be loaded or whose import attributes node refuses. The namespace of a CommonJS
+// TypeScript module under a type requests the module itself, which node's CommonJS loader loads
+// without a job.
+//
+pub fn mark_requests(rt: *Runtime, index: u64) bool {
+    const module = module_records.info_of(rt, index);
+    var conditions = program_info.conditions_of(module);
+    const requested = program_info.requested_modules_of(module);
+    for (requested, 0..) |required, position| {
+        if (is_import_refused(rt, &conditions, position)) {
+            return false;
+        }
+        const other = module_records.info_of(rt, required);
+        if (program_info.import_type_of(module) != null and program_info.import_type_of(other) == null and
+            std.mem.eql(u8, program_info.path_of(module), program_info.path_of(other)))
+        {
+            continue;
+        }
+        if (!mark_job(rt, required, .evaluation)) {
+            return false;
+        }
+    }
+    return !is_import_refused(rt, &conditions, requested.len);
 }
 
 //
@@ -399,7 +552,7 @@ pub fn mark_entry(rt: *Runtime, entry: u64) void {
 // ES module and what it imports. node's CommonJS loader loads a CommonJS module, a JSON file and a
 // built-in module without a job.
 //
-pub fn mark_required(rt: *Runtime, index: u64) void {
+pub fn mark_required(rt: *Runtime, index: u64) Thrown!void {
     const module = module_records.info_of(rt, index);
     if (module.flags & program_info.module_flag_commonjs != 0) {
         return;
@@ -408,7 +561,7 @@ pub fn mark_required(rt: *Runtime, index: u64) void {
     if (std.mem.startsWith(u8, path, "node:") or std.mem.endsWith(u8, path, ".json")) {
         return;
     }
-    _ = mark_job(rt, index, .evaluation);
+    try make_job(rt, index, .evaluation);
 }
 
 test {

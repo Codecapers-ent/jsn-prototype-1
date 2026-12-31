@@ -77,6 +77,7 @@ pub fn parse_import_declaration(
     const source = try parse_module_specifier(gpa, parser);
     const specifiers = try parser_module.finish_list(gpa, parser, start);
     const attributes = try parse_import_attributes(gpa, parser);
+    try note_module_request(gpa, parser, source, attributes);
     try parser_module.consume_semicolon(gpa, parser);
     const node = try parser_module.add_node(gpa, parser, location, .{
         .import_declaration = .{
@@ -431,8 +432,8 @@ pub fn __is_loader_import(parser: *Parser, location: SourceLocation) bool {
 }
 
 //
-// Parses the string literal of a module specifier into a Literal node, telling the module request
-// listener about it while it is still the current token.
+// Parses the string literal of a module specifier into a Literal node. Once the import attributes
+// after it are read, note_module_request tells the module request listener about both.
 //
 pub fn parse_module_specifier(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
     const location = parser.current.location;
@@ -448,11 +449,27 @@ pub fn parse_module_specifier(gpa: Allocator, parser: *Parser) ParseError!NodeIn
             "Only jsn's own built-in modules can import a `node:internal/` module.",
         );
     }
-    const listener = parser.module_request_listener;
-    try listener.on_module_request(listener.context, gpa, parser.current.text, location);
     const value = try parser_module.add_token_text(gpa, parser);
     try parser_module.advance(gpa, parser);
     return parser_module.add_node(gpa, parser, location, .{ .string_literal = value });
+}
+
+//
+// Tells the module request listener about the module specifier `source`, a string Literal, and
+// `attributes`, the import attributes after it.
+//
+pub fn note_module_request(
+    gpa: Allocator,
+    parser: *Parser,
+    source: NodeIndex,
+    attributes: NodeList,
+) Allocator.Error!void {
+    const node = syntax_tree.node_at(parser.tree, source);
+    const specifier = syntax_tree.string_bytes(parser.tree, node.data.string_literal);
+    const request_attributes = try syntax_tree.request_attributes(gpa, parser.tree, attributes);
+    defer gpa.free(request_attributes);
+    const listener = parser.module_request_listener;
+    try listener.on_module_request(listener.context, gpa, specifier, request_attributes, node.location);
 }
 
 //
@@ -752,6 +769,7 @@ pub fn parse_export_all_declaration(
     _ = try parser_module.expect_keyword(gpa, parser, .from, "Expected `from` here.");
     const source = try parse_module_specifier(gpa, parser);
     const attributes = try parse_import_attributes(gpa, parser);
+    try note_module_request(gpa, parser, source, attributes);
     try parser_module.consume_semicolon(gpa, parser);
     return parser_module.add_node(gpa, parser, location, .{
         .export_all_declaration = .{
@@ -896,8 +914,10 @@ pub fn parse_export_named_specifiers(
     var source: ?NodeIndex = null;
     var attributes = syntax_tree.empty_node_list;
     if (try parser_module.eat_keyword(gpa, parser, .from)) {
-        source = try parse_module_specifier(gpa, parser);
+        const from = try parse_module_specifier(gpa, parser);
         attributes = try parse_import_attributes(gpa, parser);
+        try note_module_request(gpa, parser, from, attributes);
+        source = from;
     } else {
         try check_local_exports(gpa, parser, specifiers);
     }

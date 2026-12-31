@@ -1161,6 +1161,7 @@ pub fn deinit_module_lowering(gpa: Allocator, module: *ModuleLowering) void {
     gpa.free(module.is_derived_constructor);
     for (module.requests.items) |request| {
         gpa.free(request.specifier);
+        free_request_attributes(gpa, request.attributes);
     }
     module.requests.deinit(gpa);
     module.request_index_data.deinit(gpa);
@@ -1168,8 +1169,8 @@ pub fn deinit_module_lowering(gpa: Allocator, module: *ModuleLowering) void {
 }
 
 //
-// Returns the index of the request for `specifier` in the module's requests, adding it the first
-// time at `location`. A static import or export marks it static.
+// Returns the index of the request for `specifier` with no import attributes, as
+// add_attributed_request does.
 //
 pub fn add_module_request(
     gpa: Allocator,
@@ -1178,8 +1179,26 @@ pub fn add_module_request(
     location: SourceLocation,
     is_static: bool,
 ) Allocator.Error!u32 {
+    return add_attributed_request(gpa, module, specifier, &.{}, location, is_static);
+}
+
+//
+// Returns the index of the request for `specifier` with the import attributes `attributes`, which
+// are in the order of their keys, in the module's requests, adding it the first time at
+// `location`. A static import or export marks it static.
+//
+pub fn add_attributed_request(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    specifier: []const u8,
+    attributes: []const syntax_tree.RequestAttribute,
+    location: SourceLocation,
+    is_static: bool,
+) Allocator.Error!u32 {
     for (module.requests.items, 0..) |*request, index| {
-        if (!request.is_require and std.mem.eql(u8, request.specifier, specifier)) {
+        if (!request.is_require and std.mem.eql(u8, request.specifier, specifier) and
+            same_request_attributes(request.attributes, attributes))
+        {
             if (is_static) {
                 request.is_static = true;
             }
@@ -1189,14 +1208,74 @@ pub fn add_module_request(
     try module.request_index_data.ensureUnusedCapacity(gpa, 1);
     const copy = try gpa.dupe(u8, specifier);
     errdefer gpa.free(copy);
+    const attributes_copy = try copy_request_attributes(gpa, attributes);
+    errdefer free_request_attributes(gpa, attributes_copy);
     try module.requests.append(gpa, .{
         .specifier = copy,
         .location = location,
         .is_static = is_static,
+        .attributes = attributes_copy,
     });
     module.request_index_data.appendAssumeCapacity(no_index);
     assert(module.requests.items.len == module.request_index_data.items.len);
     return @intCast(module.requests.items.len - 1);
+}
+
+//
+// Returns whether `left` and `right`, both in the order of their keys, are the same attributes.
+//
+pub fn same_request_attributes(
+    left: []const syntax_tree.RequestAttribute,
+    right: []const syntax_tree.RequestAttribute,
+) bool {
+    if (left.len != right.len) {
+        return false;
+    }
+    for (left, right) |one, other| {
+        if (!std.mem.eql(u8, one.key, other.key) or !std.mem.eql(u8, one.value, other.value)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+//
+// Returns a copy of `attributes` and their text, which free_request_attributes frees.
+//
+pub fn copy_request_attributes(
+    gpa: Allocator,
+    attributes: []const syntax_tree.RequestAttribute,
+) Allocator.Error![]const syntax_tree.RequestAttribute {
+    const copies = try gpa.alloc(syntax_tree.RequestAttribute, attributes.len);
+    var made: usize = 0;
+    errdefer {
+        for (copies[0..made]) |copy| {
+            gpa.free(copy.key);
+            gpa.free(copy.value);
+        }
+        gpa.free(copies);
+    }
+    for (attributes, copies) |attribute, *copy| {
+        const key = try gpa.dupe(u8, attribute.key);
+        errdefer gpa.free(key);
+        copy.* = .{
+            .key = key,
+            .value = try gpa.dupe(u8, attribute.value),
+        };
+        made += 1;
+    }
+    return copies;
+}
+
+//
+// Frees what copy_request_attributes returned.
+//
+pub fn free_request_attributes(gpa: Allocator, attributes: []const syntax_tree.RequestAttribute) void {
+    for (attributes) |attribute| {
+        gpa.free(attribute.key);
+        gpa.free(attribute.value);
+    }
+    gpa.free(attributes);
 }
 
 //

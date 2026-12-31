@@ -16,6 +16,7 @@ const import_attributes = @import("import-attributes.zig");
 const inspect = @import("inspect.zig");
 const module_namespace = @import("module-namespace.zig");
 const object = @import("object.zig");
+const platform_module = @import("platform.zig");
 const program_info = @import("program-info.zig");
 const function_info_module = @import("function-info.zig");
 const promise = @import("promise.zig");
@@ -100,6 +101,13 @@ pub const ModuleRecord = struct {
     top_level_promise: Value = undefined_value,
 
     //
+    // node's ModuleJobSync.evaluationPromise: the promise of the evaluation the module's own job
+    // started, when a module it reaches has top-level await, or UNDEFINED before it and once it is
+    // over. An `import()` of the module waits for it.
+    //
+    evaluation_promise: Value = undefined_value,
+
+    //
     // [[EvaluationError]]'s thrown value, or EMPTY.
     //
     evaluation_error: Value = empty_value,
@@ -134,6 +142,12 @@ pub const ModuleTable = struct {
     // The next [[AsyncEvaluationOrder]].
     //
     next_async_order: u64 = 1,
+
+    //
+    // Why node's loader refuses the static import that import_attributes.mark_job stopped at: the
+    // message of its condition, until make_job throws the error it gives.
+    //
+    refused_import: ?[]const u8 = null,
 };
 
 //
@@ -197,6 +211,7 @@ pub fn mark_module_records(rt: *Runtime, mark_stack: *gc.MarkStack) void {
     }
     for (table_of(rt).records) |*record| {
         gc.mark_word(rt, mark_stack, record.top_level_promise);
+        gc.mark_word(rt, mark_stack, record.evaluation_promise);
         gc.mark_word(rt, mark_stack, record.evaluation_error);
         gc.mark_word(rt, mark_stack, record.namespace);
         gc.mark_word(rt, mark_stack, record.import_meta);
@@ -254,9 +269,10 @@ pub fn is_failed(module: *const program_info.ModuleInfo) bool {
 //
 // Gives module `index`, one that cannot run, its [[EvaluationError]] the first time it is
 // evaluated: a TypeError of its failure message when a file of it could not be found or read,
-// otherwise a SyntaxError, as node's loader rejects with when loading or linking the module
-// fails. Marking it evaluated with that error makes every evaluation of it, through `import()`
-// or `require`, throw the same error object, as a module whose body threw does.
+// for import attributes node refuses node's error for them, otherwise a SyntaxError, as node's
+// loader rejects with when loading or linking the module fails. Marking it evaluated with that
+// error makes every evaluation of it, through `import()` or `require`, throw the same error
+// object, as a module whose body threw does.
 //
 pub fn __fail_module(rt: *Runtime, index: u64) void {
     const module = info_of(rt, index);
@@ -265,11 +281,19 @@ pub fn __fail_module(rt: *Runtime, index: u64) void {
     if (record.evaluation_error != empty_value) {
         return;
     }
-    var kind: errors.ErrorKind = .syntax_error;
-    if (module.flags & program_info.module_flag_failed_resolution != 0) {
-        kind = .type_error;
+    const message = program_info.failure_message_of(module);
+    var reason: Value = undefined;
+    if (module.flags & program_info.module_flag_failed_attributes != 0) {
+        import_attributes.throw_failed_attributes(rt, message) catch {
+            reason = promise.take_exception(rt);
+        };
+    } else {
+        var kind: errors.ErrorKind = .syntax_error;
+        if (module.flags & program_info.module_flag_failed_resolution != 0) {
+            kind = .type_error;
+        }
+        reason = errors.create_error(rt, kind, message);
     }
-    const reason = errors.create_error(rt, kind, program_info.failure_message_of(module));
     record.status = .evaluated;
     record.evaluation_error = reason;
 }
@@ -660,17 +684,89 @@ pub fn rejected_promise(rt: *Runtime) Value {
 }
 
 //
-// import() of module `index` with the import attributes `attributes` already read, as
-// import_attributes.read_import_attributes gives them.
+// How many jobs node's import() takes to settle its promise once the async functions it goes
+// through have their result: `import` of the module loader (lib/internal/modules/esm/loader.js)
+// returns the promise of the function onImport.tracePromise runs, and
+// importModuleDynamicallyCallback (utils.js) returns the promise of `import`, and each of these
+// takes jobs to pass on. An import() that fails while its modules load settles this many jobs after
+// the call, and any other this many after the module's evaluation, which the `await` of its job
+// put one job after the call.
 //
-pub fn dynamic_import_with(rt: *Runtime, index: u64, specifier: Value, attributes: Value) Thrown!Value {
-    if (index != missing_module) {
-        import_attributes.load_module(rt, index, attributes, .evaluation) catch {
-            return rejected_promise(rt);
-        };
+pub const import_settle_jobs: u32 = 4;
+
+//
+// Queues the settling of `result`, the promise of an import(), after `jobs` more jobs: it
+// fulfills with `value`, or rejects with it when `is_rejected`.
+//
+pub fn settle_import_later(rt: *Runtime, result: Value, value: Value, is_rejected: bool, jobs: u32) void {
+    assert(jobs > 0);
+    const on_step = if (is_rejected) &__import_step_rejected else &__import_step_fulfilled;
+    const step = function.create_native_function(rt, on_step, runtime_state.name_value(rt, .empty), 1, .{});
+    function.function_of(step).slots[0] = value_module.from_number(@floatFromInt(jobs - 1));
+    function.function_of(step).slots[1] = result;
+    function.function_of(step).slots[2] = value;
+    const settled = promise.create_intrinsic_promise(rt);
+    promise.fulfill_promise(rt, settled, undefined_value);
+    promise.perform_then(rt, settled, step, undefined_value, null, undefined_value);
+}
+
+//
+// One of the jobs settle_import_later queues, for a promise that fulfills.
+//
+pub fn __import_step_fulfilled(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
+    _ = this;
+    _ = argument_count;
+    _ = arguments;
+    _ = new_target;
+    return __import_step(rt, callee, false);
+}
+
+//
+// One of the jobs settle_import_later queues, for a promise that rejects.
+//
+pub fn __import_step_rejected(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
+    _ = this;
+    _ = argument_count;
+    _ = arguments;
+    _ = new_target;
+    return __import_step(rt, callee, true);
+}
+
+//
+// Settles the promise in the second slot of `callee` with the value in its third, or queues the
+// next job while its first slot, how many are left, is not zero.
+//
+pub fn __import_step(rt: *Runtime, callee: Value, is_rejected: bool) Value {
+    const slots = function.function_of(callee).slots;
+    const left: u32 = @intFromFloat(value_module.to_number_unchecked(slots[0]));
+    if (left > 0) {
+        settle_import_later(rt, slots[1], slots[2], is_rejected, left);
+    } else if (is_rejected) {
+        promise.reject_promise(rt, slots[1], slots[2]);
+    } else {
+        promise.fulfill_promise(rt, slots[1], slots[2]);
     }
+    return undefined_value;
+}
+
+//
+// Returns the promise of an import() that failed while its modules loaded, which rejects with
+// `reason` as many jobs after the call as node's does.
+//
+pub fn failed_import(rt: *Runtime, reason: Value) Value {
     const result = promise.create_intrinsic_promise(rt);
-    if (index == missing_module) {
+    settle_import_later(rt, result, reason, true, import_settle_jobs);
+    return result;
+}
+
+//
+// import() of module `index` with the import attributes `attributes` already read, as
+// import_attributes.read_import_attributes gives them: node's `import` of the module loader
+// (lib/internal/modules/esm/loader.js). A module that cannot be loaded rejects without a job, and
+// any other runs its job, __dynamic_import_start, one job after the call.
+//
+pub fn dynamic_import_with(rt: *Runtime, imported: u64, specifier: Value, attributes: Value) Thrown!Value {
+    if (imported == missing_module) {
         var message: errors.MessageText = .empty;
         defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Cannot find module '");
@@ -678,15 +774,19 @@ pub fn dynamic_import_with(rt: *Runtime, index: u64, specifier: Value, attribute
             errors.append_string(rt, &message, specifier);
         }
         errors.append_text(rt, &message, "'");
-        const reason = errors.create_error(rt, .type_error, message.items);
-        promise.reject_promise(rt, result, reason);
-        return result;
+        return failed_import(rt, errors.create_error(rt, .type_error, message.items));
     }
-    const record = record_of(rt, index);
-    if (record.status == .evaluating) {
-        promise.fulfill_promise(rt, result, namespace_of(rt, index));
-        return result;
+    const index = import_attributes.instance_of(rt, imported, attributes) catch {
+        return failed_import(rt, promise.take_exception(rt));
+    };
+    import_attributes.load_module(rt, index, attributes, .evaluation) catch {
+        return failed_import(rt, promise.take_exception(rt));
+    };
+    if (info_of(rt, index).flags & program_info.module_flags_failed_load != 0) {
+        __fail_module(rt, index);
+        return failed_import(rt, record_of(rt, index).evaluation_error);
     }
+    const result = promise.create_intrinsic_promise(rt);
     // The module is evaluated in a job after the code that called import(), as node's loader
     // evaluates it once its module job resolves, so a module a static import also reaches is
     // evaluated in the static graph's order first.
@@ -701,8 +801,55 @@ pub fn dynamic_import_with(rt: *Runtime, index: u64, specifier: Value, attribute
 }
 
 //
-// The job dynamic_import_with queues: evaluates the module in the callee's first slot and settles
-// the promise in its second slot with the module's namespace, or with its evaluation error.
+// Returns whether module `index` or a module it imports statically, directly or through others,
+// has top-level await: V8's IsGraphAsync, node's hasAsyncGraph.
+//
+pub fn has_async_graph(rt: *Runtime, index: u64) bool {
+    const gpa = runtime_state.system_allocator(rt);
+    const is_visited = gpa.alloc(bool, table_of(rt).records.len) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    defer gpa.free(is_visited);
+    @memset(is_visited, false);
+    var stack: std.ArrayList(u64) = .empty;
+    defer stack.deinit(gpa);
+    stack.append(gpa, index) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    is_visited[index] = true;
+    while (stack.pop()) |visited| {
+        if (record_of(rt, visited).has_top_level_await) {
+            return true;
+        }
+        for (program_info.requested_modules_of(info_of(rt, visited))) |required| {
+            if (!is_visited[required]) {
+                is_visited[required] = true;
+                stack.append(gpa, required) catch {
+                    runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+                };
+            }
+        }
+    }
+    return false;
+}
+
+//
+// Notes that the entry module's own job started its evaluation, whose promise is `evaluation`, as
+// ModuleJobSync's run does for an entry module whose graph has top-level await.
+//
+pub fn note_entry_evaluation(rt: *Runtime, entry: u64, evaluation: Value) void {
+    if (promise.is_pending(evaluation)) {
+        record_of(rt, entry).evaluation_promise = evaluation;
+    }
+}
+
+//
+// The job dynamic_import_with queues: runs the job of the module in the callee's first slot for the
+// promise in its second slot, as ModuleJobSync's run does (lib/internal/modules/esm/module_job.js).
+// A module that failed before rejects with its error. One whose evaluation has begun, whoever began
+// it, waits only for the evaluation its own job started, so its namespace can come while its body
+// waits at a top-level await that another module's import led to. Any other is evaluated, and waited
+// for when its graph has top-level await.
 //
 pub fn __dynamic_import_start(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
     _ = this;
@@ -711,12 +858,50 @@ pub fn __dynamic_import_start(rt: *Runtime, callee: Value, this: Value, argument
     _ = new_target;
     const index = __module_index_of(callee);
     const result = function.function_of(callee).slots[1];
+    if (is_failed(info_of(rt, index))) {
+        __fail_module(rt, index);
+    }
+    const record = record_of(rt, index);
+    if (record.evaluation_error == empty_value and record.status != .linked) {
+        if (record.evaluation_promise != undefined_value and promise.is_pending(record.evaluation_promise)) {
+            settle_import_with(rt, index, result, record.evaluation_promise);
+        } else {
+            settle_import_later(rt, result, namespace_of(rt, index), false, import_settle_jobs);
+        }
+        return undefined_value;
+    }
+    const waits = record.evaluation_error == empty_value and has_async_graph(rt, index);
     const evaluated = evaluate(rt, index);
+    if (waits) {
+        record_of(rt, index).evaluation_promise = evaluated;
+        settle_import_with(rt, index, result, evaluated);
+        return undefined_value;
+    }
+    const outcome = promise.promise_of(evaluated);
+    assert(outcome.state != object_layout.promise_state.pending);
+    if (outcome.state == object_layout.promise_state.rejected) {
+        outcome.is_handled = 1;
+        promise.untrack_rejection(rt, evaluated);
+        settle_import_later(rt, result, outcome.result, true, import_settle_jobs);
+    } else {
+        settle_import_later(rt, result, namespace_of(rt, index), false, import_settle_jobs);
+    }
+    return undefined_value;
+}
+
+//
+// Settles `result`, the promise of an import() of module `index`, once `evaluation`, the promise of
+// the module's evaluation, settles.
+//
+pub fn settle_import_with(rt: *Runtime, index: u64, result: Value, evaluation: Value) void {
     const empty = runtime_state.name_value(rt, .empty);
     const on_fulfilled = function.create_native_function(rt, &__dynamic_import_fulfilled, empty, 1, .{});
-    function.function_of(on_fulfilled).slots[0] = value_module.from_number(@floatFromInt(index));
-    promise.perform_then(rt, evaluated, on_fulfilled, undefined_value, .{ .promise = result }, undefined_value);
-    return undefined_value;
+    const on_rejected = function.create_native_function(rt, &__dynamic_import_rejected, empty, 1, .{});
+    for ([_]Value{ on_fulfilled, on_rejected }) |reaction| {
+        function.function_of(reaction).slots[0] = value_module.from_number(@floatFromInt(index));
+        function.function_of(reaction).slots[1] = result;
+    }
+    promise.perform_then(rt, evaluation, on_fulfilled, on_rejected, null, undefined_value);
 }
 
 //
@@ -729,81 +914,176 @@ pub fn __dynamic_import_start(rt: *Runtime, callee: Value, this: Value, argument
 // SyntaxError. A module that loaded but could not be linked rejects with that SyntaxError too,
 // since a source phase import does not link the module. The module is never evaluated.
 //
-pub fn dynamic_import_source(rt: *Runtime, index: u64, specifier: Value) Thrown!Value {
+pub fn dynamic_import_source(rt: *Runtime, imported: u64, specifier: Value) Thrown!Value {
     const attributes = array.create_array(rt, 0);
-    if (index == missing_module) {
-        return dynamic_import_with(rt, index, specifier, attributes);
+    if (imported == missing_module) {
+        return dynamic_import_with(rt, imported, specifier, attributes);
     }
+    const index = import_attributes.instance_of(rt, imported, attributes) catch {
+        return failed_import(rt, promise.take_exception(rt));
+    };
     import_attributes.load_module(rt, index, attributes, .source) catch {
-        return rejected_promise(rt);
+        return failed_import(rt, promise.take_exception(rt));
     };
     const module = info_of(rt, index);
-    const result = promise.create_intrinsic_promise(rt);
-    var reason: Value = undefined_value;
-    if (module.flags & (program_info.module_flag_failed_resolution |
-        program_info.module_flag_failed_syntax) != 0)
-    {
+    if (module.flags & program_info.module_flags_failed_load != 0) {
         __fail_module(rt, index);
-        reason = record_of(rt, index).evaluation_error;
-    } else {
-        const gpa = runtime_state.system_allocator(rt);
-        var message: std.ArrayList(u8) = .empty;
-        defer message.deinit(gpa);
-        message.appendSlice(gpa, "Source phase import object is not defined for module '") catch {
-            runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-        };
-        const path = program_info.path_of(module);
-        if (std.mem.startsWith(u8, path, "node:")) {
-            message.appendSlice(gpa, path) catch {
-                runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-            };
-        } else {
-            append_file_url(rt, &message, path);
-        }
-        message.append(gpa, '\'') catch {
-            runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-        };
-        reason = errors.create_error(rt, .syntax_error, message.items);
-        const code = string.string_from_wtf8(rt, "ERR_SOURCE_PHASE_NOT_DEFINED");
-        object.add_property(rt, reason, define.key_of(rt, "code"), code, undefined_value, property_table.attribute.default_data);
+        return failed_import(rt, record_of(rt, index).evaluation_error);
     }
-    promise.reject_promise(rt, result, reason);
+    const gpa = runtime_state.system_allocator(rt);
+    var message: std.ArrayList(u8) = .empty;
+    defer message.deinit(gpa);
+    message.appendSlice(gpa, "Source phase import object is not defined for module '") catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    const path = program_info.path_of(module);
+    if (std.mem.startsWith(u8, path, "node:")) {
+        message.appendSlice(gpa, path) catch {
+            runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+        };
+    } else {
+        append_file_url(rt, &message, path);
+    }
+    message.append(gpa, '\'') catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    const reason = errors.create_error(rt, .syntax_error, message.items);
+    const code = string.string_from_wtf8(rt, "ERR_SOURCE_PHASE_NOT_DEFINED");
+    object.add_property(rt, reason, define.key_of(rt, "code"), code, undefined_value, property_table.attribute.default_data);
+    // node's `import` awaits the job of the module, one job more, and then asks for the object.
+    const result = promise.create_intrinsic_promise(rt);
+    settle_import_later(rt, result, reason, true, import_settle_jobs + 1);
     return result;
 }
 
 //
-// The fulfill reaction of import(): returns the module's namespace.
+// The fulfill reaction of the evaluation an import() waits for: the import() fulfills with the
+// namespace of the module in the callee's first slot, once node's async functions have passed it
+// on, and the module's job has no evaluation to wait for any more.
 //
 pub fn __dynamic_import_fulfilled(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
     _ = this;
     _ = argument_count;
     _ = arguments;
     _ = new_target;
-    return namespace_of(rt, __module_index_of(callee));
+    const index = __module_index_of(callee);
+    record_of(rt, index).evaluation_promise = undefined_value;
+    settle_import_later(rt, function.function_of(callee).slots[1], namespace_of(rt, index), false, import_settle_jobs);
+    return undefined_value;
 }
 
 //
-// Returns whether `path` is an absolute Windows path as the compiler writes it, a drive letter, a
-// colon and a `/`, such as `C:/app/main.js`.
+// The reject reaction of the evaluation an import() waits for: the import() rejects with what the
+// evaluation threw, once node's async functions have passed it on.
+//
+pub fn __dynamic_import_rejected(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
+    _ = this;
+    _ = new_target;
+    const reason = function.argument_at(function.arguments_slice(argument_count, arguments), 0);
+    settle_import_later(rt, function.function_of(callee).slots[1], reason, true, import_settle_jobs);
+    return undefined_value;
+}
+
+//
+// Returns the index of the module compiled from the file at `path`, or missing_module: the module
+// whose path it is, or, when no module has it, the one whose file the symbolic links in it lead to,
+// since a module's path is that of its real file, as in node. A TypeScript file's module without a
+// `type` import attribute comes before those with one.
+//
+pub fn index_of_path(rt: *Runtime, path: []const u8) u64 {
+    const found = __index_of_exact_path(rt, path);
+    if (found != missing_module or path.len == 0 or std.mem.startsWith(u8, path, "node:")) {
+        return found;
+    }
+    var buffer: [4096]u8 = undefined;
+    var length: u32 = 0;
+    if (platform_module.file_realpath(&rt.platform, path, &buffer, &length) != 0) {
+        return missing_module;
+    }
+    return __index_of_exact_path(rt, buffer[0..length]);
+}
+
+//
+// Returns the index of the module whose path is `path`, as index_of_path does, or missing_module.
+//
+pub fn __index_of_exact_path(rt: *Runtime, name: []const u8) u64 {
+    var buffer: [4096]u8 = undefined;
+    var path = name;
+    if (name.len <= buffer.len and (std.mem.startsWith(u8, name, "\\\\") or
+        (name.len >= 3 and std.ascii.isAlphabetic(name[0]) and name[1] == ':')))
+    {
+        // A Windows path has `/` between its folders in the program.
+        path = buffer[0..name.len];
+        _ = std.mem.replace(u8, name, "\\", "/", buffer[0..name.len]);
+    }
+    var typed: u64 = missing_module;
+    for (program_info.modules_of(rt.program.?), 0..) |*module, index| {
+        if (!std.mem.eql(u8, program_info.path_of(module), path)) {
+            continue;
+        }
+        if (program_info.import_type_of(module) == null) {
+            return index;
+        }
+        if (typed == missing_module) {
+            typed = index;
+        }
+    }
+    return typed;
+}
+
+//
+// Returns whether `path` is an absolute Windows path as the compiler writes it: a drive letter, a
+// colon and a `/`, such as `C:/app/main.js`, or `//` and a server, such as `//server/share/main.js`.
+//
+pub fn is_windows_path(path: []const u8) bool {
+    return std.mem.startsWith(u8, path, "//") or is_drive_path(path);
+}
+
+//
+// Returns whether `path` starts with a drive letter, a colon and a `/`.
 //
 pub fn is_drive_path(path: []const u8) bool {
     return path.len >= 3 and std.ascii.isAlphabetic(path[0]) and path[1] == ':' and path[2] == '/';
 }
 
 //
+// Returns the Windows path `path` with `\` between its folders, which the caller frees with the
+// system allocator.
+//
+pub fn __windows_file_name(rt: *Runtime, path: []const u8) []u8 {
+    const filename = runtime_state.system_allocator(rt).dupe(u8, path) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    std.mem.replaceScalar(u8, filename, '/', '\\');
+    return filename;
+}
+
+//
+// Returns the module path `path` as the string node has for the file, with `\` between the folders
+// of a Windows path.
+//
+pub fn file_name_value(rt: *Runtime, path: []const u8) Value {
+    if (!is_windows_path(path)) {
+        return string.string_from_wtf8(rt, path);
+    }
+    const filename = __windows_file_name(rt, path);
+    defer runtime_state.system_allocator(rt).free(filename);
+    return string.string_from_wtf8(rt, filename);
+}
+
+//
 // Adds import.meta.dirname and import.meta.filename to `meta` for the module at the Windows path
 // `path`, such as `C:/app/main.js`, with `\` between folders as node gives them on Windows:
-// `C:\app` and `C:\app\main.js`. A module at the drive's root has the root, `C:\`, as its
-// dirname.
+// `C:\app` and `C:\app\main.js`. A module at the root of a drive or a share has the root, `C:\` or
+// `\\server\share\`, as its dirname.
 //
 pub fn __add_windows_file_names(rt: *Runtime, meta: Value, path: []const u8) void {
-    assert(is_drive_path(path));
-    const gpa = runtime_state.system_allocator(rt);
-    const filename = gpa.dupe(u8, path) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-    defer gpa.free(filename);
-    std.mem.replaceScalar(u8, filename, '/', '\\');
+    assert(is_windows_path(path));
+    const filename = __windows_file_name(rt, path);
+    defer runtime_state.system_allocator(rt).free(filename);
     const last = std.mem.lastIndexOfScalar(u8, filename, '\\').?;
-    const directory = if (last == 2) filename[0..3] else filename[0..last];
+    const is_root = last == 2 or (filename[0] == '\\' and std.mem.countScalar(u8, filename, '\\') == 4);
+    const directory = filename[0 .. last + @intFromBool(is_root)];
     object.add_property(rt, meta, define.key_of(rt, "dirname"), string.string_from_wtf8(rt, directory), undefined_value, property_table.attribute.default_data);
     object.add_property(rt, meta, define.key_of(rt, "filename"), string.string_from_wtf8(rt, filename), undefined_value, property_table.attribute.default_data);
 }
@@ -821,12 +1101,12 @@ pub fn import_meta_of(rt: *Runtime, index: u64) Value {
     const path = program_info.path_of(info_of(rt, index));
     // A module compiled with the absolute path of its file has import.meta.dirname and
     // import.meta.filename, as node gives every module loaded from a file.
-    if (path.len > 0 and path[0] == '/') {
+    if (is_windows_path(path)) {
+        __add_windows_file_names(rt, meta, path);
+    } else if (path.len > 0 and path[0] == '/') {
         const directory = std.fs.path.dirnamePosix(path) orelse "/";
         object.add_property(rt, meta, define.key_of(rt, "dirname"), string.string_from_wtf8(rt, directory), undefined_value, property_table.attribute.default_data);
         object.add_property(rt, meta, define.key_of(rt, "filename"), string.string_from_wtf8(rt, path), undefined_value, property_table.attribute.default_data);
-    } else if (is_drive_path(path)) {
-        __add_windows_file_names(rt, meta, path);
     }
     var url: std.ArrayList(u8) = .empty;
     defer url.deinit(gpa);
@@ -970,12 +1250,13 @@ pub fn remove_dot_segments(rt: *Runtime, output: *std.ArrayList(u8), path: []con
 
 //
 // Appends the file URL of a path: `file://`, a slash before a drive letter, forward slashes,
-// and percent escapes for bytes outside the characters URLs keep as they are.
+// and percent escapes for bytes outside the characters URLs keep as they are. A path that starts
+// with `//` has its server there already.
 //
 pub fn append_file_url(rt: *Runtime, url: *std.ArrayList(u8), path: []const u8) void {
     const gpa = runtime_state.system_allocator(rt);
     const kept = "-._~!$&'()*+,;=:@/";
-    url.appendSlice(gpa, "file://") catch {
+    url.appendSlice(gpa, if (std.mem.startsWith(u8, path, "//")) "file:" else "file://") catch {
         runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
     };
     if (path.len == 0 or (path[0] != '/' and path[0] != '\\')) {

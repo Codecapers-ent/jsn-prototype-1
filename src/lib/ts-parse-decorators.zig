@@ -1026,7 +1026,7 @@ pub fn build_helpers_import(gpa: Allocator, parser: *Parser) ParseError!NodeInde
 
     const location = parser.decorators_location.?;
     const listener = parser.module_request_listener;
-    try listener.on_module_request(listener.context, gpa, helpers_specifier, location);
+    try listener.on_module_request(listener.context, gpa, helpers_specifier, &.{}, location);
     const name = try syntax_tree.add_string(gpa, parser.tree, helpers_name);
     const local = try build_nodes.build_identifier(gpa, parser, location, name);
     const specifier = try parser_module.add_node(gpa, parser, location, .{
