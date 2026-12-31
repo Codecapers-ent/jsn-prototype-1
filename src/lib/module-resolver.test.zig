@@ -441,3 +441,26 @@ test "Windows paths keep their drive or share" {
     defer gpa.free(slashed);
     try std.testing.expectEqualStrings("src/main.js", slashed);
 }
+
+test "relative_path gives an absolute path from the folder of a program with relative paths" {
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { bool, []const u8, []const u8, ?[]const u8 }{
+        .{ false, "/app", "/app/lib/a.js", "lib/a.js" },
+        .{ false, "/app", "/other/a.js", "../other/a.js" },
+        .{ false, "/app", "lib/a.js", null },
+        .{ true, "D:/app", "D:/app/lib/a.js", "lib/a.js" },
+        .{ true, "D:/app", "/app/lib/a.js", "lib/a.js" },
+        .{ true, "D:/app", "C:/app/lib/a.js", null },
+        .{ true, "//server/share/app", "/app/a.js", "a.js" },
+        .{ true, "D:/app", "lib/a.js", null },
+    };
+    for (cases) |case| {
+        const relative = try resolver.relative_path(gpa, case[0], case[1], case[2]);
+        defer if (relative) |path| gpa.free(path);
+        if (case[3]) |expected| {
+            try std.testing.expectEqualStrings(expected, relative.?);
+        } else {
+            try std.testing.expectEqual(null, relative);
+        }
+    }
+}

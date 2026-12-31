@@ -898,13 +898,9 @@ pub fn __compile_real_path(gpa: Allocator, worker_settings: *const WorkerSetting
     }
     const real = try __compile_follow_links(gpa, &worker_settings.file_opener, path);
     const base = worker_settings.relative_to orelse return real;
-    const windows = module_resolver.on_windows;
-    const root = module_resolver.root_length(windows, real);
-    if (root == 0 or !std.mem.eql(u8, real[0..root], base[0..module_resolver.root_length(windows, base)])) {
-        return real;
-    }
+    const relative = try module_resolver.relative_path(gpa, module_resolver.on_windows, base, real) orelse return real;
     defer gpa.free(real);
-    return module_resolver.protect_path(gpa, try std.fs.path.relativePosix(gpa, "/", base, real));
+    return module_resolver.protect_path(gpa, relative);
 }
 
 //

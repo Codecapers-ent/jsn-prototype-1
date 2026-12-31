@@ -313,6 +313,24 @@ pub fn resolve_path(gpa: Allocator, windows: bool, directory: []const u8, path: 
 }
 
 //
+// Returns the relative path from the folder `directory` to the absolute path `path`, or null when
+// `path` is relative or, on Windows, on another drive or share. A path that starts with one `/` there
+// is on the drive or share of `directory`. The caller owns the result.
+//
+pub fn relative_path(gpa: Allocator, windows: bool, directory: []const u8, path: []const u8) Allocator.Error!?[]u8 {
+    if (root_length(windows, path) == 0) {
+        return null;
+    }
+    const absolute = try resolve_path(gpa, windows, directory, path);
+    defer gpa.free(absolute);
+    const root = absolute[0..root_length(windows, absolute)];
+    if (!std.mem.eql(u8, root, directory[0..root_length(windows, directory)])) {
+        return null;
+    }
+    return try std.fs.path.relativePosix(gpa, "/", directory, absolute);
+}
+
+//
 // Returns `path` as the compiler writes paths, with `/` for each `\` on Windows. The caller owns the
 // result.
 //
