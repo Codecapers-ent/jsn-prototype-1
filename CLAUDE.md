@@ -65,7 +65,7 @@ The maintainer's rules, 30 December 2026: "No separate copies are allowed." and 
 
 ## No patch files
 
-The maintainer's rule, 30 December 2026: "Making patch files is banned." Never make a patch file, for any reason: no `git diff` or `git format-patch` written to a file, no `.patch` or `.diff` file and no bundle or archive of changes. Unfinished work stays as uncommitted edits in the one clone.
+The maintainer's rule, 30 December 2026: "Making patch files is banned." Never make a patch file, for any reason: no `git diff` or `git format-patch` written to a file, no `.patch` or `.diff` file and no bundle or archive of changes. Unfinished work stays as uncommitted edits in the one clone, or in its git stash while CI is being fixed.
 
 ## Commit messages
 
@@ -162,6 +162,10 @@ The hook runs only the targets whose files changed, so before a batch is pushed,
 JavaScript conformance is left out of local runs, at Ashley's word on 30 December 2026: the hook and `scripts/test-everything.sh` skip it unless `--ci` or `--only conformance` asks for it, and it must pass in CI, whose Linux and Windows test workflows run it after every push. `scripts/check-conformance.sh` still runs it by hand.
 
 The performance tests, and the ReleaseSafe build that only they use, are left out of local runs too, at the maintainer's word on 30 December 2026: the hook and `scripts/test-everything.sh` skip them unless `--ci` or `--only performance-tests` asks for them, and they must pass in CI, whose test workflows run them on all five platforms after every push. `scripts/test-everything.sh --only performance-tests` still runs them by hand. The collector's stress check, `scripts/check-gc-stress.sh`, runs only in CI's stress job and by hand, never in the hook.
+
+## Fix CI before the next task goes on
+
+The maintainer's rule, 31 December 2026: "You may start your next task (same repo) while CI is running. If CI fails though you must stash the work in progress and focus on fixing CI. Only when CI is fully passing can you unstash and resume that next task."
 
 ## One build per push
 
