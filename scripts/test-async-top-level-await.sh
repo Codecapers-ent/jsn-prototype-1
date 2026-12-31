@@ -5,7 +5,7 @@
 # executable must give exactly node's standard output, standard error, order of lines with both
 # streams in one file, and exit codes, also when every write to standard output fails. The examples
 # cover a graph of modules where some await at their top level, printing the order the modules run
-# in, and an import() of a module that awaits.
+# in, an import() of a module that awaits, and many awaits chained in one expression.
 #
 
 set -euo pipefail

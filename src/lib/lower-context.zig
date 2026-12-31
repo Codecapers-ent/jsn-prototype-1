@@ -212,8 +212,9 @@ pub const ModuleLowering = struct {
     uses_global_object: bool = false,
 
     //
-    // The text of every string constant the module's code makes, borrowed, property names among
-    // them, so the linker keeps the built-in methods of those names (docs/tree-shaking.md).
+    // The text of every string constant the module's code makes, borrowed from its blob in
+    // data_blobs since a caller may free the text it passed, property names among them, so the
+    // linker keeps the built-in methods of those names (docs/tree-shaking.md).
     //
     string_names: std.StringArrayHashMapUnmanaged(void) = .empty,
 
@@ -1753,11 +1754,11 @@ pub fn string_constant_of(
     module: *ModuleLowering,
     bytes: []const u8,
 ) Allocator.Error!StringConstant {
-    try module.string_names.put(gpa, bytes, {});
     if (module.string_constants.get(bytes)) |existing| {
         return existing;
     }
     const data = try byte_blob(gpa, module, bytes);
+    try module.string_names.put(gpa, module.data_blobs.items[data].bytes, {});
     const entry: StringConstant = .{
         .global = new_global(module),
         .data = data,

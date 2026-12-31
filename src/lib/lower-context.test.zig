@@ -384,6 +384,23 @@ test "string_constant_of gives each string one cell and one blob" {
     try expectEqualStrings("hello", fixture.module.data_blobs.items[first.data].bytes);
 }
 
+//
+// Checks a string constant outlives the text it was made from, since lower_top_level_await frees
+// the text it builds before finish_lowered_module copies the names. The test overwrites the text
+// after the call and reads the name the module kept.
+//
+test "string_constant_of keeps a name of its own once the caller's text is gone" {
+    const gpa = std.testing.allocator;
+    var fixture: FunctionFixture = undefined;
+    try fixture_module.init_function_fixture(gpa, "1;\n", &fixture);
+    defer fixture_module.deinit_function_fixture(gpa, &fixture);
+    var text = "hello".*;
+    _ = try lower_context.string_constant_of(gpa, &fixture.module, &text);
+    @memset(&text, 'x');
+    try expectEqual(1, fixture.module.string_names.count());
+    try expectEqualStrings("hello", fixture.module.string_names.keys()[0]);
+}
+
 test "load_constant_arguments, load_string, load_data_address and load_global_address work" {
     const gpa = std.testing.allocator;
     var fixture: FunctionFixture = undefined;

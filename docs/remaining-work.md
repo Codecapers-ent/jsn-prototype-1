@@ -187,7 +187,7 @@ The sizes in [binary-layout.md](binary-layout.md) also need measuring again, sin
 
 ### The last language checks
 
-- **JavaScript conformance:** 4 of 45,133 fail. One, `built-ins/Function/prototype/toString/method-computed-property-name.js`, can't pass: it needs a compiled program to hold its functions' source text, which CLAUDE.md bans. The other 3 crash the compiler with `panic: @memcpy arguments alias`, a bug to fix: `block-await-expr-nested.js`, `export-dft-class-decl-await-expr-nested.js` and `for-await-expr-nested.js` in `language/module-code/top-level-await/syntax`.
+- **JavaScript conformance:** 1 fails, `built-ins/Function/prototype/toString/method-computed-property-name.js`. It can't pass: it needs a compiled program to hold its functions' source text, which CLAUDE.md bans.
 - **TypeScript:** 1 of 2,272 fails, `es2020IntlAPIs`. It needs locale data for German, Spanish, Chinese and Indonesian, and jsn has English only, on purpose.
 
 ## Decisions for the maintainer

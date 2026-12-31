@@ -8,7 +8,6 @@ These are not faults, so they are left out: what jsn leaves out on purpose, whic
 
 ## Failing checks and CI
 
-- **Compiler crash:** 3 JavaScript conformance tests in `language/module-code/top-level-await/syntax` crash the compiler with `panic: @memcpy arguments alias`: `block-await-expr-nested.js`, `export-dft-class-decl-await-expr-nested.js` and `for-await-expr-nested.js`. [HANDOVER.md](docs/HANDOVER.md#known-problems)
 - **TLS is missing:** 42 checks fail, for `node:tls`, `node:https` and `http2.createSecureServer`, and `fetch` and `WebSocket` cannot open `https:` and `wss:` URLs. Put off on 23 December 2026. [HANDOVER.md](docs/HANDOVER.md#dropped-to-pick-up-later)
 - **Public-key crypto is missing:** 36 checks fail, for key pairs, signing, X.509 certificates, `createMac` and `parsePKCS12`, which throw `ERR_NOT_IMPLEMENTED`; the Web Crypto operations for such keys reject. Put off on 23 December 2026. [crypto.md](docs/crypto.md#what-is-not-implemented-yet)
 - **`node:inspector` is missing:** 20 checks fail. Put off on 23 December 2026. [HANDOVER.md](docs/HANDOVER.md#dropped-to-pick-up-later)
