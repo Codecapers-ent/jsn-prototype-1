@@ -4,7 +4,7 @@ Every fault known in jsn on 31 December 2026, at 28f3d33, gathered from the docs
 
 The list was made by reading, not by running programs. A line says "not confirmed" where reading could not show whether the fault is still there.
 
-These are not faults, so they are left out: what [scope.md](docs/scope.md#skipped-on-purpose) skips on purpose, what CLAUDE.md bans or leaves out as deprecated or legacy, the planned features in [future-features.md](docs/future-features.md), Bun's standard library, and the npm packages still to be tested. That covers two failing checks: the conformance test that needs functions' source text, and `es2020IntlAPIs`, which needs locale data for other languages.
+These are not faults, so they are left out: what jsn leaves out on purpose, which [skipped.md](skipped.md) lists with the reasons, the planned features in [future-features.md](docs/future-features.md), Bun's standard library, and the npm packages still to be tested. That covers two failing checks: the conformance test that needs functions' source text, and `es2020IntlAPIs`, which needs locale data for other languages.
 
 ## Failing checks and CI
 
@@ -239,7 +239,7 @@ These come from jsn's own SQL engine, which the real SQLite is to replace.
 
 ## Code that is not a faithful port
 
-CLAUDE.md allows only an unmodified library or a faithful port of the original, and these are neither. All are from [faithful-port-audit.md](docs/faithful-port-audit.md), which names the source each has to match. Its open entries for behaviour already listed above, or for what is skipped on purpose, are left out.
+CLAUDE.md allows only an unmodified library or a faithful port of the original, and these are neither. All are from [faithful-port-audit.md](docs/faithful-port-audit.md), which names the source each has to match. Its open entries for behaviour already listed above, or for what [skipped.md](skipped.md) lists, are left out.
 
 ### Whole files to translate again or replace
 
