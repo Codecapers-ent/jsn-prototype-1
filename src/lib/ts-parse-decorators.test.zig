@@ -856,3 +856,17 @@ test "decorators free everything when memory runs out" {
         .{},
     );
 }
+
+test "a superclass is evaluated between the class's decorators and its elements'" {
+    const gpa = std.testing.allocator;
+    var buffer: [16384]u8 = undefined;
+    const dump = try parse_class_source(gpa, "@a class C extends B { @b m() {} }", &buffer);
+    try expect_parts(dump, &.{
+        comptime helper_call("prepare", "array_expression[identifier:a] array_expression[]"),
+        "super_class=" ++ comptime helper_call(
+            "superclass",
+            "identifier:__jsn_decorated_1 " ++ helper_call("checkSuperclass", "identifier:B") ++ " " ++
+                "array_expression[array_expression[identifier:b]]",
+        ),
+    });
+}

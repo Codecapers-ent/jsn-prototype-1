@@ -27,6 +27,7 @@ const native_module = @import("native-module.zig");
 const node_modules = @import("node-modules.zig");
 const parser_module = @import("parser.zig");
 const runtime_image = @import("runtime-image.zig");
+const stack_guard = @import("stack-guard.zig");
 const stage_clock_module = @import("stage-clock.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const target_module = @import("target.zig");
@@ -254,6 +255,13 @@ pub const CompileOptions = struct {
     base_directory: ?[]const u8 = null,
 
     //
+    // The stack of each thread `io` runs concurrent tasks on, which the workers are, in bytes. It
+    // bounds how deeply a source file may nest (stack-guard.zig). The default is the size
+    // std.Io.Threaded gives a thread by default.
+    //
+    stack_size: usize = std.Thread.SpawnConfig.default_stack_size,
+
+    //
     // The clock to mark each stage done on, when the caller times the compile. compile marks the
     // load stage (loading, parsing, lowering and making the machine code of every module), and
     // the linker marks the resolve, layout and generate stages. The caller marks the rest.
@@ -473,6 +481,7 @@ pub fn compile(
             options.base_directory
         else
             null,
+        .stack_size = options.stack_size,
         .frees_modules = options.frees_modules,
         .kept = options.kept,
     };
@@ -605,6 +614,11 @@ pub const WorkerSettings = struct {
     // absolute, so every path is, and when the folder's path is not known.
     //
     relative_to: ?[]const u8 = null,
+
+    //
+    // The stack of each worker, from CompileOptions.
+    //
+    stack_size: usize = std.Thread.SpawnConfig.default_stack_size,
 
     //
     // Whether each worker gives back its memory when it stops, from CompileOptions.frees_modules.
@@ -1537,6 +1551,9 @@ pub fn __compile_load_worker(
     channels: *LoadChannels,
     worker_settings: *const WorkerSettings,
 ) void {
+    stack_guard.begin(worker_settings.stack_size);
+    defer stack_guard.end();
+
     var worker_allocator: worker_allocator_module.WorkerAllocator = undefined;
     if (builtin.is_test) {
         // The unit tests check the workers' memory for leaks as they check their own.
@@ -1645,7 +1662,8 @@ pub fn __compile_load_next_job(
 //
 // Loads the file `load_job` names into a new LoadResult, allocated with `gpa` and added to
 // `load_results` so it is freed later, and returns the report for the calling thread. The report
-// has no result when memory ran out.
+// has no result when memory ran out. A file nested too deeply for the thread's stack has an error
+// in its source, where stack_guard found the stack used up.
 //
 pub fn __compile_load_job(
     gpa: Allocator,
@@ -1672,7 +1690,9 @@ pub fn __compile_load_job(
     load_results.appendAssumeCapacity(load_result);
 
     __compile_load_file(gpa, load_result, load_job, worker_settings, buffer) catch {
-        return no_memory_report;
+        const location = stack_guard.take_exhausted() orelse return no_memory_report;
+        load_result.outcome = .invalid_syntax;
+        load_result.diagnostic = .{ .location = location, .message = stack_guard.message };
     };
     assert(load_result.outcome != .waiting);
     return .{

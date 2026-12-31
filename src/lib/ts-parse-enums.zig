@@ -363,18 +363,23 @@ pub fn is_string_valued(
     assert(node < parser.tree.nodes.items.len);
     assert(name.length > 0);
 
-    switch (syntax_tree.node_at(parser.tree, node).data) {
+    // A chain, `a + b + c`, takes one turn of the loop for each `+`, so its length takes no stack.
+    var leftmost = node;
+    while (true) {
+        const data = syntax_tree.node_at(parser.tree, leftmost).data;
+        if (data != .binary_expression or data.binary_expression.operator != .@"+") {
+            break;
+        }
+        if (is_string_valued(parser, data.binary_expression.right, name, string_names)) {
+            return true;
+        }
+        leftmost = data.binary_expression.left;
+    }
+    switch (syntax_tree.node_at(parser.tree, leftmost).data) {
         .string_literal => return true,
         // A template is a string whatever its substitutions hold, as TypeScript's evaluator
         // marks every template expression as syntactically a string.
         .template_literal => return true,
-        .binary_expression => |binary| {
-            if (binary.operator != .@"+") {
-                return false;
-            }
-            return is_string_valued(parser, binary.left, name, string_names) or
-                is_string_valued(parser, binary.right, name, string_names);
-        },
         .member_expression => |member| {
             if (member.is_computed) {
                 return false;

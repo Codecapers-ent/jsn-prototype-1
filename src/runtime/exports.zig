@@ -726,56 +726,34 @@ pub fn with_has_binding(rt: *Runtime, target: Value, name: Value) Thrown!bool {
 }
 
 //
-// GetBindingValue of the object environment of a `with` statement for strict mode code: a
-// ReferenceError when the property is gone since the lookup, otherwise the property's value.
+// Reads the name `name` from the object of a `with` statement that jsn_with_lookup found to hold
+// it. As V8's Runtime_LoadLookupSlot does, a property gone since the lookup gives undefined, in
+// strict mode code too, and the object is not asked again whether it has it.
 //
 pub export fn jsn_with_get(rt: *Runtime, target: Value, name: Value) callconv(.c) Value {
-    return result_of(__with_get(rt, target, name, true));
+    return result_of(object.get(rt, target, name, target));
 }
 
 //
-// GetBindingValue of the object environment of a `with` statement for non-strict code: undefined
-// when the property is gone since the lookup, otherwise the property's value.
-//
-pub export fn jsn_with_get_non_strict(rt: *Runtime, target: Value, name: Value) callconv(.c) Value {
-    return result_of(__with_get(rt, target, name, false));
-}
-
-pub fn __with_get(rt: *Runtime, target: Value, name: Value, is_strict: bool) Thrown!Value {
-    if (!try object.has_property(rt, target, name)) {
-        if (is_strict) {
-            return __throw_not_defined(rt, name);
-        }
-        return undefined_value;
-    }
-    return object.get(rt, target, name, target);
-}
-
-//
-// SetMutableBinding of the object environment of a `with` statement for strict mode code: a
-// ReferenceError when the property is gone since the lookup, otherwise [[Set]], where a refused
-// write throws a TypeError. Returns the value.
+// Writes the name `name` to the object of a `with` statement that jsn_with_lookup found to hold
+// it, for strict mode code, as V8's Runtime_StoreLookupSlot_Strict does: [[Set]], which makes the
+// property again when it is gone since the lookup, and a refused write throws a TypeError. Returns
+// the value.
 //
 pub export fn jsn_with_set(rt: *Runtime, target: Value, name: Value, value: Value) callconv(.c) Value {
     return result_of(__with_set(rt, target, name, value, true));
 }
 
 //
-// SetMutableBinding of the object environment of a `with` statement for non-strict code: [[Set]],
-// which makes the property again when it is gone, and a refused write is ignored. Returns the
-// value.
+// jsn_with_set for non-strict code, where a refused write is ignored. Returns the value.
 //
 pub export fn jsn_with_set_non_strict(rt: *Runtime, target: Value, name: Value, value: Value) callconv(.c) Value {
     return result_of(__with_set(rt, target, name, value, false));
 }
 
 pub fn __with_set(rt: *Runtime, target: Value, name: Value, value: Value, is_strict: bool) Thrown!Value {
-    const still_exists = try object.has_property(rt, target, name);
-    if (!still_exists and is_strict) {
-        return __throw_not_defined(rt, name);
-    }
     if (!try object.set(rt, target, name, value, target) and is_strict) {
-        return errors.throw_type_error_key(rt, "Cannot assign to read only property '", name, "' of object");
+        return errors.throw_read_only_assignment(rt, name, target);
     }
     return value;
 }

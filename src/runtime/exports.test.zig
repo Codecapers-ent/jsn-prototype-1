@@ -147,6 +147,24 @@ test "jsn_initialize_fields runs nothing for a constructor with no field initial
     try testing.expectEqual(value_module.undefined_value, exports.jsn_initialize_fields(rt, test_runtime.lookup(rt, "Object"), target));
 }
 
+test "jsn_with_get and jsn_with_set reach the object of a with statement as V8 does" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const target = object.create_plain_object(rt);
+    const key = object.key_from_bytes(rt, "x");
+    // A property gone since the lookup reads as undefined and is made again by a write.
+    try testing.expectEqual(value_module.undefined_value, exports.jsn_with_get(rt, target, key));
+    try testing.expectEqual(n(1), exports.jsn_with_set(rt, target, key, n(1)));
+    try testing.expectEqual(n(1), exports.jsn_with_get(rt, target, key));
+    // A refused write throws only in strict mode code.
+    _ = try test_runtime.call_value(rt, "Object.freeze", value_module.undefined_value, &.{target});
+    try testing.expectEqual(n(2), exports.jsn_with_set_non_strict(rt, target, key, n(2)));
+    try testing.expectEqual(n(1), exports.jsn_with_get(rt, target, key));
+    try expect_throws(rt, exports.jsn_with_set(rt, target, key, n(2)));
+}
+
 fn expect_throws(rt: *@import("runtime-state.zig").Runtime, result: Value) !void {
     try testing.expectEqual(exception_value, result);
     _ = promise.take_exception(rt);

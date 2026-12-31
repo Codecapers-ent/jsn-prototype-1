@@ -11,6 +11,7 @@
 //
 
 const std = @import("std");
+const stack_guard = @import("stack-guard.zig");
 const parse_operators = @import("ts-parse-operators.zig");
 const parse_parameter_properties = @import("ts-parse-parameter-properties.zig");
 const parse_type_declarations = @import("ts-parse-type-declarations.zig");
@@ -117,6 +118,7 @@ pub fn is_contextual_word(token: *const Token, word: []const u8) bool {
 // in brackets, and parser.next_type_is_extends_operand says when the type is that one.
 //
 pub fn parse_type(gpa: Allocator, parser: *Parser) ParseError!void {
+    try stack_guard.check(parser.current.location);
     assert(parser.current.location.line >= 1);
 
     const node_count = parser.tree.nodes.items.len;
@@ -186,6 +188,7 @@ pub fn parse_intersection_type(gpa: Allocator, parser: *Parser) ParseError!void 
 // the same line, since it can also name a type.
 //
 pub fn parse_type_operator(gpa: Allocator, parser: *Parser) ParseError!void {
+    try stack_guard.check(parser.current.location);
     assert(parser.current.location.line >= 1);
 
     const is_operator = is_contextual_word(&parser.current, "keyof") or

@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const ir = @import("ir.zig");
+const stack_guard = @import("stack-guard.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const scope_analysis = @import("scope-analysis.zig");
 const lower_builder = @import("lower-builder.zig");
@@ -428,6 +429,7 @@ pub fn lower_statement(
     function: *FunctionLowering,
     node: NodeIndex,
 ) Allocator.Error!void {
+    try stack_guard.check(lower_context.node_of(function, node).location);
     const mark = slot_mark(function);
     defer release_slots(function, mark);
     const data = lower_context.node_of(function, node).data;
@@ -564,8 +566,8 @@ pub fn lower_variable_declaration(
             lower_context.node_of(function, declaration.id).data == .identifier and
             function.module.analysis.with_map[declaration.id] != no_index;
         if (declaration.init != null and is_with_name) {
-            // Inside a `with` statement the name is looked up before the initializer runs, as
-            // ECMA-262's ResolveBinding comes first, and the value goes where it found the name.
+            // Inside a `with` statement the name is looked up once the initializer has run, as V8
+            // does, and the value goes where the name is found then.
             const reference = try lower_references.evaluate_reference(gpa, function, declaration.id);
             const name = lower_references.target_name(function, declaration.id);
             try lower_expressions.lower_named_expression(gpa, function, declaration.init.?, value, name);

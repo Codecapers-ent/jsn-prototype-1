@@ -64,29 +64,17 @@ pub const Reference = union(enum) {
 };
 
 //
-// A name inside the body of a `with` statement: the object found to hold it, if any, and what the
-// name refers to when none does.
+// A name inside the body of a `with` statement, whose objects are asked for it at each read and
+// each write, as V8 does.
 //
 pub const WithReference = struct {
     //
-    // The slot holding the object of the innermost `with` statement that holds the name, or
-    // undefined when none does.
-    //
-    object: ir.Slot,
-
-    //
-    // The slot holding the name as a string.
-    //
-    key: ir.Slot,
-
-    //
-    // The binding the name refers to when no object holds it, or no_index for a property of the
-    // global object.
+    // The binding the name refers to when no object holds it, or no_index for a global.
     //
     binding: u32,
 
     //
-    // The Identifier that refers to the name.
+    // The Identifier.
     //
     node: NodeIndex,
 };
@@ -143,13 +131,8 @@ pub fn evaluate_reference(
     if (data == .identifier) {
         const binding = function.module.analysis.node_map[node];
         if (function.module.analysis.with_map[node] != no_index) {
-            const object = new_slot(function);
-            const key = new_slot(function);
-            try lower_with_lookup(gpa, function, node, object, key);
             return .{
                 .with_name = .{
-                    .object = object,
-                    .key = key,
                     .binding = binding,
                     .node = node,
                 },
@@ -218,14 +201,19 @@ pub fn get_reference(
             );
         },
         .with_name => |fields| {
+            const mark = slot_mark(function);
+            const object = new_slot(function);
+            const key = new_slot(function);
             const otherwise = new_label(function);
             const done = new_label(function);
-            try lower_context.branch_if_equal(gpa, function, fields.object, values.undefined_value, otherwise);
-            try call(gpa, function, destination, with_get_function(function), &.{ fields.object, fields.key });
+            try lower_with_lookup(gpa, function, fields.node, object, key);
+            try lower_context.branch_if_equal(gpa, function, object, values.undefined_value, otherwise);
+            try call(gpa, function, destination, "jsn_with_get", &.{ object, key });
             try lower_context.jump(gpa, function, done);
             try place(gpa, function, otherwise);
             try get_reference(gpa, function, fallback_of(function, fields), destination);
             try place(gpa, function, done);
+            release_slots(function, mark);
         },
     }
 }
@@ -245,18 +233,6 @@ pub fn fallback_of(function: *const FunctionLowering, fields: WithReference) Ref
             .node = fields.node,
         },
     };
-}
-
-//
-// Returns the runtime function that reads a name from the object of a `with` statement, the
-// object environment's GetBindingValue: strict mode code throws a ReferenceError for a property
-// gone since the lookup, and non-strict code gets undefined.
-//
-pub fn with_get_function(function: *const FunctionLowering) []const u8 {
-    if (function.is_non_strict) {
-        return "jsn_with_get_non_strict";
-    }
-    return "jsn_with_get";
 }
 
 //
@@ -354,11 +330,14 @@ pub fn put_reference(
             }
         },
         .with_name => |fields| {
+            const object = new_slot(function);
+            const key = new_slot(function);
             const otherwise = new_label(function);
             const done = new_label(function);
-            try lower_context.branch_if_equal(gpa, function, fields.object, values.undefined_value, otherwise);
+            try lower_with_lookup(gpa, function, fields.node, object, key);
+            try lower_context.branch_if_equal(gpa, function, object, values.undefined_value, otherwise);
             const set_with = if (function.is_non_strict) "jsn_with_set_non_strict" else "jsn_with_set";
-            try call(gpa, function, null, set_with, &.{ fields.object, fields.key, value });
+            try call(gpa, function, null, set_with, &.{ object, key, value });
             try lower_context.jump(gpa, function, done);
             try place(gpa, function, otherwise);
             try put_reference(gpa, function, fallback_of(function, fields), value);

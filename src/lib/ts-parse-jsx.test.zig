@@ -35,7 +35,7 @@ const Tokenizer = tokenizer_module.Tokenizer;
 // diagnostic it uses, so a test can set one up in two lines. It must not move once set up.
 //
 const TestParser = struct {
-    buffer: [8]u8,
+    buffer: [32]u8,
     chunked_reader: ChunkedReader,
     tokenizer: Tokenizer,
     tree: Tree,
@@ -65,10 +65,22 @@ fn ignore_module_request(
 // with deinit_test_parser.
 //
 fn init_test_parser(gpa: Allocator, test_parser: *TestParser, source: []const u8) !void {
+    return init_test_parser_with_buffer(gpa, test_parser, source, 8);
+}
+
+//
+// init_test_parser with a reader whose buffer holds `buffer_size` bytes.
+//
+fn init_test_parser_with_buffer(
+    gpa: Allocator,
+    test_parser: *TestParser,
+    source: []const u8,
+    buffer_size: usize,
+) !void {
     chunked_reader_module.init_chunked_reader(
         &test_parser.chunked_reader,
         source,
-        &test_parser.buffer,
+        test_parser.buffer[0..buffer_size],
         .{
             .chunk_size = 3,
         },
@@ -439,4 +451,25 @@ test "the JSX rules handle every allocation failure" {
         }
     }.run;
     try std.testing.checkAllAllocationFailures(std.testing.allocator, run, .{});
+}
+
+test "is_arrow_type_parameters tells type parameters from an element" {
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { source: []const u8, expected: bool }{
+        .{ .source = "<T,>(x: T) => x", .expected = true },
+        .{ .source = "<T extends object>(x: T) => x", .expected = true },
+        .{ .source = "<T>x</T>", .expected = false },
+        .{ .source = "<T extends/>", .expected = false },
+    };
+    for (cases) |case| {
+        var test_parser: TestParser = undefined;
+        try init_test_parser_with_buffer(gpa, &test_parser, case.source, 32);
+        defer deinit_test_parser(gpa, &test_parser);
+        const parser = &test_parser.parser;
+        try expectEqual(case.expected, try parse_jsx.is_arrow_type_parameters(parser));
+        const item = (try parser_module.parse_module_item(gpa, parser)).?;
+        const expression = syntax_tree.node_at(&test_parser.tree, item).data.expression_statement;
+        const data = syntax_tree.node_at(&test_parser.tree, expression).data;
+        try expectEqual(case.expected, data == .arrow_function_expression);
+    }
 }

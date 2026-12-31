@@ -21,6 +21,7 @@
 //
 
 const std = @import("std");
+const stack_guard = @import("stack-guard.zig");
 const build_nodes = @import("ts-build-nodes.zig");
 const diagnostic_module = @import("diagnostic.zig");
 const parse_ambient = @import("ts-parse-ambient.zig");
@@ -120,6 +121,7 @@ pub fn parse_namespace_declaration(
     parser: *Parser,
     outer: ?StringReference,
 ) ParseError!?NodeIndex {
+    try stack_guard.check(parser.current.location);
     assert(is_contextual_word(&parser.current, "namespace") or
         is_contextual_word(&parser.current, "module"));
 
@@ -155,6 +157,7 @@ pub fn parse_namespace_body(
     names: []const NamespaceName,
     outer: ?StringReference,
 ) ParseError!?NodeIndex {
+    try stack_guard.check(parser.current.location);
     assert(names.len > 0);
 
     const name = names[0].name;
@@ -558,6 +561,7 @@ pub fn to_namespace_target(
     namespace: StringReference,
     exported: *std.ArrayList(StringReference),
 ) ParseError!void {
+    try stack_guard.check(parser.current.location);
     assert(node < parser.tree.nodes.items.len);
     assert(namespace.length > 0);
 

@@ -50,6 +50,7 @@ const runtime_image = @import("lib/runtime-image.zig");
 const runtime_pack = @import("lib/runtime-pack.zig");
 const runtime_libraries = @import("runtime_libraries");
 const scope_analysis = @import("lib/scope-analysis.zig");
+const stack_guard = @import("lib/stack-guard.zig");
 const stage_clock_module = @import("lib/stage-clock.zig");
 const startup_stub = @import("lib/startup-stub.zig");
 const syntax_tree = @import("lib/syntax-tree.zig");
@@ -122,13 +123,24 @@ pub const built_in_runtime_libraries: RuntimeLibraries = .{
 // large buffer, because --parse writes a line for every node of the syntax tree.
 //
 pub fn main(init: std.process.Init) !void {
+    stack_guard.begin(stack_guard.compiler_stack_size);
+
+    //
+    // init.io gives its threads a smaller stack than the workers need.
+    //
+    var threaded: std.Io.Threaded = .init(init.gpa, .{
+        .stack_size = stack_guard.compiler_stack_size,
+        .environ = init.minimal.environ,
+    });
+    defer threaded.deinit();
+    const io = threaded.io();
     const arguments = try init.minimal.args.toSlice(init.arena.allocator());
     var stderr_buffer: [1024]u8 = undefined;
-    var stderr_writer = std.Io.File.stderr().writer(init.io, &stderr_buffer);
+    var stderr_writer = std.Io.File.stderr().writer(io, &stderr_buffer);
     var stdout_buffer: [64 * 1024]u8 = undefined;
-    var stdout_writer = std.Io.File.stdout().writer(init.io, &stdout_buffer);
+    var stdout_writer = std.Io.File.stdout().writer(io, &stdout_buffer);
     const exit_code = run(
-        init.io,
+        io,
         init.gpa,
         std.Io.Dir.cwd(),
         &built_in_runtime_libraries,
@@ -284,6 +296,10 @@ pub fn run(
             // operating system. The unit tests call run too and free it, to find leaks.
             //
             .frees_modules = builtin.is_test,
+            .stack_size = if (builtin.is_test)
+                std.Thread.SpawnConfig.default_stack_size
+            else
+                stack_guard.compiler_stack_size,
             .base_directory = base_directory,
         },
         .{
@@ -509,7 +525,15 @@ pub fn __run_print_syntax_tree(
     var diagnostic: diagnostic_module.Diagnostic = undefined;
     syntax_tree_printer.print_module(gpa, reader, stdout, &diagnostic) catch |err| {
         switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
+            error.OutOfMemory => {
+                const location = stack_guard.take_exhausted() orelse return error.OutOfMemory;
+                try stderr.print("{s}:{d}:{d}: {s}\n", .{
+                    source_path,
+                    location.line,
+                    location.column,
+                    stack_guard.message,
+                });
+            },
             error.WriteFailed => return error.WriteFailed,
             error.ReadFailed => {
                 try __run_report_entry_file(stderr, source_path, "FileUnreadable");
@@ -985,6 +1009,7 @@ test {
     _ = @import("pack-runtime.zig");
     _ = @import("check-runtime-graph.zig");
     _ = scope_analysis;
+    _ = stack_guard;
     _ = stage_clock_module;
     _ = startup_stub;
     _ = syntax_tree;

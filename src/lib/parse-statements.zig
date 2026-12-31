@@ -13,6 +13,7 @@ const parse_operators = @import("parse-operators.zig");
 const parse_patterns = @import("parse-patterns.zig");
 const parse_scopes = @import("parse-scopes.zig");
 const parser_module = @import("parser.zig");
+const stack_guard = @import("stack-guard.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const tokenizer_module = @import("tokenizer.zig");
 
@@ -34,6 +35,7 @@ pub fn parse_statement_list_item(
     gpa: Allocator,
     parser: *Parser,
 ) ParseError!NodeIndex {
+    try stack_guard.check(parser.current.location);
     const location = parser.current.location;
     if (parser_module.is_keyword(parser, .function)) {
         return parse_functions.parse_function(gpa, parser, .declaration, false, location);
@@ -243,6 +245,7 @@ pub fn parse_statement(
     gpa: Allocator,
     parser: *Parser,
 ) ParseError!NodeIndex {
+    try stack_guard.check(parser.current.location);
     const token = parser.current;
     if (token.kind == .left_brace) {
         return parse_block_statement(gpa, parser);

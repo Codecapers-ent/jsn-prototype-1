@@ -68,6 +68,7 @@ In TypeScript's output the class's name inside the body, in a method or a static
 `node:internal/typescript-decorators` does the work, as the proposal says:
 
 - `prepare` makes the state: the evaluated decorators, a list of initializers and extra initializers for each element, and `value`, the decorated class.
+- `superclass` takes the state, the superclass and the elements' decorators of a class with an `extends` and decorated elements, whose `extends B` becomes `extends H.superclass(state, H.checkSuperclass(B), [[logged], [double]])` while `prepare` gets an empty list. Its arguments are evaluated in order, so `B` is evaluated after the class's decorators and before the elements', as in the code tsc emits. `checkSuperclass` throws the TypeError of a superclass that is no constructor, which in tsc's code comes before the elements' decorators too. `superclass` keeps the elements' decorators in the state and returns the superclass.
 - `decorate` decorates the elements in four passes, the static methods and accessors, the instance ones, the static fields and the instance fields, each decorator last first, then applies the class decorators and makes `Symbol.metadata` when it exists. A public method, getter, setter or accessor is read from the class or its prototype and defined again. `context.addInitializer` adds to the extra initializers of the element's kind.
 - `initialize`, `startInstance`, `endInstance` and `finishClass` run the initializers and extra initializers at the points the diagram shows.
 - `privateMethod`, `privateGet` and `privateSet` call a private element's decorated functions.
@@ -93,7 +94,6 @@ The parser refuses decorators on a default exported class with no name, `export 
 
 ## Where jsn differs from tsc
 
-- The element decorators are evaluated before the `extends` expression, since `prepare` evaluates every decorator before the class. tsc evaluates the `extends` expression first.
 - A reference to the class's name in a computed key or in `extends` gives `undefined` where it would be a `ReferenceError`, since the name is a `let` that the class's state already declares.
 - Assigning to the class's name inside its body assigns to `__jsn_decorated_N.value`.
 - The static methods' extra initializers run at the end of `decorate`, before the static fields get their values, as tslib does.

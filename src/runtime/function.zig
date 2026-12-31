@@ -609,6 +609,36 @@ pub fn initialize_fields(rt: *Runtime, constructor: Value, this: Value) Thrown!v
 }
 
 //
+// Throws the TypeError of ClassDefinitionEvaluation for a superclass that is no constructor.
+//
+pub fn check_superclass(rt: *Runtime, parent: Value) Thrown!void {
+    if (object.is_constructor(parent)) {
+        return;
+    }
+    var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
+    errors.append_text(rt, &message, "Class extends value ");
+    errors.append_value(rt, &message, parent);
+    errors.append_text(rt, &message, " is not a constructor or null");
+    return errors.throw_built(rt, .type_error, &message);
+}
+
+//
+// Throws the TypeError of ClassDefinitionEvaluation for a superclass whose `prototype` is
+// `prototype`, neither an object nor null.
+//
+pub fn check_superclass_prototype(rt: *Runtime, prototype: Value) Thrown!void {
+    if (value_module.is_object(prototype) or prototype == value_module.null_value) {
+        return;
+    }
+    var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
+    errors.append_text(rt, &message, "Class extends value does not have valid prototype property ");
+    errors.append_value(rt, &message, prototype);
+    return errors.throw_built(rt, .type_error, &message);
+}
+
+//
 // ClassDefinitionEvaluation's constructor and prototype: makes the class's prototype object
 // (inheriting from the parent's prototype) and its constructor function (inheriting from the
 // parent), links them, and names the constructor after the class. `parent` is the empty marker
@@ -622,22 +652,9 @@ pub fn create_class(rt: *Runtime, class_info: *const FunctionInfo, parent: Value
         if (parent == value_module.null_value) {
             prototype_parent = value_module.null_value;
         } else {
-            if (!object.is_constructor(parent)) {
-                var message: errors.MessageText = .empty;
-                defer message.deinit(runtime_state.system_allocator(rt));
-                errors.append_text(rt, &message, "Class extends value ");
-                errors.append_value(rt, &message, parent);
-                errors.append_text(rt, &message, " is not a constructor or null");
-                return errors.throw_built(rt, .type_error, &message);
-            }
+            try check_superclass(rt, parent);
             prototype_parent = try object.get_named(rt, parent, .prototype);
-            if (!value_module.is_object(prototype_parent) and prototype_parent != value_module.null_value) {
-                var message: errors.MessageText = .empty;
-                defer message.deinit(runtime_state.system_allocator(rt));
-                errors.append_text(rt, &message, "Class extends value does not have valid prototype property ");
-                errors.append_value(rt, &message, prototype_parent);
-                return errors.throw_built(rt, .type_error, &message);
-            }
+            try check_superclass_prototype(rt, prototype_parent);
             constructor_parent = parent;
         }
     }

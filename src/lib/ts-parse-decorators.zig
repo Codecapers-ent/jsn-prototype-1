@@ -17,6 +17,10 @@
 //             static { H.finishClass(this, __jsn_decorated_1); }
 //         }, __jsn_decorated_1.value);
 //
+// In a class with a superclass, `extends B` becomes `extends H.superclass(__jsn_decorated_1,
+// H.checkSuperclass(B), [[logged], [double]])` and prepare gets an empty array, so B is evaluated
+// and checked after the class's decorators and before its elements'.
+//
 // H is the module's import of the helpers, which parse_module_item adds at the end of a module
 // with a decorated class. A decorated private method, getter or setter becomes a getter or setter
 // that calls the function its decorators gave, which the record holds, since only the class's
@@ -686,8 +690,22 @@ pub fn build_decorated_class(
     }
     const body = try __build_body(builder, class.body, records.items, has_instance_element);
 
+    const element_lists = try builder.array(element_decorators.items);
     var class_expression = class;
     class_expression.body = body;
+    var prepared_elements = element_lists;
+    if (class.super_class) |super_class| {
+        if (element_decorators.items.len > 0) {
+            // TypeScript evaluates the superclass, and refuses one that is no constructor,
+            // between the class's decorators and the elements'.
+            class_expression.super_class = try builder.call("superclass", &.{
+                try builder.state(),
+                try builder.call("checkSuperclass", &.{super_class}),
+                element_lists,
+            });
+            prepared_elements = try builder.array(&.{});
+        }
+    }
     const class_node = try parser_module.add_node(gpa, parser, location, .{
         .class_expression = class_expression,
     });
@@ -706,7 +724,7 @@ pub fn build_decorated_class(
     const empty = try builder.array(&.{});
     const prepare = try builder.call("prepare", &.{
         class_decorators orelse empty,
-        try builder.array(element_decorators.items),
+        prepared_elements,
     });
     const state_declarator = try parser_module.add_node(gpa, parser, location, .{
         .variable_declarator = .{ .id = try builder.state(), .init = prepare },

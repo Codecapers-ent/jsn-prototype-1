@@ -7,6 +7,7 @@
 //
 
 const std = @import("std");
+const stack_guard = @import("stack-guard.zig");
 const parse_ambient = @import("ts-parse-ambient.zig");
 const parse_classes = @import("ts-parse-classes.zig");
 const parse_control_flow = @import("ts-parse-control-flow.zig");
@@ -43,6 +44,7 @@ pub fn parse_statement_list_item(
     gpa: Allocator,
     parser: *Parser,
 ) ParseError!NodeIndex {
+    try stack_guard.check(parser.current.location);
     const location = parser.current.location;
     if (parser_module.is_keyword(parser, .function)) {
         return parse_functions.parse_function(gpa, parser, .declaration, false, location);
@@ -314,6 +316,7 @@ pub fn parse_statement(
     gpa: Allocator,
     parser: *Parser,
 ) ParseError!NodeIndex {
+    try stack_guard.check(parser.current.location);
     const token = parser.current;
     if (token.kind == .left_brace) {
         return parse_block_statement(gpa, parser);

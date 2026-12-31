@@ -10,6 +10,7 @@
 //
 
 const std = @import("std");
+const stack_guard = @import("stack-guard.zig");
 const parse_classes = @import("ts-parse-classes.zig");
 const parse_modules = @import("ts-parse-modules.zig");
 const parse_operators = @import("ts-parse-operators.zig");
@@ -93,6 +94,7 @@ pub fn parse_ambient_declaration(gpa: Allocator, parser: *Parser) ParseError!boo
 // so a `const enum` counts too.
 //
 pub fn parse_ambient_element(gpa: Allocator, parser: *Parser) ParseError!bool {
+    try stack_guard.check(parser.current.location);
     const token = &parser.current;
     if (parser_module.is_keyword(parser, .@"const")) {
         const next = try parser_module.peek(gpa, parser);
@@ -166,6 +168,7 @@ pub fn parse_ambient_variable_declaration(gpa: Allocator, parser: *Parser) Parse
 // erases it.
 //
 pub fn parse_ambient_binding_target(gpa: Allocator, parser: *Parser) ParseError!void {
+    try stack_guard.check(parser.current.location);
     assert(parser.current.location.line >= 1);
 
     switch (parser.current.kind) {
@@ -372,6 +375,7 @@ pub fn parse_ambient_module_declaration(gpa: Allocator, parser: *Parser) ParseEr
 // `{` and `}`, and erases it. Returns whether any element declares a value.
 //
 pub fn parse_ambient_module_body(gpa: Allocator, parser: *Parser) ParseError!bool {
+    try stack_guard.check(parser.current.location);
     if (parser.current.kind != .left_brace) {
         return parser_module.fail(parser, parser.current.location, "Expected `{` here.");
     }

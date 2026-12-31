@@ -12,6 +12,7 @@ const std = @import("std");
 const diagnostic = @import("diagnostic.zig");
 const ir = @import("ir.zig");
 const commonjs = @import("commonjs.zig");
+const stack_guard = @import("stack-guard.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const scope_analysis = @import("scope-analysis.zig");
 const lower_builder = @import("lower-builder.zig");
@@ -87,6 +88,7 @@ pub fn lower_expression(
     node: NodeIndex,
     destination: ir.Slot,
 ) Allocator.Error!void {
+    try stack_guard.check(lower_context.node_of(function, node).location);
     const data = lower_context.node_of(function, node).data;
     const saved_position = function.position;
     defer function.position = saved_position;
@@ -161,13 +163,24 @@ pub fn lower_expression(
         .binary_expression => |fields| try lower_binary(gpa, function, fields, destination),
         .logical_expression => |fields| try lower_logical(gpa, function, fields, destination),
         .conditional_expression => |fields| {
-            const otherwise = new_label(function);
+            // A chain, `a ? b : c ? d : e`, takes one turn of the loop for each condition, so its
+            // length takes no stack.
+            var chain = fields;
+            var otherwise = new_label(function);
             const done = new_label(function);
-            try lower_condition(gpa, function, fields.test_expression, otherwise);
-            try lower_expression(gpa, function, fields.consequent, destination);
-            try jump(gpa, function, done);
-            try place(gpa, function, otherwise);
-            try lower_expression(gpa, function, fields.alternate, destination);
+            while (true) {
+                try lower_condition(gpa, function, chain.test_expression, otherwise);
+                try lower_expression(gpa, function, chain.consequent, destination);
+                try jump(gpa, function, done);
+                try place(gpa, function, otherwise);
+                const alternate = lower_context.node_of(function, chain.alternate).data;
+                if (alternate != .conditional_expression) {
+                    break;
+                }
+                chain = alternate.conditional_expression;
+                otherwise = new_label(function);
+            }
+            try lower_expression(gpa, function, chain.alternate, destination);
             try place(gpa, function, done);
         },
         .assignment_expression => |fields| {
@@ -1103,6 +1116,7 @@ pub fn lower_callee(
     callee: ir.Slot,
     this: ir.Slot,
 ) Allocator.Error!void {
+    try stack_guard.check(lower_context.node_of(function, node).location);
     const data = lower_context.node_of(function, node).data;
     switch (data) {
         .member_expression => |fields| {
@@ -1135,7 +1149,7 @@ pub fn lower_callee(
             const done = new_label(function);
             try lower_references.lower_with_lookup(gpa, function, node, this, key);
             try lower_context.branch_if_equal(gpa, function, this, values.undefined_value, otherwise);
-            try call(gpa, function, callee, lower_references.with_get_function(function), &.{ this, key });
+            try call(gpa, function, callee, "jsn_with_get", &.{ this, key });
             try lower_context.jump(gpa, function, done);
             try place(gpa, function, otherwise);
             try lower_identifier_outside_with(gpa, function, node, callee);
@@ -1670,7 +1684,7 @@ pub fn lower_typeof(
         const done = new_label(function);
         try lower_references.lower_with_lookup(gpa, function, argument, object, key);
         try lower_context.branch_if_equal(gpa, function, object, values.undefined_value, otherwise);
-        try call(gpa, function, destination, lower_references.with_get_function(function), &.{ object, key });
+        try call(gpa, function, destination, "jsn_with_get", &.{ object, key });
         try call_infallible(gpa, function, destination, "jsn_typeof", &.{destination});
         try lower_context.jump(gpa, function, done);
         try place(gpa, function, otherwise);
@@ -1753,7 +1767,9 @@ pub fn is_boolean_operator(operator: syntax_tree.BinaryOperator) bool {
 
 //
 // Appends code for a binary expression into `destination`: both operands in order, then the
-// operator's runtime function. `#name in object` checks for the private name.
+// operator's runtime function. `#name in object` checks for the private name. A chain,
+// `a + b + c`, whose left operand is itself a binary expression, keeps the chain's value so far
+// in one slot and takes one turn of a loop for each operator, so its length takes no stack.
 //
 pub fn lower_binary(
     gpa: Allocator,
@@ -1764,31 +1780,54 @@ pub fn lower_binary(
     const mark = slot_mark(function);
     const left = new_slot(function);
     const right = new_slot(function);
-    const left_node = lower_context.node_of(function, fields.left);
-    if (left_node.data == .private_identifier) {
-        const binding = function.module.analysis.node_map[fields.left];
+    var chain: std.ArrayList(syntax_tree.Binary) = .empty;
+    defer chain.deinit(gpa);
+    var first = fields;
+    while (true) {
+        if (first.operator == .in and
+            lower_context.node_of(function, first.left).data != .private_identifier)
+        {
+            try lower_context.note_in_key(gpa, function.module, first.left, first.right);
+        }
+        try chain.append(gpa, first);
+        const inner = lower_context.node_of(function, first.left).data;
+        if (inner != .binary_expression) {
+            break;
+        }
+        first = inner.binary_expression;
+    }
+    const is_private_in = lower_context.node_of(function, first.left).data == .private_identifier;
+    if (is_private_in) {
+        const binding = function.module.analysis.node_map[first.left];
         assert(binding != no_index);
         try lower_context.read_binding(gpa, function, left, binding, no_index);
-        try lower_expression(gpa, function, fields.right, right);
-        try call(gpa, function, destination, "jsn_private_in", &.{ left, right });
-        release_slots(function, mark);
-        return;
-    }
-    if (fields.operator == .in) try lower_context.note_in_key(gpa, function.module, fields.left, fields.right);
-    try lower_expression(gpa, function, fields.left, left);
-    try lower_expression(gpa, function, fields.right, right);
-    const name = binary_operator_function(fields.operator);
-    if (fields.operator == .@"===" or fields.operator == .@"!==") {
-        try call_infallible(gpa, function, destination, name, &.{ left, right });
     } else {
-        try call(gpa, function, destination, name, &.{ left, right });
+        try lower_expression(gpa, function, first.left, left);
+    }
+    var index = chain.items.len;
+    while (index > 0) {
+        index -= 1;
+        const operation = chain.items[index];
+        const result = if (index == 0) destination else left;
+        const operands = [_]ir.Slot{ left, right };
+        try lower_expression(gpa, function, operation.right, right);
+        if (is_private_in and index == chain.items.len - 1) {
+            try call(gpa, function, result, "jsn_private_in", &operands);
+        } else if (operation.operator == .@"===" or operation.operator == .@"!==") {
+            const name = binary_operator_function(operation.operator);
+            try call_infallible(gpa, function, result, name, &operands);
+        } else {
+            const name = binary_operator_function(operation.operator);
+            try call(gpa, function, result, name, &operands);
+        }
     }
     release_slots(function, mark);
 }
 
 //
 // Appends code for `left && right`, `left || right` or `left ?? right` into `destination`,
-// evaluating `right` only when the operator needs it.
+// evaluating `right` only when the operator needs it. A chain, `a || b || c`, whose left operand
+// is itself a logical expression, takes one turn of a loop for each operator.
 //
 pub fn lower_logical(
     gpa: Allocator,
@@ -1796,11 +1835,27 @@ pub fn lower_logical(
     fields: syntax_tree.Logical,
     destination: ir.Slot,
 ) Allocator.Error!void {
-    const done = new_label(function);
-    try lower_expression(gpa, function, fields.left, destination);
-    try branch_past_logical_right(gpa, function, fields.operator, destination, done);
-    try lower_expression(gpa, function, fields.right, destination);
-    try place(gpa, function, done);
+    var chain: std.ArrayList(syntax_tree.Logical) = .empty;
+    defer chain.deinit(gpa);
+    var first = fields;
+    while (true) {
+        try chain.append(gpa, first);
+        const inner = lower_context.node_of(function, first.left).data;
+        if (inner != .logical_expression) {
+            break;
+        }
+        first = inner.logical_expression;
+    }
+    try lower_expression(gpa, function, first.left, destination);
+    var index = chain.items.len;
+    while (index > 0) {
+        index -= 1;
+        const operation = chain.items[index];
+        const done = new_label(function);
+        try branch_past_logical_right(gpa, function, operation.operator, destination, done);
+        try lower_expression(gpa, function, operation.right, destination);
+        try place(gpa, function, done);
+    }
 }
 
 //
@@ -1837,7 +1892,8 @@ pub fn branch_past_logical_right(
 
 //
 // Appends code that evaluates `node` as a condition and goes to `false_label` when it is falsy,
-// falling through when it is truthy. Comparisons, `!`, `&&` and `||` branch directly.
+// falling through when it is truthy. Comparisons, `!`, `&&` and `||` branch directly. A chain of
+// one of `&&` and `||` takes one turn of a loop for each operand.
 //
 pub fn lower_condition(
     gpa: Allocator,
@@ -1845,6 +1901,7 @@ pub fn lower_condition(
     node: NodeIndex,
     false_label: ir.Label,
 ) Allocator.Error!void {
+    try stack_guard.check(lower_context.node_of(function, node).location);
     const data = lower_context.node_of(function, node).data;
     switch (data) {
         .boolean_literal => |is_true| {
@@ -1863,18 +1920,41 @@ pub fn lower_condition(
             }
         },
         .logical_expression => |fields| {
-            if (fields.operator == .@"&&") {
-                try lower_condition(gpa, function, fields.left, false_label);
-                try lower_condition(gpa, function, fields.right, false_label);
-                return;
-            }
-            if (fields.operator == .@"||") {
-                const right_label = new_label(function);
+            if (fields.operator != .@"??") {
+                // The operands of the chain after its first, last to first.
+                var operands: std.ArrayList(NodeIndex) = .empty;
+                defer operands.deinit(gpa);
+                var first = node;
+                while (true) {
+                    const inner = lower_context.node_of(function, first).data;
+                    if (inner != .logical_expression or
+                        inner.logical_expression.operator != fields.operator)
+                    {
+                        break;
+                    }
+                    try operands.append(gpa, inner.logical_expression.right);
+                    first = inner.logical_expression.left;
+                }
+                if (fields.operator == .@"&&") {
+                    try lower_condition(gpa, function, first, false_label);
+                    while (operands.pop()) |operand| {
+                        try lower_condition(gpa, function, operand, false_label);
+                    }
+                    return;
+                }
+                var next_label = new_label(function);
                 const true_label = new_label(function);
-                try lower_condition(gpa, function, fields.left, right_label);
-                try jump(gpa, function, true_label);
-                try place(gpa, function, right_label);
-                try lower_condition(gpa, function, fields.right, false_label);
+                var operand = first;
+                while (operands.pop()) |next| {
+                    try lower_condition(gpa, function, operand, next_label);
+                    try jump(gpa, function, true_label);
+                    try place(gpa, function, next_label);
+                    if (operands.items.len > 0) {
+                        next_label = new_label(function);
+                    }
+                    operand = next;
+                }
+                try lower_condition(gpa, function, operand, false_label);
                 try place(gpa, function, true_label);
                 return;
             }

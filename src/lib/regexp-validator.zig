@@ -8,6 +8,7 @@
 //
 
 const std = @import("std");
+const stack_guard = @import("stack-guard.zig");
 const unicode_identifiers = @import("unicode-identifiers.zig");
 
 const Allocator = std.mem.Allocator;
@@ -220,6 +221,7 @@ pub fn parse_pattern(validator: *Validator) Failure!void {
 }
 
 pub fn parse_disjunction(validator: *Validator) Failure!void {
+    try stack_guard.check_here();
     const disjunction = validator.disjunctions;
     validator.disjunctions += 1;
     const depth = validator.branches.items.len;
@@ -790,6 +792,7 @@ pub fn parse_class(validator: *Validator) Failure!void {
 }
 
 pub fn parse_class_contents(validator: *Validator) Failure!SetResult {
+    try stack_guard.check_here();
     if (current(validator) == ']') {
         return .characters;
     }

@@ -12,15 +12,8 @@ These are not faults in existing code, so they are not on the list:
 - Checks that don't run in CI, which [remaining-work.md](docs/remaining-work.md#checks-off-in-ci-on-windows-and-the-macs) lists, and the hardening in [TODO.md](TODO.md) and [security.md](docs/security.md).
 - Bun's standard library, and the npm packages still to be tested.
 
-## Compiler and modules
-
-- **Deeply nested code:** nothing limits the depth or checks the stack, so the compiler can run out of stack and crash. [front-end.md](docs/front-end.md#limits)
-- **`x += 1` in a strict function inside `with`:** when reading `x` deletes it, jsn always throws, where node does not throw if the strict function itself holds the statement. [strict-mode.md](docs/strict-mode.md#the-with-statement)
-
 ## TypeScript
 
-- **Generic arrow functions in `.tsx`:** `<T,>(value: T) => value` is read as an element. [typescript-jsx.md](docs/typescript-jsx.md#not-read-yet)
-- **Decorator order:** element decorators run before the class's `extends` expression, where tsc runs `extends` first. [typescript-decorators.md](docs/typescript-decorators.md#where-jsn-differs-from-tsc)
 - **A decorated class's own name:** in a computed key or in `extends` it gives `undefined` instead of a `ReferenceError`. [typescript-decorators.md](docs/typescript-decorators.md#where-jsn-differs-from-tsc)
 - **`import a = require("m")`:** the error that refuses it says jsn doesn't compile CommonJS modules, which it does. [ts-parse-import-aliases.zig](src/lib/ts-parse-import-aliases.zig)
 - **Arrow function in a conditional:** `a ? (b): T => c : d` is a syntax error, where TypeScript reads it. [language.md](docs/language.md)

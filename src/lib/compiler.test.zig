@@ -782,6 +782,105 @@ test "compile reports a tokenizer error" {
 }
 
 //
+// Checks compile reports source nested too deeply for a worker's stack as an error in the
+// source, whichever of the parser, the scope analysis and the lowering meets it, and goes on with
+// the next compile. Each case repeats `open` and `close` around a middle.
+//
+test "compile reports code nested too deeply" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { path: []const u8, open: []const u8, middle: []const u8, close: []const u8 }{
+        .{ .path = "main.js", .open = "(", .middle = "1", .close = ")" },
+        .{ .path = "main.js", .open = "[", .middle = "", .close = "]" },
+        .{ .path = "main.js", .open = "{", .middle = "", .close = "}" },
+        .{ .path = "main.js", .open = "a => ", .middle = "1", .close = "" },
+        .{ .path = "main.js", .open = "if (1) { ", .middle = "", .close = "}" },
+        .{ .path = "main.js", .open = "!", .middle = "1", .close = "" },
+        .{ .path = "main.js", .open = "", .middle = "o", .close = ".o" },
+        .{ .path = "main.ts", .open = "(", .middle = "1", .close = ")" },
+        .{ .path = "main.ts", .open = "", .middle = "o", .close = ".o" },
+        .{ .path = "main.ts", .open = "type A = ", .middle = "1;", .close = "" },
+    };
+    for (cases) |case| {
+        var source: std.ArrayList(u8) = .empty;
+        defer source.deinit(gpa);
+        // The last case nests in a type, after one start of the alias.
+        const is_type = std.mem.startsWith(u8, case.open, "type");
+        if (is_type) try source.appendSlice(gpa, case.open);
+        for (0..nested_levels) |_| try source.appendSlice(gpa, if (is_type) "(" else case.open);
+        try source.appendSlice(gpa, if (is_type) "1" else case.middle);
+        for (0..nested_levels) |_| try source.appendSlice(gpa, if (is_type) ")" else case.close);
+        const files = [_]MemoryFile{.{ .path = case.path, .source = source.items }};
+        var error_report: compiler.ErrorReport = undefined;
+        try expectError(error.InvalidSyntax, compile_one_file(&files, &error_report));
+        defer compiler.free_error_report(gpa, &error_report);
+        try expectEqualStrings(case.path, error_report.module_path);
+        try expectEqualStrings("The code is nested too deeply here.", error_report.message);
+        try expectEqual(1, error_report.location.line);
+    }
+    const files = [_]MemoryFile{.{ .path = "main.js", .source = "((1));" }};
+    var error_report: compiler.ErrorReport = undefined;
+    try compile_one_file(&files, &error_report);
+}
+
+//
+// Deeper than any case of the test above can go on a worker's stack.
+//
+const nested_levels = 100_000;
+
+//
+// Checks compile takes a chain of operators far longer than a worker's stack could be deep, as
+// node does.
+//
+test "compile takes long chains of operators" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { path: []const u8, start: []const u8, link: []const u8, end: []const u8 }{
+        .{ .path = "main.js", .start = "let a = 1; ", .link = "a + ", .end = "1;" },
+        .{ .path = "main.js", .start = "let a = 1; ", .link = "a || ", .end = "1;" },
+        .{ .path = "main.js", .start = "let a = 1; if (", .link = "a && ", .end = "1) a;" },
+        .{ .path = "main.js", .start = "let a = 1; if (", .link = "a || ", .end = "1) a;" },
+        .{ .path = "main.js", .start = "let a = 1; ", .link = "a ? 1 : ", .end = "2;" },
+        .{ .path = "main.js", .start = "let a = {}; a[", .link = "'b' + ", .end = "1];" },
+        .{ .path = "main.ts", .start = "let a = 1; ", .link = "a ? 1 : ", .end = "2;" },
+        .{ .path = "main.ts", .start = "enum E { A = ", .link = "'b' + ", .end = "'c' }" },
+    };
+    for (cases) |case| {
+        var source: std.ArrayList(u8) = .empty;
+        defer source.deinit(gpa);
+        try source.appendSlice(gpa, case.start);
+        for (0..20_000) |_| try source.appendSlice(gpa, case.link);
+        try source.appendSlice(gpa, case.end);
+        const files = [_]MemoryFile{.{ .path = case.path, .source = source.items }};
+        var error_report: compiler.ErrorReport = undefined;
+        try compile_one_file(&files, &error_report);
+    }
+}
+
+//
+// Compiles the program whose one file is `files[0]` with one worker.
+//
+fn compile_one_file(files: []const MemoryFile, error_report: *compiler.ErrorReport) !void {
+    var open_count: std.atomic.Value(u32) = .init(0);
+    const memory_files: MemoryFiles = .{ .files = files, .open_count = &open_count };
+    var output_count: u32 = 0;
+    try compiler.compile(
+        std.testing.allocator,
+        std.testing.io,
+        files[0].path,
+        memory_file_opener(&memory_files),
+        .{ .parallel = 1, .runtime = test_runtime() },
+        counting_output(&output_count),
+        error_report,
+    );
+    try expectEqual(1, output_count);
+}
+
+//
 // Checks compile reports a parser error in an imported module at that module's path, line and
 // column.
 //

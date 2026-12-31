@@ -129,3 +129,47 @@ function closesOver() { with ({ value: "from the object" }) { return function ()
 console.log("a closure keeps the object:", closesOver()());
 with ([1, 2, 3]) { console.log("an array's length:", length, typeof keys); }
 try { with (null) {} } catch (error) { console.log("with null:", error.constructor.name); }
+
+// A name in a with statement's body is looked up again at each read and each write, after the
+// right side of an assignment has run, and strict mode code inside the body does the same.
+function attempt(name, run) {
+  try { console.log(name, run()); } catch (error) { console.log(name, error.name + ": " + error.message); }
+}
+function vanishing() { return { get v() { delete this.v; return 1; } }; }
+var log = [];
+var watched = new Proxy({ v: 1 }, {
+  has(target, key) { if (key === "v") log.push("has"); return Reflect.has(target, key); },
+  get(target, key, receiver) { if (key === "v") log.push("get"); return Reflect.get(target, key, receiver); },
+  set(target, key, value, receiver) { if (key === "v") log.push("set"); return Reflect.set(target, key, value, receiver); },
+});
+with (watched) {
+  v += (log.push("right"), 1);
+  (function () { "use strict"; v = (log.push("right"), 5); v++; v ||= 6; })();
+}
+console.log("with asks its object:", log.join(" "), watched.v);
+attempt("strict compound of a vanishing name:", function () {
+  with (vanishing()) { return (function () { "use strict"; v += 1; return "done"; })(); }
+});
+attempt("sloppy compound of a vanishing name:", function () {
+  var gone = vanishing();
+  with (gone) { v += 1; }
+  return Object.keys(gone).length + " " + typeof globalThis.v;
+});
+delete globalThis.v;
+attempt("an outer binding takes the write:", function () {
+  let v = 100;
+  with (vanishing()) { (function () { "use strict"; v += 1; })(); }
+  return v;
+});
+var unscopablesDelete = { v: 0, get [Symbol.unscopables]() { delete this.v; return null; } };
+attempt("strict write after the lookup deleted it:", function () {
+  with (unscopablesDelete) { (function () { "use strict"; v = 1; })(); }
+  return Object.keys(unscopablesDelete).join();
+});
+attempt("strict read after the lookup deleted it:", function () {
+  with (unscopablesDelete) { return (function () { "use strict"; return String(v); })(); }
+});
+with (Object.freeze({ v: 1 })) {
+  attempt("a refused write:", function () { v = 2; return v; });
+  attempt("a refused strict write:", function () { "use strict"; v = 2; return v; });
+}

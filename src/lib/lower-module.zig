@@ -37,6 +37,7 @@
 const std = @import("std");
 const ir = @import("ir.zig");
 const diagnostic_module = @import("diagnostic.zig");
+const stack_guard = @import("stack-guard.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const scope_analysis = @import("scope-analysis.zig");
 const commonjs = @import("commonjs.zig");
@@ -1030,6 +1031,7 @@ pub fn gather_pattern_exports(
     pattern: NodeIndex,
     records: *ModuleRecords,
 ) Allocator.Error!void {
+    try stack_guard.check(syntax_tree.node_at(module.tree, pattern).location);
     const tree = module.tree;
     const node = syntax_tree.node_at(tree, pattern);
     switch (node.data) {

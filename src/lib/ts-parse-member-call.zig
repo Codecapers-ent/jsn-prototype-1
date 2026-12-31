@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const diagnostic_module = @import("diagnostic.zig");
+const stack_guard = @import("stack-guard.zig");
 const parser_module = @import("ts-parser.zig");
 const parse_functions = @import("ts-parse-functions.zig");
 const parse_operators = @import("ts-parse-operators.zig");
@@ -34,6 +35,7 @@ const Token = @import("tokenizer.zig").Token;
 // the expression into a pattern afterwards.
 //
 pub fn parse_left_hand_side_expression(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    try stack_guard.check(parser.current.location);
     const saved_cover_initializer = parser.cover_initializer_location;
     parser.cover_initializer_location = null;
     const expression = try parse_left_hand_side_or_arrow(gpa, parser, false);
@@ -56,6 +58,7 @@ pub fn parse_left_hand_side_or_arrow(
     parser: *Parser,
     can_be_arrow: bool,
 ) ParseError!NodeIndex {
+    try stack_guard.check(parser.current.location);
     const location = parser.current.location;
     const saved_cover_initializer = parser.cover_initializer_location;
     parser.cover_initializer_location = null;
@@ -485,6 +488,7 @@ pub fn __parse_subscripts_async_call(
 // expression, so `new new a()()` is `new (new a())()`.
 //
 pub fn parse_new_expression(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    try stack_guard.check(parser.current.location);
     assert(parser_module.is_keyword(parser, .new));
 
     const location = parser.current.location;

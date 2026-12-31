@@ -2346,3 +2346,65 @@ test "a fill of no bytes inside a line comment does not end the comment" {
         try std.testing.expectEqual(@as(usize, 2), count);
     }
 }
+
+//
+// Tests which text after a `<` in a .tsx file starts the type parameters of an arrow function.
+// Method: read the `<`, ask, and check the next token still starts right after it.
+//
+test "is_jsx_type_parameters finds what TypeScript reads as type parameters" {
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { source: []const u8, expected: bool }{
+        .{ .source = "T,>(x) => x", .expected = true },
+        .{ .source = "T, U>(x) => x", .expected = true },
+        .{ .source = " T /* a */ , // b\n >(x) => x", .expected = true },
+        .{ .source = "const T,>(x) => x", .expected = true },
+        .{ .source = "T extends object>(x) => x", .expected = true },
+        .{ .source = "T extends /* c */ {}>(x) => x", .expected = true },
+        .{ .source = "T = any>(x) => x", .expected = true },
+        .{ .source = "$é,>(x) => x", .expected = true },
+        .{ .source = "T>(x) => x</T>", .expected = false },
+        .{ .source = "T extends>a</T>", .expected = false },
+        .{ .source = "T extends={1}/>", .expected = false },
+        .{ .source = "T extends />", .expected = false },
+        .{ .source = "T extended/>", .expected = false },
+        .{ .source = "p id=\"a\">x</p>", .expected = false },
+        .{ .source = "T-x,", .expected = false },
+        .{ .source = "T.x/>", .expected = false },
+        .{ .source = "T => x", .expected = false },
+        .{ .source = "T == x", .expected = false },
+        .{ .source = "const>a</const>", .expected = false },
+        .{ .source = ">a</>", .expected = false },
+        .{ .source = "1,", .expected = false },
+        .{ .source = "T", .expected = false },
+        .{ .source = "T extends", .expected = false },
+        .{ .source = "T /* open", .expected = false },
+        .{ .source = "", .expected = false },
+    };
+    for (cases) |case| {
+        var source_buffer: [64]u8 = undefined;
+        const source = try std.fmt.bufPrint(&source_buffer, "<{s}", .{case.source});
+        var test_tokenizer: TestTokenizer = undefined;
+        init_test_tokenizer(&test_tokenizer, source, .{ .buffer_size = 64 });
+        defer deinit_test_tokenizer(gpa, &test_tokenizer);
+        const tokenizer = &test_tokenizer.tokenizer;
+        tokenizer.reads_jsx = true;
+        const less = try tokenizer_module.next_token(gpa, tokenizer, &test_tokenizer.diagnostic);
+        try std.testing.expectEqual(.less, less.kind);
+        try std.testing.expectEqual(case.expected, try tokenizer_module.is_jsx_type_parameters(tokenizer));
+        try std.testing.expectEqual(@as(u64, 2), tokenizer.location.column);
+    }
+}
+
+//
+// Tests that names longer than the reader's buffer are read as an element.
+//
+test "is_jsx_type_parameters gives up past the reader's buffer" {
+    const gpa = std.testing.allocator;
+    var test_tokenizer: TestTokenizer = undefined;
+    init_test_tokenizer(&test_tokenizer, "<LongName, U>(x) => x", .{ .buffer_size = 4 });
+    defer deinit_test_tokenizer(gpa, &test_tokenizer);
+    const tokenizer = &test_tokenizer.tokenizer;
+    tokenizer.reads_jsx = true;
+    _ = try tokenizer_module.next_token(gpa, tokenizer, &test_tokenizer.diagnostic);
+    try std.testing.expect(!try tokenizer_module.is_jsx_type_parameters(tokenizer));
+}

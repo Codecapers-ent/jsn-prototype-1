@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const ir = @import("ir.zig");
+const stack_guard = @import("stack-guard.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const scope_analysis = @import("scope-analysis.zig");
 const lower_builder = @import("lower-builder.zig");
@@ -118,6 +119,7 @@ pub fn lower_class(
     destination: ir.Slot,
     name: NameSource,
 ) Allocator.Error!void {
+    try stack_guard.check(lower_context.node_of(function, node).location);
     const data = lower_context.node_of(function, node).data;
     var class: syntax_tree.Class = undefined;
     switch (data) {

@@ -17,6 +17,7 @@ const diagnostic_module = @import("diagnostic.zig");
 const parser_module = @import("parser.zig");
 const parse_member_call = @import("parse-member-call.zig");
 const parse_patterns = @import("parse-patterns.zig");
+const stack_guard = @import("stack-guard.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const tokenizer_module = @import("tokenizer.zig");
 
@@ -82,6 +83,7 @@ pub fn parse_assignment_expression(
     parser: *Parser,
     allow_in: bool,
 ) ParseError!NodeIndex {
+    try stack_guard.check(parser.current.location);
     const saved_cover_initializer = parser.cover_initializer_location;
     parser.cover_initializer_location = null;
     const expression = try parse_assignment_expression_cover(gpa, parser, allow_in);
@@ -113,20 +115,41 @@ pub fn parse_assignment_expression_cover(
         .allow_in = allow_in,
         .can_be_arrow = true,
     });
+    expression = try __parse_assignment_expression_operator(
+        gpa,
+        parser,
+        expression,
+        location,
+        allow_in,
+    );
+    if (saved_cover_initializer != null) {
+        parser.cover_initializer_location = saved_cover_initializer;
+    }
+    return expression;
+}
+
+//
+// Parses the assignment operator and the value after `expression`, which starts at `location`,
+// and returns the assignment, or returns `expression` when no assignment operator follows it.
+//
+pub fn __parse_assignment_expression_operator(
+    gpa: Allocator,
+    parser: *Parser,
+    expression: NodeIndex,
+    location: SourceLocation,
+    allow_in: bool,
+) ParseError!NodeIndex {
     if (assignment_operator_of(parser.current.kind)) |operator| {
         try parse_patterns.to_assignment_target(gpa, parser, expression, operator == .@"=");
         try parser_module.advance(gpa, parser);
         const value = try parse_assignment_expression(gpa, parser, allow_in);
-        expression = try parser_module.add_node(gpa, parser, location, .{
+        return parser_module.add_node(gpa, parser, location, .{
             .assignment_expression = .{
                 .operator = operator,
                 .left = expression,
                 .right = value,
             },
         });
-    }
-    if (saved_cover_initializer != null) {
-        parser.cover_initializer_location = saved_cover_initializer;
     }
     return expression;
 }
@@ -272,23 +295,103 @@ pub fn parse_conditional_expression(
     parser: *Parser,
     options: OperandOptions,
 ) ParseError!NodeIndex {
-    const location = parser.current.location;
-    const test_expression = try parse_binary_expression(gpa, parser, 0, options);
-    if (is_bare_arrow(parser, test_expression) or parser.current.kind != .question) {
-        return test_expression;
+    var condition: Condition = .{
+        .location = parser.current.location,
+        .test_expression = undefined,
+        .consequent = undefined,
+    };
+    condition.test_expression = try parse_binary_expression(gpa, parser, 0, options);
+    if (!try __parse_conditional_expression_question(gpa, parser, &condition)) {
+        return condition.test_expression;
+    }
+
+    //
+    // The conditions of the chain, first to last. The alternate of each but the last is the next.
+    //
+    var chain: std.ArrayList(Condition) = .empty;
+    defer chain.deinit(gpa);
+    var alternate: NodeIndex = undefined;
+    while (true) {
+        condition.consequent = try parse_assignment_expression(gpa, parser, true);
+        _ = try parser_module.expect(gpa, parser, .colon, "Expected `:` here.");
+        try chain.append(gpa, condition);
+        if (parser_module.is_keyword(parser, .yield) and parser.context.is_generator) {
+            alternate = try parse_assignment_expression(gpa, parser, options.allow_in);
+            break;
+        }
+
+        //
+        // The alternate is read as parse_assignment_expression reads it, up to its `?`.
+        //
+        condition.location = parser.current.location;
+        const saved_cover_initializer = parser.cover_initializer_location;
+        parser.cover_initializer_location = null;
+        condition.test_expression = try parse_binary_expression(gpa, parser, 0, .{
+            .allow_in = options.allow_in,
+            .can_be_arrow = true,
+        });
+        const goes_on = try __parse_conditional_expression_question(gpa, parser, &condition);
+        if (!goes_on) {
+            alternate = try __parse_assignment_expression_operator(
+                gpa,
+                parser,
+                condition.test_expression,
+                condition.location,
+                options.allow_in,
+            );
+        }
+        try check_cover_initializer(parser);
+        parser.cover_initializer_location = saved_cover_initializer;
+        if (!goes_on) {
+            break;
+        }
+    }
+    while (chain.pop()) |link| {
+        assert(alternate > link.consequent);
+        alternate = try parser_module.add_node(gpa, parser, link.location, .{
+            .conditional_expression = .{
+                .test_expression = link.test_expression,
+                .consequent = link.consequent,
+                .alternate = alternate,
+            },
+        });
+    }
+    return alternate;
+}
+
+//
+// One condition of a chain that parse_conditional_expression reads: `test ? consequent :`.
+//
+pub const Condition = struct {
+    //
+    // The place of the first token of the test, where the conditional expression starts.
+    //
+    location: SourceLocation,
+
+    //
+    // The expression before the `?`.
+    //
+    test_expression: NodeIndex,
+
+    //
+    // The expression between the `?` and the `:`.
+    //
+    consequent: NodeIndex,
+};
+
+//
+// Whether `condition`, whose test has been read, goes on with a `?`, which it moves past.
+//
+pub fn __parse_conditional_expression_question(
+    gpa: Allocator,
+    parser: *Parser,
+    condition: *const Condition,
+) ParseError!bool {
+    if (is_bare_arrow(parser, condition.test_expression) or parser.current.kind != .question) {
+        return false;
     }
     try parser_module.advance(gpa, parser);
-    const consequent = try parse_assignment_expression(gpa, parser, true);
-    _ = try parser_module.expect(gpa, parser, .colon, "Expected `:` here.");
-    const alternate = try parse_assignment_expression(gpa, parser, options.allow_in);
-    assert(alternate > consequent);
-    return parser_module.add_node(gpa, parser, location, .{
-        .conditional_expression = .{
-            .test_expression = test_expression,
-            .consequent = consequent,
-            .alternate = alternate,
-        },
-    });
+    return true;
 }
 
 //
@@ -396,6 +499,7 @@ pub fn parse_binary_expression(
     minimum_precedence: u8,
     options: OperandOptions,
 ) ParseError!NodeIndex {
+    try stack_guard.check(parser.current.location);
     const location = parser.current.location;
     const left = try parse_unary_expression(gpa, parser, .{
         .allow_in = options.allow_in,
@@ -544,6 +648,7 @@ pub fn parse_unary_expression(
     parser: *Parser,
     options: UnaryOptions,
 ) ParseError!NodeIndex {
+    try stack_guard.check(parser.current.location);
     const location = parser.current.location;
     var saw_unary = options.saw_unary;
     const operand_options: UnaryOptions = .{

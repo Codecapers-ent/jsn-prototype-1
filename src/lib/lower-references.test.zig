@@ -713,3 +713,12 @@ test "lower_update runs a call target and throws V8's ReferenceError" {
     try expect(std.mem.indexOf(u8, text, "jsn_throw_reference_error") != null);
     try expect(std.mem.indexOf(u8, text, "jsn_increment") == null);
 }
+
+test "a name in a with statement is looked up at each read and each write" {
+    // V8 asks the objects again when it writes, after the right side has run.
+    const source = "let o = {}, x = 1;\nwith (o) { x += 1; x = 2; }\n";
+    try fixture_module.expect_non_strict_calls_in_order(
+        source,
+        &.{ "jsn_with_lookup", "jsn_with_get", "jsn_with_lookup", "jsn_with_set_non_strict", "jsn_with_lookup", "jsn_with_set_non_strict" },
+    );
+}

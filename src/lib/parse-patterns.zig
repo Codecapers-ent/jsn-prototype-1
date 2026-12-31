@@ -17,6 +17,7 @@ const parser_module = @import("parser.zig");
 const parse_operators = @import("parse-operators.zig");
 const parse_primary = @import("parse-primary.zig");
 const parse_scopes = @import("parse-scopes.zig");
+const stack_guard = @import("stack-guard.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const tokenizer_module = @import("tokenizer.zig");
 
@@ -40,6 +41,7 @@ pub fn parse_binding_target(
     parser: *Parser,
     kind: BindingKind,
 ) ParseError!NodeIndex {
+    try stack_guard.check(parser.current.location);
     const count = parser.tree.nodes.items.len;
     var target: NodeIndex = undefined;
     switch (parser.current.kind) {
@@ -551,6 +553,7 @@ pub fn __to_parameters_element(gpa: Allocator, parser: *Parser, node: NodeIndex)
 // checked again, because a binding cannot hold the member expressions an assignment pattern can.
 //
 pub fn __to_parameters_target(gpa: Allocator, parser: *Parser, node: NodeIndex) ParseError!void {
+    try stack_guard.check(parser.current.location);
     const target = parser_module.node_pointer(parser, node);
     assert(target.location.line >= 1);
 

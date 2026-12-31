@@ -666,6 +666,122 @@ pub fn rescan_template_continuation(
 }
 
 //
+// Whether the bytes after a `<` are the type parameters of an arrow function and no JSX element,
+// without reading past any of them. TypeScript's rule: a name, after `const` or not, and then a
+// `,`, an `=`, or `extends` before anything but `=`, `>` or `/`, where `extends` would be an
+// attribute.
+//
+pub fn is_jsx_type_parameters(tokenizer: *Tokenizer) error{ReadFailed}!bool {
+    assert(tokenizer.reads_jsx);
+
+    var offset: u32 = 0;
+    var name = try __is_jsx_type_parameters_word(tokenizer, &offset);
+    if (name == .@"const") {
+        name = try __is_jsx_type_parameters_word(tokenizer, &offset);
+    }
+    if (name == .none) {
+        return false;
+    }
+    const second = try __is_jsx_type_parameters_word(tokenizer, &offset);
+    if (second == .extends) {
+        const after = try __is_jsx_type_parameters_byte(tokenizer, &offset) orelse return false;
+        return after != '=' and after != '>' and after != '/';
+    }
+    if (second != .none) {
+        return false;
+    }
+    const after = try __is_jsx_type_parameters_byte(tokenizer, &offset) orelse return false;
+    if (after == '=') {
+        const next = try __peek_jsx_byte_at(tokenizer, offset + 1) orelse return false;
+        return next != '=' and next != '>';
+    }
+    return after == ',';
+}
+
+//
+// What a word is_jsx_type_parameters reads can be.
+//
+pub const JsxTypeParameterWord = enum {
+    none,
+    @"const",
+    extends,
+    other,
+};
+
+//
+// Reads the word after the spaces and comments at `offset`, and moves `offset` past it. Without a
+// word there, it returns none and leaves `offset` after the spaces.
+//
+pub fn __is_jsx_type_parameters_word(
+    tokenizer: *Tokenizer,
+    offset: *u32,
+) error{ReadFailed}!JsxTypeParameterWord {
+    const first = try __is_jsx_type_parameters_byte(tokenizer, offset) orelse return .none;
+    if (std.ascii.isDigit(first)) {
+        return .none;
+    }
+    const start = offset.*;
+    while (try __peek_jsx_byte_at(tokenizer, offset.*)) |byte| {
+        const is_word = std.ascii.isAlphanumeric(byte) or byte == '_' or byte == '$' or
+            byte == '\\' or byte >= 0x80;
+        if (!is_word) {
+            break;
+        }
+        offset.* += 1;
+    }
+    if (offset.* == start) {
+        return .none;
+    }
+    const word = tokenizer.reader.buffered()[start..offset.*];
+    if (std.mem.eql(u8, word, "const")) {
+        return .@"const";
+    }
+    return if (std.mem.eql(u8, word, "extends")) .extends else .other;
+}
+
+//
+// Moves `offset` past spaces and comments and returns the byte there, or null at the end.
+//
+pub fn __is_jsx_type_parameters_byte(
+    tokenizer: *Tokenizer,
+    offset: *u32,
+) error{ReadFailed}!?u8 {
+    while (try __peek_jsx_byte_at(tokenizer, offset.*)) |byte| {
+        if (std.ascii.isWhitespace(byte)) {
+            offset.* += 1;
+            continue;
+        }
+        const next = if (byte == '/') try __peek_jsx_byte_at(tokenizer, offset.* + 1) else null;
+        if (next == null or (next.? != '/' and next.? != '*')) {
+            return byte;
+        }
+        const is_line = next.? == '/';
+        offset.* += 2;
+        while (try __peek_jsx_byte_at(tokenizer, offset.*)) |inside| {
+            offset.* += 1;
+            if (is_line) {
+                if (inside == '\n') break;
+            } else if (inside == '*' and try __peek_jsx_byte_at(tokenizer, offset.*) == '/') {
+                offset.* += 1;
+                break;
+            }
+        }
+    }
+    return null;
+}
+
+//
+// Returns the byte `offset` bytes ahead, or null past the end of the source or of what the
+// reader's buffer can hold, where is_jsx_type_parameters gives up and an element is read.
+//
+pub fn __peek_jsx_byte_at(tokenizer: *Tokenizer, offset: u32) error{ReadFailed}!?u8 {
+    if (offset >= tokenizer.reader.buffer.len) {
+        return null;
+    }
+    return __peek_byte(tokenizer, offset);
+}
+
+//
 // Skips the whitespace and line terminators between the parts of a JSX element, reading the source
 // a byte at a time, as the TypeScript parser does inside a tag.
 //

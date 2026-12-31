@@ -408,12 +408,14 @@ test "the exported functions have the declarations' names, lengths and prototype
         functions.prepare,       functions.decorate,    functions.initialize,
         functions.start_instance, functions.end_instance, functions.finish_class,
         functions.private_method, functions.private_get,  functions.private_set,
+        functions.superclass,    functions.check_superclass,
     };
     const names = [_][]const u8{
         "prepare", "decorate", "initialize", "startInstance", "endInstance",
-        "finishClass", "privateMethod", "privateGet", "privateSet",
+        "finishClass", "privateMethod", "privateGet", "privateSet", "superclass",
+        "checkSuperclass",
     };
-    const lengths = [_]f64{ 2, 3, 4, 2, 2, 2, 2, 3, 4 };
+    const lengths = [_]f64{ 2, 3, 4, 2, 2, 2, 2, 3, 4, 3, 1 };
     for (made, names, lengths) |exported, name, length| {
         try expect_text(rt, try property(rt, exported, "name"), name);
         try expect_number(try property(rt, exported, "length"), length);
@@ -2207,4 +2209,45 @@ test "static public and private elements are decorated on the class" {
     );
     try testing.expectEqual(private_method, returned);
     try expect_text(rt, try property(rt, private_method, "name"), "#pm");
+}
+
+test "superclass keeps the element decorators and returns the superclass" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const functions = make_functions(rt);
+    const empty = array.create_array(rt, 0);
+    const state = try prepare_state(rt, functions, empty, empty);
+    const parent = object.create_plain_object(rt);
+    const element_decorators = array_of(rt, &.{ array.create_array(rt, 0), array.create_array(rt, 0) });
+    const returned = try call(rt, functions.superclass, undefined_value, &.{
+        state,
+        parent,
+        element_decorators,
+    });
+    try testing.expectEqual(parent, returned);
+    try testing.expectEqual(element_decorators, try property(rt, state, "elementDecorators"));
+    for ([_][]const u8{ "initializers", "extraInitializers" }) |name| {
+        try testing.expectEqual(2, array.length_of(try property(rt, state, name)));
+    }
+    const none = try call(rt, functions.superclass, undefined_value, &.{ state, null_value, empty });
+    try testing.expectEqual(null_value, none);
+}
+
+test "checkSuperclass throws what the class's definition would and runs no getter" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const check = make_functions(rt).check_superclass;
+    const constructor = test_runtime.lookup(rt, "Map");
+    try testing.expectEqual(constructor, try call(rt, check, undefined_value, &.{constructor}));
+    try testing.expectEqual(null_value, try call(rt, check, undefined_value, &.{null_value}));
+    try expect_thrown(
+        rt,
+        call(rt, check, undefined_value, &.{value_module.from_number(1)}),
+        "TypeError",
+        "Class extends value 1 is not a constructor or null",
+    );
 }

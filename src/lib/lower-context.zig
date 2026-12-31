@@ -573,16 +573,20 @@ pub fn own_object_binding(module: *const ModuleLowering, node: NodeIndex) ?u32 {
 // is_key_expression takes a template without substitutions as the whole string it is.
 //
 pub fn string_prefix_of(module: *const ModuleLowering, node: NodeIndex) ?[]const u8 {
-    switch (syntax_tree.node_at(module.tree, node).data) {
-        .binary_expression => |fields| {
-            if (fields.operator != .@"+") return null;
-            switch (syntax_tree.node_at(module.tree, fields.left).data) {
-                .string_literal => |text| {
-                    const bytes = syntax_tree.string_bytes(module.tree, text);
-                    return if (bytes.len > 0) bytes else null;
-                },
-                else => return string_prefix_of(module, fields.left),
-            }
+    var leftmost = node;
+    while (true) {
+        const data = syntax_tree.node_at(module.tree, leftmost).data;
+        if (data != .binary_expression) {
+            break;
+        }
+        if (data.binary_expression.operator != .@"+") return null;
+        leftmost = data.binary_expression.left;
+    }
+    switch (syntax_tree.node_at(module.tree, leftmost).data) {
+        .string_literal => |text| {
+            if (leftmost == node) return null;
+            const bytes = syntax_tree.string_bytes(module.tree, text);
+            return if (bytes.len > 0) bytes else null;
         },
         .template_literal => |fields| {
             // A template without substitutions is a whole string, which starts with its text
@@ -617,70 +621,71 @@ pub fn is_key_expression(
     has_string: *bool,
     prefixes: *std.ArrayList([]const u8),
 ) Allocator.Error!bool {
-    switch (syntax_tree.node_at(module.tree, node).data) {
-        .numeric_literal, .bigint_literal, .update_expression => return true,
-        .string_literal => {
-            if (numeric) return false;
-            has_string.* = true;
-            return true;
-        },
-        .template_literal => |fields| {
-            if (numeric) return false;
-            if (syntax_tree.node_list_items(module.tree, fields.expressions).len == 0) {
-                // A string constant, which lowering adds to the module's string names.
-                has_string.* = true;
-                return true;
-            }
-            const prefix = string_prefix_of(module, node) orelse return false;
-            has_string.* = true;
-            try prefixes.append(gpa, prefix);
-            return true;
-        },
-        .unary_expression => |fields| return switch (fields.operator) {
-            .@"-", .@"+", .@"~" => true,
-            else => false,
-        },
-        .binary_expression => |fields| switch (fields.operator) {
-            .@"+" => {
-                const start = reads.items.len;
-                if (try is_key_expression(gpa, module, fields.left, true, reads, has_string, prefixes) and
-                    try is_key_expression(gpa, module, fields.right, true, reads, has_string, prefixes))
-                {
-                    return true;
-                }
-                reads.shrinkRetainingCapacity(start);
+    // The expressions whose values the value can be, next one last. The value is a key's when each
+    // of them is, so a chain of conditionals, logical operators or, for a number, `+` takes no
+    // stack.
+    var pending: std.ArrayList(NodeIndex) = .empty;
+    defer pending.deinit(gpa);
+    try pending.append(gpa, node);
+    while (pending.pop()) |item| {
+        switch (syntax_tree.node_at(module.tree, item).data) {
+            .numeric_literal, .bigint_literal, .update_expression => {},
+            .string_literal => {
                 if (numeric) return false;
-                const prefix = string_prefix_of(module, node) orelse return false;
                 has_string.* = true;
-                try prefixes.append(gpa, prefix);
-                return true;
             },
-            .@"-", .@"*", .@"/", .@"%", .@"**", .@"&", .@"|", .@"^", .@"<<", .@">>", .@">>>" => {
-                return true;
+            .template_literal => |fields| {
+                if (numeric) return false;
+                if (syntax_tree.node_list_items(module.tree, fields.expressions).len > 0) {
+                    const prefix = string_prefix_of(module, item) orelse return false;
+                    try prefixes.append(gpa, prefix);
+                }
+                // Without substitutions it is a string constant, which lowering adds to the
+                // module's string names.
+                has_string.* = true;
+            },
+            .unary_expression => |fields| switch (fields.operator) {
+                .@"-", .@"+", .@"~" => {},
+                else => return false,
+            },
+            .binary_expression => |fields| switch (fields.operator) {
+                .@"+" => {
+                    if (numeric) {
+                        try pending.appendSlice(gpa, &.{ fields.right, fields.left });
+                        continue;
+                    }
+                    const start = reads.items.len;
+                    if (try is_key_expression(gpa, module, item, true, reads, has_string, prefixes)) {
+                        continue;
+                    }
+                    reads.shrinkRetainingCapacity(start);
+                    const prefix = string_prefix_of(module, item) orelse return false;
+                    has_string.* = true;
+                    try prefixes.append(gpa, prefix);
+                },
+                .@"-", .@"*", .@"/", .@"%", .@"**", .@"&", .@"|", .@"^", .@"<<", .@">>", .@">>>" => {},
+                else => return false,
+            },
+            .conditional_expression => |fields| {
+                try pending.appendSlice(gpa, &.{ fields.alternate, fields.consequent });
+            },
+            .logical_expression => |fields| {
+                // `||`, `&&` and `??` each give one of their operands.
+                try pending.appendSlice(gpa, &.{ fields.right, fields.left });
+            },
+            .sequence_expression => |list| {
+                const items = syntax_tree.node_list_items(module.tree, list);
+                try pending.append(gpa, items[items.len - 1]);
+            },
+            .identifier => {
+                const binding = module.analysis.node_map[item];
+                if (binding == no_index or module.analysis.with_map[item] != no_index) return false;
+                try reads.append(gpa, .{ .binding = binding, .is_numeric = numeric });
             },
             else => return false,
-        },
-        .conditional_expression => |fields| {
-            return try is_key_expression(gpa, module, fields.consequent, numeric, reads, has_string, prefixes) and
-                try is_key_expression(gpa, module, fields.alternate, numeric, reads, has_string, prefixes);
-        },
-        .logical_expression => |fields| {
-            // `||`, `&&` and `??` each give one of their operands.
-            return try is_key_expression(gpa, module, fields.left, numeric, reads, has_string, prefixes) and
-                try is_key_expression(gpa, module, fields.right, numeric, reads, has_string, prefixes);
-        },
-        .sequence_expression => |list| {
-            const items = syntax_tree.node_list_items(module.tree, list);
-            return try is_key_expression(gpa, module, items[items.len - 1], numeric, reads, has_string, prefixes);
-        },
-        .identifier => {
-            const binding = module.analysis.node_map[node];
-            if (binding == no_index or module.analysis.with_map[node] != no_index) return false;
-            try reads.append(gpa, .{ .binding = binding, .is_numeric = numeric });
-            return true;
-        },
-        else => return false,
+        }
     }
+    return true;
 }
 
 //

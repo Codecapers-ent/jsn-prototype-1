@@ -750,7 +750,7 @@ const table_modules = [_]struct {
     .{ .path = "node:internal/mime", .exports = &.{ "MIMEParams", "MIMEType" }, .dependencies = &.{
         "node:internal/errors" } },
     .{ .path = "node:internal/primordials", .exports = &.{ "default" }, .dependencies = &.{  } },
-    .{ .path = "node:internal/typescript-decorators", .exports = &.{ "prepare", "decorate",
+    .{ .path = "node:internal/typescript-decorators", .exports = &.{ "prepare", "superclass", "checkSuperclass", "decorate",
         "initialize", "startInstance", "endInstance", "finishClass", "privateMethod", "privateGet",
         "privateSet" }, .dependencies = &.{  } },
     .{ .path = "node:internal/util/colors", .exports = &.{ "default" }, .dependencies = &.{  } },

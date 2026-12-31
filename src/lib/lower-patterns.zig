@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const ir = @import("ir.zig");
+const stack_guard = @import("stack-guard.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const scope_analysis = @import("scope-analysis.zig");
 const lower_context = @import("lower-context.zig");
@@ -105,6 +106,7 @@ pub fn prepare_target(
     element: NodeIndex,
     mode: PatternMode,
 ) Allocator.Error!PreparedTarget {
+    try stack_guard.check(lower_context.node_of(function, element).location);
     var prepared: PreparedTarget = .{
         .target = element,
         .default = null,
@@ -142,6 +144,7 @@ pub fn finish_target(
     value: ir.Slot,
     mode: PatternMode,
 ) Allocator.Error!void {
+    try stack_guard.check(lower_context.node_of(function, prepared.target).location);
     if (prepared.default) |default| {
         const done = new_label(function);
         try branch_if_not_equal(gpa, function, value, values.undefined_value, done);

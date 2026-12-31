@@ -162,6 +162,13 @@ pub fn lower_source(gpa: Allocator, source: []const u8, lowered: *LoweredModule)
     var parsed: ParsedModule = undefined;
     try parse_source(std.testing.allocator, source, &parsed);
     defer deinit_parsed(std.testing.allocator, &parsed);
+    return __lower_parsed(gpa, &parsed, lowered);
+}
+
+//
+// Lowers `parsed` into `lowered` for lower_source, and checks every function made.
+//
+pub fn __lower_parsed(gpa: Allocator, parsed: *ParsedModule, lowered: *LoweredModule) !void {
     try lower_module.lower_module(gpa, &parsed.tree, parsed.items.items, parsed.source, lowered);
     for (lowered.functions, 0..) |function, index| {
         try std.testing.expect(ir.is_valid_function(&function.function));
@@ -326,9 +333,32 @@ pub fn calls_of(source: []const u8) ![]u8 {
 // Checks that the runtime calls of `source`'s functions hold each line of `expected` in order.
 //
 pub fn expect_calls_in_order(source: []const u8, expected: []const []const u8) !void {
-    const gpa = std.testing.allocator;
     const calls = try calls_of(source);
+    defer std.testing.allocator.free(calls);
+    return __expect_lines_in_order(calls, expected);
+}
+
+//
+// expect_calls_in_order for `body`, the body of a function in non-strict code.
+//
+pub fn expect_non_strict_calls_in_order(body: []const u8, expected: []const []const u8) !void {
+    const gpa = std.testing.allocator;
+    var parsed: ParsedModule = undefined;
+    try parse_source_non_strict(gpa, body, &parsed);
+    defer deinit_parsed(gpa, &parsed);
+    var lowered: LoweredModule = undefined;
+    try __lower_parsed(gpa, &parsed, &lowered);
+    defer lower_module.free_lowered_module(gpa, &lowered);
+    const calls = try runtime_calls(gpa, &lowered);
     defer gpa.free(calls);
+    return __expect_lines_in_order(calls, expected);
+}
+
+//
+// Checks that `calls` holds each line of `expected` in order.
+//
+pub fn __expect_lines_in_order(calls: []const u8, expected: []const []const u8) !void {
+    const gpa = std.testing.allocator;
     var position: usize = 0;
     for (expected) |name| {
         var needle: std.ArrayList(u8) = .empty;

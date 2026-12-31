@@ -24,6 +24,7 @@ const function = @import("../function.zig");
 const iteration = @import("../iteration.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
+const object_layout = @import("../object-layout.zig");
 const operators = @import("../operators.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
@@ -51,6 +52,16 @@ pub const DecoratorFunctions = struct {
     // Starts the decoration of one class from its evaluated decorators.
     //
     prepare: Value,
+
+    //
+    // superclass(state, superclass, elementDecorators).
+    //
+    superclass: Value,
+
+    //
+    // checkSuperclass(superclass).
+    //
+    check_superclass: Value,
 
     //
     // Decorates a class and each of its decorated elements.
@@ -94,7 +105,8 @@ pub const DecoratorFunctions = struct {
 };
 
 //
-// Fills node:internal/typescript-decorators' exports: prepare, decorate, initialize,
+// Fills node:internal/typescript-decorators' exports: prepare, superclass, checkSuperclass,
+// decorate, initialize,
 // startInstance, endInstance, finishClass, privateMethod, privateGet and privateSet,
 // the functions the TypeScript parser's generated code calls. The module has no
 // dependencies, as the JavaScript module imported no module.
@@ -106,6 +118,8 @@ pub fn evaluate_typescript_decorators(rt: *Runtime, index: u64) Thrown!void {
     assert(object.is_callable(functions.prepare));
     assert(object.is_callable(functions.private_set));
     try node_modules.set_export(rt, index, "prepare", functions.prepare);
+    try node_modules.set_export(rt, index, "superclass", functions.superclass);
+    try node_modules.set_export(rt, index, "checkSuperclass", functions.check_superclass);
     try node_modules.set_export(rt, index, "decorate", functions.decorate);
     try node_modules.set_export(rt, index, "initialize", functions.initialize);
     try node_modules.set_export(rt, index, "startInstance", functions.start_instance);
@@ -126,6 +140,14 @@ pub fn create_functions(rt: *Runtime, state: Value) DecoratorFunctions {
     assert(value_module.is_object(state));
     const functions: DecoratorFunctions = .{
         .prepare = node_shared.make_plain_function(rt, prepare_body, "prepare", 2, state),
+        .superclass = node_shared.make_plain_function(rt, superclass_body, "superclass", 3, state),
+        .check_superclass = node_shared.make_plain_function(
+            rt,
+            check_superclass_body,
+            "checkSuperclass",
+            1,
+            state,
+        ),
         .decorate = node_shared.make_plain_function(rt, decorate_body, "decorate", 3, state),
         .initialize = node_shared.make_plain_function(rt, initialize_body, "initialize", 4, state),
         .start_instance = node_shared.make_plain_function(
@@ -940,13 +962,33 @@ pub fn prepare_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const class_decorators = argument(call, 0);
     const element_decorators = argument(call, 1);
     assert(class_decorators != empty_value);
-    assert(element_decorators != empty_value);
     const state = object.create_plain_object(rt);
     define_field(rt, state, "classDecorators", class_decorators);
-    define_field(rt, state, "elementDecorators", element_decorators);
+    define_field(rt, state, "elementDecorators", undefined_value);
     define_field(rt, state, "records", array.create_array(rt, 0));
     define_field(rt, state, "value", undefined_value);
     define_field(rt, state, "functions", array.create_array(rt, 0));
+    define_field(rt, state, "initializers", undefined_value);
+    define_field(rt, state, "extraInitializers", undefined_value);
+    try keep_element_decorators(rt, state, element_decorators);
+    define_field(rt, state, "staticExtraInitializers", array.create_array(rt, 0));
+    define_field(rt, state, "instanceExtraInitializers", array.create_array(rt, 0));
+    define_field(rt, state, "classExtraInitializers", array.create_array(rt, 0));
+    define_field(rt, state, "previous", array.create_array(rt, 0));
+    define_field(rt, state, "lastStatic", undefined_value);
+    define_field(rt, state, "lastInstance", undefined_value);
+    assert(value_module.is_object(state));
+    return node_shared.finish_construct(made, state);
+}
+
+//
+// Keeps `element_decorators` in the state of a class, with an empty list of initializers and of
+// extra initializers for each element, made by mapping them.
+//
+pub fn keep_element_decorators(rt: *Runtime, state: Value, element_decorators: Value) Thrown!void {
+    assert(value_module.is_object(state));
+    assert(element_decorators != empty_value);
+    define_field(rt, state, "elementDecorators", element_decorators);
     const initializers_callback = make_empty_array_callback(rt);
     const initializers = try call_member(
         rt,
@@ -958,14 +1000,44 @@ pub fn prepare_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const extra_callback = make_empty_array_callback(rt);
     const extra_initializers = try call_member(rt, element_decorators, "map", &.{extra_callback});
     define_field(rt, state, "extraInitializers", extra_initializers);
-    define_field(rt, state, "staticExtraInitializers", array.create_array(rt, 0));
-    define_field(rt, state, "instanceExtraInitializers", array.create_array(rt, 0));
-    define_field(rt, state, "classExtraInitializers", array.create_array(rt, 0));
-    define_field(rt, state, "previous", array.create_array(rt, 0));
-    define_field(rt, state, "lastStatic", undefined_value);
-    define_field(rt, state, "lastInstance", undefined_value);
-    assert(value_module.is_object(state));
-    return node_shared.finish_construct(made, state);
+}
+
+//
+// Returns `superclass`, the second argument, as the `extends` of a decorated class, once it has
+// kept the element decorators, the third argument, in the state prepare made, the first. The
+// arguments are evaluated in order, so the superclass comes before the element decorators, as in
+// TypeScript.
+//
+pub fn superclass_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = argument(call, 0);
+    try keep_element_decorators(rt, state, argument(call, 2));
+    return argument(call, 1);
+}
+
+//
+// Returns its argument, the superclass of a decorated class, once it has thrown the TypeError the
+// class's definition would throw for it. TypeScript evaluates the elements' decorators in the
+// class, after that error, and jsn before the class. A `prototype` with a getter is left to the
+// definition, so the getter runs once.
+//
+pub fn check_superclass_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const superclass = argument(call, 0);
+    if (superclass == value_module.null_value) {
+        return superclass;
+    }
+    try function.check_superclass(rt, superclass);
+    if (object_layout.class_of(superclass) == .proxy) {
+        return superclass;
+    }
+    var descriptor: object.PropertyDescriptor = .{};
+    const key = define.key_of(rt, "prototype");
+    if (!try object.get_own_property(rt, superclass, key, &descriptor)) {
+        return superclass;
+    }
+    if (object.is_data_descriptor(&descriptor)) {
+        try function.check_superclass_prototype(rt, descriptor.value);
+    }
+    return superclass;
 }
 
 //

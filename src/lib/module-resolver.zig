@@ -11,6 +11,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const url_syntax = @import("url_syntax");
 const node_modules = @import("node-modules.zig");
+const stack_guard = @import("stack-guard.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -1141,6 +1142,7 @@ pub fn __resolve_target(
     kind: RequestKind,
     options: ResolveOptions,
 ) Allocator.Error!?[]u8 {
+    try stack_guard.check_here();
     const outcome = try __target_outcome(gpa, file_system, package_directory, target, pattern_match, is_imports, kind, options);
     return switch (outcome) {
         .path => |path| path,

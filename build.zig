@@ -22,6 +22,8 @@
 
 const std = @import("std");
 
+const stack_guard = @import("src/lib/stack-guard.zig");
+
 //
 // Returns whether a module for `cpu_arch` is built with stack checking, which makes a
 // function whose frame is a page or more touch each page of the frame in order as it
@@ -70,7 +72,7 @@ pub fn build(b: *std.Build) void {
         }),
         .use_llvm = true,
     });
-    compiler.stack_size = 16 * 1024 * 1024;
+    compiler.stack_size = stack_guard.compiler_stack_size;
     add_runtime_libraries(b, compiler.root_module, runtime_images);
     add_url_syntax(b, compiler.root_module);
     discard_unused_sections(compiler);

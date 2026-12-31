@@ -12,6 +12,7 @@
 //
 
 const std = @import("std");
+const stack_guard = @import("stack-guard.zig");
 const syntax_tree = @import("syntax-tree.zig");
 
 const assert = std.debug.assert;
@@ -831,6 +832,7 @@ pub fn declare_pattern(
     pattern: NodeIndex,
     kind: BindingKind,
 ) Allocator.Error!void {
+    try stack_guard.check(syntax_tree.node_at(analyser.tree, pattern).location);
     const node = syntax_tree.node_at(analyser.tree, pattern);
     switch (node.data) {
         .object_pattern => |properties| {
@@ -869,6 +871,7 @@ pub fn declare_var_names(
     analyser: *Analyser,
     statement: NodeIndex,
 ) Allocator.Error!void {
+    try stack_guard.check(syntax_tree.node_at(analyser.tree, statement).location);
     const tree = analyser.tree;
     const node = syntax_tree.node_at(tree, statement);
     switch (node.data) {
@@ -1181,6 +1184,7 @@ pub fn analyse_node(
     analyser: *Analyser,
     node_index: NodeIndex,
 ) Allocator.Error!void {
+    try stack_guard.check(syntax_tree.node_at(analyser.tree, node_index).location);
     const tree = analyser.tree;
     const node = syntax_tree.node_at(tree, node_index);
     assert(node.data != .method_definition and node.data != .property_definition);
@@ -1285,18 +1289,21 @@ pub fn analyse_node(
         },
         .update_expression => |fields| try analyse_node(gpa, analyser, fields.argument),
         .unary_expression => |fields| try analyse_node(gpa, analyser, fields.argument),
-        .binary_expression => |fields| {
-            try analyse_node(gpa, analyser, fields.left);
-            try analyse_node(gpa, analyser, fields.right);
-        },
-        .logical_expression => |fields| {
-            try analyse_node(gpa, analyser, fields.left);
-            try analyse_node(gpa, analyser, fields.right);
-        },
+        .binary_expression, .logical_expression => try __analyse_node_chain(gpa, analyser, node_index),
         .conditional_expression => |fields| {
-            try analyse_node(gpa, analyser, fields.test_expression);
-            try analyse_node(gpa, analyser, fields.consequent);
-            try analyse_node(gpa, analyser, fields.alternate);
+            // A chain, `a ? b : c ? d : e`, takes one turn of the loop for each condition, so its
+            // length takes no stack.
+            var chain = fields;
+            while (true) {
+                try analyse_node(gpa, analyser, chain.test_expression);
+                try analyse_node(gpa, analyser, chain.consequent);
+                const alternate = syntax_tree.node_at(tree, chain.alternate).data;
+                if (alternate != .conditional_expression) {
+                    break;
+                }
+                chain = alternate.conditional_expression;
+            }
+            try analyse_node(gpa, analyser, chain.alternate);
         },
         .assignment_expression => |fields| {
             try analyse_node(gpa, analyser, fields.left);
@@ -1392,6 +1399,40 @@ pub fn analyse_node(
             }
         },
         .export_default_declaration => |inner| try analyse_node(gpa, analyser, inner),
+    }
+}
+
+//
+// Analyses the operands of the binary or logical expression `node_index` from left to right. A
+// chain, `a + b + c`, whose left operand is itself such an expression, takes one turn of a loop
+// for each operator, so its length takes no stack.
+//
+pub fn __analyse_node_chain(
+    gpa: Allocator,
+    analyser: *Analyser,
+    node_index: NodeIndex,
+) Allocator.Error!void {
+    // The right operands of the chain, last to first.
+    var rights: std.ArrayList(NodeIndex) = .empty;
+    defer rights.deinit(gpa);
+    var first = node_index;
+    while (true) {
+        switch (syntax_tree.node_at(analyser.tree, first).data) {
+            .binary_expression => |fields| {
+                try rights.append(gpa, fields.right);
+                first = fields.left;
+            },
+            .logical_expression => |fields| {
+                try rights.append(gpa, fields.right);
+                first = fields.left;
+            },
+            else => break,
+        }
+    }
+    assert(rights.items.len > 0);
+    try analyse_node(gpa, analyser, first);
+    while (rights.pop()) |right| {
+        try analyse_node(gpa, analyser, right);
     }
 }
 

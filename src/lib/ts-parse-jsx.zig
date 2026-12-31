@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const diagnostic_module = @import("diagnostic.zig");
+const stack_guard = @import("stack-guard.zig");
 const parse_elision = @import("ts-parse-elision.zig");
 const parser_module = @import("ts-parser.zig");
 const parse_operators = @import("ts-parse-operators.zig");
@@ -41,10 +42,21 @@ pub fn is_jsx_start(parser: *const Parser) bool {
 }
 
 //
+// Whether the `<` the parser is at, in a .tsx file, starts the type parameters of an arrow
+// function and no JSX element, as TypeScript's isParenthesizedArrowFunctionExpression tells the
+// two apart: by what comes after the first name. The parser must have read no token past the `<`.
+//
+pub fn is_arrow_type_parameters(parser: *Parser) ParseError!bool {
+    assert(is_jsx_start(parser));
+    return parser.peeked == null and try tokenizer_module.is_jsx_type_parameters(parser.tokenizer);
+}
+
+//
 // Parses the JSX element at the current `<` into a call of the factory, and reads the token after
 // its last `>`.
 //
 pub fn parse_jsx_element(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    try stack_guard.check(parser.current.location);
     assert(is_jsx_start(parser));
 
     const location = parser.current.location;
@@ -67,6 +79,7 @@ pub fn __parse_jsx_element_after_less(
     parser: *Parser,
     location: SourceLocation,
 ) ParseError!NodeIndex {
+    try stack_guard.check(parser.current.location);
     const tokenizer = parser.tokenizer;
     const name_text = try tokenizer_module.read_jsx_name(gpa, tokenizer, parser.diagnostic);
     const name = try syntax_tree.add_string(gpa, parser.tree, name_text);

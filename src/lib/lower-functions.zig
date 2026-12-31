@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const ir = @import("ir.zig");
+const stack_guard = @import("stack-guard.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const scope_analysis = @import("scope-analysis.zig");
 const lower_builder = @import("lower-builder.zig");
@@ -236,6 +237,7 @@ pub fn compile_function(
     module: *ModuleLowering,
     spec: FunctionSpec,
 ) Allocator.Error!ir.DataId {
+    try stack_guard.check_here();
     assert(module.analysis.scopes.items[spec.scope].function == spec.scope);
 
     const id = try lower_context.reserve_function(gpa, module);
