@@ -46,6 +46,27 @@ const on_windows = builtin.os.tag == .windows;
 const url_drive = if (on_windows) "/C:" else "";
 
 //
+// Returns `path`, which has no drive, as the path a program holds for a module on this system, which
+// has "/" between its folders on Windows too.
+//
+fn program_path(comptime path: []const u8) []const u8 {
+    return if (on_windows) "C:" ++ path else path;
+}
+
+//
+// Returns `path`, which has no drive, as this system writes it.
+//
+fn native_path(comptime path: []const u8) []const u8 {
+    if (!on_windows) {
+        return path;
+    }
+    comptime var written = path[0..path.len].*;
+    comptime std.mem.replaceScalar(u8, &written, '/', '\\');
+    const drive_path = "C:" ++ written;
+    return drive_path;
+}
+
+//
 // Returns property `name` of `target`, failing the test when reading it throws.
 //
 fn property(rt: *Runtime, target: Value, name: []const u8) !Value {
@@ -2596,6 +2617,7 @@ fn expect_resolved(found: node_commonjs.Resolved, index: f64) !void {
         try testing.expect(found == .nothing);
         return;
     }
+    try testing.expect(found == .module);
     try expect_number(found.module, index);
 }
 
@@ -2620,8 +2642,8 @@ test "resolve_request uses the table and falls back to run time" {
             .linked_image_base = 0,
         },
         .modules = .{
-            module_info("/app/main.js", &.{}, &.{}),
-            module_info("/app/helper.js", &.{}, &.{}),
+            module_info(program_path("/app/main.js"), &.{}, &.{}),
+            module_info(program_path("/app/helper.js"), &.{}, &.{}),
             module_info("node:path", &.{}, &.{}),
         },
     };
@@ -2631,7 +2653,7 @@ test "resolve_request uses the table and falls back to run time" {
     try use_resolver(rt);
 
     try use_resolver(rt);
-    const parent = try make_module(rt, state, "/app/main.js", "/app/main.js", "/app");
+    const parent = try make_module(rt, state, native_path("/app/main.js"), native_path("/app/main.js"), native_path("/app"));
     try expect_resolved(
         try node_commonjs.resolve_request(rt, state, parent, text(rt, "./helper.js"), undefined_value),
         1,
@@ -2691,21 +2713,21 @@ test "resolve_at_run_time finds files the way require does" {
             .linked_image_base = 0,
         },
         .modules = .{
-            module_info("/app/main.js", &.{}, &.{}),
-            module_info("/app/helper.js", &.{}, &.{}),
-            module_info("/app/data.json", &.{}, &.{}),
-            module_info("/app/folder/index.js", &.{}, &.{}),
-            module_info("/app/node_modules/pkg/index.json", &.{}, &.{}),
-            module_info("/node_modules/top.js", &.{}, &.{}),
+            module_info(program_path("/app/main.js"), &.{}, &.{}),
+            module_info(program_path("/app/helper.js"), &.{}, &.{}),
+            module_info(program_path("/app/data.json"), &.{}, &.{}),
+            module_info(program_path("/app/folder/index.js"), &.{}, &.{}),
+            module_info(program_path("/app/node_modules/pkg/index.json"), &.{}, &.{}),
+            module_info(program_path("/node_modules/top.js"), &.{}, &.{}),
             module_info("node:path", &.{}, &.{}),
-            module_info("/app/exact", &.{}, &.{}),
+            module_info(program_path("/app/exact"), &.{}, &.{}),
         },
     };
     var globals = [_]u64{};
     install_program(rt, &program.program, &globals);
     defer module_records.deinit_module_records(rt);
     try use_resolver(rt);
-    const parent = try make_module(rt, state, "/app/main.js", "/app/main.js", "/app");
+    const parent = try make_module(rt, state, native_path("/app/main.js"), native_path("/app/main.js"), native_path("/app"));
 
     const cases = [_]struct {
         request: []const u8,
@@ -2748,7 +2770,7 @@ test "resolve_at_run_time finds files the way require does" {
             .index = 1,
         },
         .{
-            .request = "/app/helper.js",
+            .request = native_path("/app/helper.js"),
             .index = 1,
         },
         .{
@@ -2822,10 +2844,10 @@ test "createRequire makes a require for a path or file URL" {
             .linked_image_base = 0,
         },
         .modules = .{
-            module_info("/app/main.mjs", &.{}, &.{}),
-            module_info("/app/helper.js", &.{}, &.{}),
+            module_info(program_path("/app/main.mjs"), &.{}, &.{}),
+            module_info(program_path("/app/helper.js"), &.{}, &.{}),
             module_info("node:path", &.{}, &.{}),
-            module_info("/app/with space/main.mjs", &.{}, &.{}),
+            module_info(program_path("/app/with space/main.mjs"), &.{}, &.{}),
         },
     };
     var globals = [_]u64{};
@@ -2844,7 +2866,7 @@ test "createRequire makes a require for a path or file URL" {
         rt,
         create_require,
         undefined_value,
-        &.{text(rt, "/app/main.mjs")},
+        &.{text(rt, native_path("/app/main.mjs"))},
     );
     try expect_function(rt, require_function, "require", 1, true);
     const helper = try call_value(
@@ -2858,13 +2880,13 @@ test "createRequire makes a require for a path or file URL" {
     try expect_text(
         rt,
         try call_value(rt, resolve_function, undefined_value, &.{text(rt, "./helper.js")}),
-        "/app/helper.js",
+        native_path("/app/helper.js"),
     );
     const paths_function = try property(rt, resolve_function, "paths");
     try expect_path_list(
         rt,
         try call_value(rt, paths_function, undefined_value, &.{text(rt, "pkg")}),
-        &.{ "/app/node_modules", "/node_modules" },
+        &.{ native_path("/app/node_modules"), native_path("/node_modules") },
     );
     try testing.expectEqual(undefined_value, try property(rt, require_function, "main"));
     try testing.expectEqual(
@@ -2872,12 +2894,12 @@ test "createRequire makes a require for a path or file URL" {
         try property(rt, require_function, "cache"),
     );
 
-    const folder_require = try node_commonjs.create_require(rt, state, text(rt, "/app/"));
+    const folder_require = try node_commonjs.create_require(rt, state, text(rt, native_path("/app/")));
     const folder_resolve = try property(rt, folder_require, "resolve");
     try expect_text(
         rt,
         try call_value(rt, folder_resolve, undefined_value, &.{text(rt, "./helper.js")}),
-        "/app/helper.js",
+        native_path("/app/helper.js"),
     );
     const url_require = try node_commonjs.create_require(
         rt,
@@ -2888,7 +2910,7 @@ test "createRequire makes a require for a path or file URL" {
     try expect_text_list(
         rt,
         try call_value(rt, url_paths, undefined_value, &.{text(rt, "./helper.js")}),
-        &.{if (on_windows) "C:\\app\\with space" else "/app/with space"},
+        &.{native_path("/app/with space")},
     );
     const href_require = try node_commonjs.create_require(rt, state, text(rt, "file://" ++ url_drive ++ "/app/main.mjs?query"));
     try testing.expect(object.is_callable(href_require));
@@ -2907,7 +2929,7 @@ test "createRequire makes a require for a path or file URL" {
         &.{ meta, registered_table },
     );
     try testing.expectEqual(undefined_value, register_result);
-    const tabled_require = try node_commonjs.create_require(rt, state, text(rt, "/app/main.mjs"));
+    const tabled_require = try node_commonjs.create_require(rt, state, text(rt, native_path("/app/main.mjs")));
     const mapped = try call_value(
         rt,
         tabled_require,
@@ -2928,7 +2950,7 @@ test "createRequire makes a require for a path or file URL" {
     const constructed = try function.construct(
         rt,
         create_require,
-        &.{text(rt, "/app/main.mjs")},
+        &.{text(rt, native_path("/app/main.mjs"))},
         create_require,
     );
     try testing.expect(object.is_callable(constructed));
