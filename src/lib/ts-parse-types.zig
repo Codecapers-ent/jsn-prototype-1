@@ -31,8 +31,10 @@ pub fn parse_type_annotation(gpa: Allocator, parser: *Parser) ParseError!void {
     assert(parser.current.kind == .colon);
 
     const node_count = parser.tree.nodes.items.len;
+    const start = parser.current.start;
     try parser_module.advance(gpa, parser);
     try parse_type(gpa, parser);
+    try parser_module.note_erased(gpa, parser, start);
     assert(parser.tree.nodes.items.len == node_count);
 }
 
@@ -44,8 +46,10 @@ pub fn parse_return_type_annotation(gpa: Allocator, parser: *Parser) ParseError!
     assert(parser.current.kind == .colon);
 
     const node_count = parser.tree.nodes.items.len;
+    const start = parser.current.start;
     try parser_module.advance(gpa, parser);
     try parse_return_type(gpa, parser);
+    try parser_module.note_erased(gpa, parser, start);
     assert(parser.tree.nodes.items.len == node_count);
 }
 
@@ -445,6 +449,7 @@ pub fn parse_type_name(gpa: Allocator, parser: *Parser) ParseError!void {
 pub fn parse_type_arguments(gpa: Allocator, parser: *Parser) ParseError!void {
     assert(parser.current.kind == .less);
 
+    const start = parser.current.start;
     try parser_module.advance(gpa, parser);
     try parse_type(gpa, parser);
     while (try parser_module.eat(gpa, parser, .comma)) {
@@ -454,6 +459,7 @@ pub fn parse_type_arguments(gpa: Allocator, parser: *Parser) ParseError!void {
         try parse_type(gpa, parser);
     }
     try expect_greater(gpa, parser);
+    try parser_module.note_erased(gpa, parser, start);
     assert(parser.current.location.line >= 1);
 }
 

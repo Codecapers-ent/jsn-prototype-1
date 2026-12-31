@@ -7,6 +7,8 @@ Programs that mix ES modules, CommonJS modules and JSON, the way a Node.js progr
 | `commonjs` | A CommonJS program (`"type": "commonjs"`): `require` of CommonJS, JSON, a folder's `index.js`, an ES module (`.mjs`) and a cycle, `module.exports`, `require.cache`, `require.main` and `module.children`. |
 | `esm` | An ES module program (`"type": "module"`): named and default imports of CommonJS modules (`.cjs`), `createRequire`, `require` of an ES module, `isBuiltin` and `builtinModules`. |
 | `detect` | A `.js` program with no `"type"`, whose files are ES modules or CommonJS by their syntax. |
+| `named-exports` | Named imports of CommonJS modules in each form node finds without running them, a forwarded `require`, the output of TypeScript, Babel and a bundler, and a TypeScript module included. |
+| `computed-packages` | `import()` with specifiers worked out as the program runs that name packages, through `"exports"`, `"imports"` and `"main"`, and node's errors for the ones it refuses. |
 | `packages` | Packages in `node_modules`: `"exports"` with conditions and subpath patterns, `"imports"`, `"main"`, scoped packages, a package with no `package.json`, and a package that names itself. |
 | `errors` | `require` of a missing module, of a module that throws, and of one that throws again, with `require.resolve`. |
 | `mjs-entry` | An `.mjs` entry module in a CommonJS folder. |

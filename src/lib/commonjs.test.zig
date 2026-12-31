@@ -96,41 +96,16 @@ test "has_module_syntax finds what only an ES module has" {
 }
 
 //
-// Checks analyse_tree finds the exports cjs-module-lexer finds: assignments to exports and
-// module.exports members, computed string keys, the names of an object literal given to
-// module.exports, and Object.defineProperty with a value or a getter that returns a name or a
-// member, but not "default", "module.exports" or any other getter.
+// Checks add_export keeps each name once and leaves out those every wrapped module exports.
 //
-test "analyse_tree finds the exports of a CommonJS module" {
+test "add_export leaves out default and module.exports" {
     const gpa = std.testing.allocator;
-    var analysis: commonjs.Analysis = undefined;
-    try analyse(gpa,
-        \\exports.a = 1;
-        \\module.exports.b = 2;
-        \\exports["c"] = 3;
-        \\exports.a = 4;
-        \\exports.default = 5;
-        \\exports["module.exports"] = 6;
-        \\exports.d += 7;
-        \\other.e = 8;
-        \\Object.defineProperty(exports, "f", { value: 9 });
-        \\Object.defineProperty(module.exports, "g", { enumerable: true, get() { return g; } });
-        \\Object.defineProperty(exports, "h", { get: function () { return lib.h; } });
-        \\Object.defineProperty(exports, "i", { get() { return 1 + 1; } });
-        \\Object.defineProperty(exports, "j", { enumerable: true });
-        \\Object.defineProperty(exports, k, { value: 1 });
-        \\Object.defineProperty(exports, "l", 1);
-        \\Object.defineProperty(other, "m", { value: 1 });
-        \\Object.freeze(exports, "n", { value: 1 });
-        \\Reflect.defineProperty(exports, "o", { value: 1 });
-        \\module.exports = { p, q: other, "r": lib.r, s: 1 };
-        \\module.exports = { ...rest, t, [u]: 1 };
-        \\module.exports = { v() {} };
-        \\module.exports = { ...f(), w };
-    , &analysis);
+    var analysis: commonjs.Analysis = .empty;
     defer commonjs.free_analysis(gpa, &analysis);
-    try expect_strings(&.{ "a", "b", "c", "f", "g", "h", "p", "q", "r", "t", "v" }, analysis.export_names.items);
-    try expectEqual(null, analysis.import_meta_location);
+    for ([_][]const u8{ "a", "default", "b", "module.exports", "a" }) |name| {
+        try commonjs.add_export(gpa, &analysis, name);
+    }
+    try expect_strings(&.{ "a", "b" }, analysis.export_names.items);
 }
 
 //
@@ -240,10 +215,10 @@ test "wrapper_source writes the ES module for a CommonJS module" {
     var analysis: commonjs.Analysis = .empty;
     defer commonjs.free_analysis(gpa, &analysis);
     try commonjs.__add_unique(gpa, &analysis.require_specifiers, "./a.js");
-    try commonjs.__add_export(gpa, &analysis, "x");
-    try commonjs.__add_export(gpa, &analysis, "default");
-    try commonjs.__add_export(gpa, &analysis, "module.exports");
-    try commonjs.__add_export(gpa, &analysis, "x");
+    try commonjs.add_export(gpa, &analysis, "x");
+    try commonjs.add_export(gpa, &analysis, "default");
+    try commonjs.add_export(gpa, &analysis, "module.exports");
+    try commonjs.add_export(gpa, &analysis, "x");
 
     const wrapped = try commonjs.wrapper_source(gpa, "#!node\nexports.x = require(\"./a.js\");", &analysis);
     defer gpa.free(wrapped);
@@ -282,7 +257,7 @@ test "wrapper_head, wrapper_tail and esm_require_head frame a module's text" {
     var analysis: commonjs.Analysis = .empty;
     defer commonjs.free_analysis(gpa, &analysis);
     try commonjs.__add_unique(gpa, &analysis.require_specifiers, "./a.js");
-    try commonjs.__add_export(gpa, &analysis, "x");
+    try commonjs.add_export(gpa, &analysis, "x");
 
     const whole = try commonjs.wrapper_source(gpa, "body", &analysis);
     defer gpa.free(whole);

@@ -2465,7 +2465,7 @@ test "__compile_resolve_request resolves built-in Node.js modules" {
         .{ "app/main.js", "path", "node:path" },
         .{ "main.js", "path/posix", "node:path/posix" },
         .{ "node:path/posix", "node:path", "node:path" },
-        .{ "node:path", "./a.js", "a.js" },
+        .{ "node:path", "./a.js", "data:unresolvable,./a.js" },
         .{ "main.js", "./node:path", "./node:path" },
         .{ "app/main.js", "./lib.js", "app/lib.js" },
     };

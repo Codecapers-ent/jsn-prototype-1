@@ -571,12 +571,12 @@ pub fn __parse_binary_operators_type_operator(gpa: Allocator, parser: *Parser) P
     assert(__parse_binary_operators_is_type_operator(parser));
 
     const is_as = parse_types.is_contextual_word(&parser.current, "as");
+    const start = parser.current.start;
     try parser_module.advance(gpa, parser);
-    if (is_as and try parser_module.eat_keyword(gpa, parser, .@"const")) {
-        return;
+    if (!is_as or !try parser_module.eat_keyword(gpa, parser, .@"const")) {
+        try parse_types.parse_type(gpa, parser);
     }
-    try parse_types.parse_type(gpa, parser);
-    assert(parser.previous_end > 0);
+    try parser_module.note_erased(gpa, parser, start);
 }
 
 //

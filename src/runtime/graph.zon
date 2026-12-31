@@ -79,6 +79,7 @@
             "collection-table",
             "conversions",
             "coroutine",
+            "data-url",
             "errors",
             "event-loop",
             "function",
@@ -769,6 +770,18 @@
         },
     },
     .{
+        .part = "builtins/node-cjs-resolve",
+        .needs = .{
+            "builtins/node-esm-resolve",
+            "builtins/node-package-json",
+            "builtins/node-shared",
+        },
+        .reads = .{
+            "get",
+            "set",
+        },
+    },
+    .{
         .part = "builtins/node-clone",
         .needs = .{
             "builtins/node-crypto",
@@ -1336,6 +1349,14 @@
             "max",
             "min",
             "or",
+        },
+    },
+    .{
+        .part = "builtins/node-esm-resolve",
+        .needs = .{
+            "builtins/node-package-json",
+            "builtins/node-shared",
+            "builtins/node-url-parser",
         },
     },
     .{
@@ -2572,7 +2593,6 @@
             "createRequire",
             "debug",
             "dir",
-            "dirname",
             "dirxml",
             "error",
             "group",
@@ -2703,16 +2723,21 @@
     .{
         .part = "builtins/node-package-json",
         .needs = .{
+            "builtins/node-cjs-resolve",
+            "builtins/node-esm-resolve",
             "builtins/node-fs",
+            "builtins/node-path",
             "builtins/node-shared",
             "builtins/node-url",
             "builtins/node-url-parser",
         },
         .reads = .{
-            "dirname",
+            "assert",
+            "buffer",
             "get",
             "has",
             "set",
+            "stream",
         },
     },
     .{
@@ -3852,6 +3877,7 @@
         .part = "builtins/node-url",
         .needs = .{
             "builtins/node-modules",
+            "builtins/node-path",
             "builtins/node-shared",
             "builtins/node-url-parser",
             "builtins/node-url-pattern",
@@ -4858,6 +4884,7 @@
         .part = "exports-elements",
         .needs = .{
             "exports",
+            "module-resolution",
         },
         .reads = .{
             "json",
@@ -4889,6 +4916,19 @@
         .reads = .{
             "dirname",
             "resolve",
+        },
+    },
+    .{
+        .part = "module-resolution",
+        .needs = .{
+            "builtins/node-esm-resolve",
+            "builtins/node-package-json",
+            "exports-elements",
+        },
+        .reads = .{
+            "assert",
+            "buffer",
+            "stream",
         },
     },
     .{

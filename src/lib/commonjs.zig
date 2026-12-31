@@ -1,10 +1,9 @@
 //
 // Compiles a CommonJS module as an ES module, ahead of time, with no code made at run time. The
 // compiler parses the module's source inside the function Node.js wraps every CommonJS module in,
-// which checks its syntax and gives the tree this file reads two things from: the names the module
-// exports, found the way Node.js's cjs-module-lexer finds them, so an ES module can import them by
-// name, and the specifiers of its `require("...")` calls with a string literal, so the files they
-// name are compiled in. It then writes the module's source again as an ES module that imports the
+// which checks its syntax and gives the tree this file reads the specifiers of its `require("...")`
+// calls with a string literal from, so the files they name are compiled in. cjs-lexer.zig finds the
+// names the module exports, so an ES module can import them by name. The compiler then writes the module's source again as an ES module that imports the
 // CommonJS loader (node:internal/commonjs), runs the module's code inside that same function, and
 // exports `module.exports` as its default export, as "module.exports" and under each name found.
 // Each `require("...")` with a string literal turns into `import.require("...")`, the index of the
@@ -21,6 +20,7 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const NodeIndex = syntax_tree.NodeIndex;
 const SourceLocation = diagnostic_module.SourceLocation;
+const SourceRange = diagnostic_module.SourceRange;
 const Tree = syntax_tree.Tree;
 
 //
@@ -70,11 +70,11 @@ pub fn is_loader_import(location: SourceLocation) bool {
 }
 
 //
-// What the compiler found in a CommonJS module's tree.
+// What the compiler found in a CommonJS module.
 //
 pub const Analysis = struct {
     //
-    // The names the module exports, in the order found, each once, without "default" and
+    // The names the module exports, as cjs-lexer.zig finds them, in the order found, each once, without "default" and
     // "module.exports", which every wrapped module exports anyway. Owned.
     //
     export_names: std.ArrayList([]u8),
@@ -92,6 +92,11 @@ pub const Analysis = struct {
     worker_specifiers: std.ArrayList([]u8),
 
     //
+    // Where a TypeScript module has types, in its own text, in the order they end.
+    //
+    erased_ranges: std.ArrayList(SourceRange),
+
+    //
     // Where the module first names `import.meta`, which a CommonJS module may not, or null.
     //
     import_meta_location: ?SourceLocation,
@@ -103,6 +108,7 @@ pub const Analysis = struct {
         .export_names = .empty,
         .require_specifiers = .empty,
         .worker_specifiers = .empty,
+        .erased_ranges = .empty,
         .import_meta_location = null,
     };
 };
@@ -123,6 +129,7 @@ pub fn free_analysis(gpa: Allocator, analysis: *Analysis) void {
         gpa.free(specifier);
     }
     analysis.worker_specifiers.deinit(gpa);
+    analysis.erased_ranges.deinit(gpa);
     analysis.* = undefined;
 }
 
@@ -192,8 +199,8 @@ pub fn has_module_syntax(tree: *const Tree) bool {
 }
 
 //
-// Fills `analysis` from `tree`, the tree of a checked CommonJS module: its exports and the
-// specifiers it requires. It reads every node in the tree in order.
+// Fills `analysis` from `tree`, the tree of a checked CommonJS module: the specifiers it requires
+// and its `import.meta`. It reads every node in the tree in order.
 //
 pub fn analyse_tree(gpa: Allocator, tree: *const Tree, analysis: *Analysis) Allocator.Error!void {
     assert(analysis.export_names.items.len == 0);
@@ -201,11 +208,6 @@ pub fn analyse_tree(gpa: Allocator, tree: *const Tree, analysis: *Analysis) Allo
 
     for (tree.nodes.items) |node| {
         switch (node.data) {
-            .assignment_expression => |assignment| {
-                if (assignment.operator == .@"=") {
-                    try __analyse_assignment(gpa, tree, assignment.left, assignment.right, analysis);
-                }
-            },
             .call_expression => |call| {
                 try __analyse_call(gpa, tree, call, analysis);
             },
@@ -427,90 +429,7 @@ pub fn builtin_module_literal(tree: *const Tree, call: syntax_tree.Call) ?[]cons
 }
 
 //
-// Reads one `left = right` assignment: `exports.name = ...` and `module.exports.name = ...` export
-// the name, and `module.exports = { ... }` exports the names of the object literal.
-//
-pub fn __analyse_assignment(
-    gpa: Allocator,
-    tree: *const Tree,
-    left: NodeIndex,
-    right: NodeIndex,
-    analysis: *Analysis,
-) Allocator.Error!void {
-    const target = syntax_tree.node_at(tree, left);
-    if (target.data != .member_expression) {
-        return;
-    }
-    const member = target.data.member_expression;
-    if (__is_exports_object(tree, member.object)) {
-        if (__member_name(tree, member)) |name| {
-            try __add_export(gpa, analysis, name);
-        }
-        return;
-    }
-    if (__is_module_exports(tree, left)) {
-        const value = syntax_tree.node_at(tree, right);
-        if (value.data == .object_expression) {
-            try __analyse_object_literal(gpa, tree, value.data.object_expression, analysis);
-        }
-    }
-}
-
-//
-// Reads the entries of the object literal of `module.exports = { ... }` as cjs-module-lexer
-// does: `name` and `name: identifier` export the name and go on, `name: expression` and a method
-// export the name and stop, `...identifier` is passed over, and any other entry stops.
-//
-pub fn __analyse_object_literal(
-    gpa: Allocator,
-    tree: *const Tree,
-    entries: syntax_tree.NodeList,
-    analysis: *Analysis,
-) Allocator.Error!void {
-    for (syntax_tree.node_list_items(tree, entries)) |entry| {
-        const entry_node = syntax_tree.node_at(tree, entry);
-        switch (entry_node.data) {
-            .spread_element => |argument| {
-                if (syntax_tree.node_at(tree, argument).data != .identifier) {
-                    return;
-                }
-            },
-            .property => |property| {
-                if (property.is_computed or property.kind != .init) {
-                    return;
-                }
-                const key = syntax_tree.node_at(tree, property.key);
-                const name = switch (key.data) {
-                    .identifier => |text| syntax_tree.string_bytes(tree, text),
-                    .string_literal => |text| syntax_tree.string_bytes(tree, text),
-                    else => return,
-                };
-                if (property.is_shorthand) {
-                    try __add_export(gpa, analysis, name);
-                    continue;
-                }
-                const value = syntax_tree.node_at(tree, property.value);
-                switch (value.data) {
-                    .identifier => {
-                        try __add_export(gpa, analysis, name);
-                        continue;
-                    },
-                    .member_expression, .call_expression, .function_expression => {
-                        try __add_export(gpa, analysis, name);
-                        return;
-                    },
-                    else => return,
-                }
-            },
-            else => return,
-        }
-    }
-}
-
-//
-// Reads one call: `require("...")` with a string literal records the specifier, and
-// `Object.defineProperty(exports, "name", { ... })` exports the name when the descriptor has a
-// `value`, or a getter that returns a name or a member of one.
+// Reads one call: `require("...")` with a string literal records the specifier.
 //
 pub fn __analyse_call(
     gpa: Allocator,
@@ -535,111 +454,7 @@ pub fn __analyse_call(
                 try __add_unique(gpa, &analysis.require_specifiers, specifier);
             }
         }
-        return;
     }
-    const callee = syntax_tree.node_at(tree, call.callee);
-    if (callee.data != .member_expression or arguments.len < 3) {
-        return;
-    }
-    const member = callee.data.member_expression;
-    const method = __member_name(tree, member) orelse return;
-    if (!__is_identifier(tree, member.object, "Object") or
-        !std.mem.eql(u8, method, "defineProperty"))
-    {
-        return;
-    }
-    if (!__is_exports_object(tree, arguments[0])) {
-        return;
-    }
-    const key = syntax_tree.node_at(tree, arguments[1]);
-    if (key.data != .string_literal) {
-        return;
-    }
-    const descriptor = syntax_tree.node_at(tree, arguments[2]);
-    if (descriptor.data != .object_expression) {
-        return;
-    }
-    if (__descriptor_exports(tree, descriptor.data.object_expression)) {
-        try __add_export(gpa, analysis, syntax_tree.string_bytes(tree, key.data.string_literal));
-    }
-}
-
-//
-// Returns whether the property descriptor with `entries` makes an export cjs-module-lexer finds:
-// one with a `value`, or with a getter whose body returns a name or a member of one.
-//
-pub fn __descriptor_exports(tree: *const Tree, entries: syntax_tree.NodeList) bool {
-    for (syntax_tree.node_list_items(tree, entries)) |entry| {
-        const entry_node = syntax_tree.node_at(tree, entry);
-        if (entry_node.data != .property) {
-            continue;
-        }
-        const property = entry_node.data.property;
-        if (property.is_computed) {
-            continue;
-        }
-        if (__is_identifier(tree, property.key, "value")) {
-            return true;
-        }
-        if (__is_identifier(tree, property.key, "get")) {
-            return __getter_returns_name(tree, property.value);
-        }
-    }
-    return false;
-}
-
-//
-// Returns whether the function `getter` has a body of one `return` of a name or a member of one.
-//
-pub fn __getter_returns_name(tree: *const Tree, getter: NodeIndex) bool {
-    const function_node = syntax_tree.node_at(tree, getter);
-    if (function_node.data != .function_expression) {
-        return false;
-    }
-    const body = syntax_tree.node_at(tree, function_node.data.function_expression.body);
-    if (body.data != .block_statement) {
-        return false;
-    }
-    const statements = syntax_tree.node_list_items(tree, body.data.block_statement);
-    if (statements.len != 1) {
-        return false;
-    }
-    const statement = syntax_tree.node_at(tree, statements[0]);
-    if (statement.data != .return_statement) {
-        return false;
-    }
-    const argument = statement.data.return_statement orelse return false;
-    var value = syntax_tree.node_at(tree, argument);
-    while (value.data == .member_expression) {
-        const member = value.data.member_expression;
-        if (member.is_computed) {
-            return false;
-        }
-        value = syntax_tree.node_at(tree, member.object);
-    }
-    return value.data == .identifier;
-}
-
-//
-// Returns whether `node` is `exports` or `module.exports`.
-//
-pub fn __is_exports_object(tree: *const Tree, node: NodeIndex) bool {
-    return __is_identifier(tree, node, "exports") or __is_module_exports(tree, node);
-}
-
-//
-// Returns whether `node` is `module.exports`.
-//
-pub fn __is_module_exports(tree: *const Tree, node: NodeIndex) bool {
-    const member_node = syntax_tree.node_at(tree, node);
-    if (member_node.data != .member_expression) {
-        return false;
-    }
-    const member = member_node.data.member_expression;
-    if (member.is_computed or !__is_identifier(tree, member.object, "module")) {
-        return false;
-    }
-    return __is_identifier(tree, member.property, "exports");
 }
 
 //
@@ -675,7 +490,7 @@ pub fn __is_identifier(tree: *const Tree, node: NodeIndex, name: []const u8) boo
 // Adds `name` to the exports of `analysis`, unless it is "default" or "module.exports", which
 // every wrapped module exports already.
 //
-pub fn __add_export(gpa: Allocator, analysis: *Analysis, name: []const u8) Allocator.Error!void {
+pub fn add_export(gpa: Allocator, analysis: *Analysis, name: []const u8) Allocator.Error!void {
     if (std.mem.eql(u8, name, "default") or std.mem.eql(u8, name, "module.exports")) {
         return;
     }

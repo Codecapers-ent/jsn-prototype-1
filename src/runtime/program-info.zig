@@ -128,6 +128,12 @@ pub const module_flag_failed_attributes: u64 = 1 << 6;
 pub const module_flag_conditions: u64 = 1 << 7;
 
 //
+// The ModuleInfo flag bit of a module that failed for the syntax error of a module it imports, not
+// for one of its own.
+//
+pub const module_flag_failed_import: u64 = 1 << 8;
+
+//
 // The flag bits of a module that cannot run. Such a module has no code: its instantiate_info and
 // body_info are zero, it exports nothing, and its failure message says why. The modules it requests
 // are those node's loader has loaded by the time the module fails.

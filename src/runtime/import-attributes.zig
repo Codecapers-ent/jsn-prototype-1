@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const array = @import("array.zig");
+const data_url = @import("data-url.zig");
 const errors = @import("errors.zig");
 const function = @import("function.zig");
 const module_records = @import("module-records.zig");
@@ -195,6 +196,13 @@ pub fn valid_type_of(rt: *Runtime, index: u64) ValidType {
 pub fn valid_type_of_path(path: []const u8) ValidType {
     if (std.mem.startsWith(u8, path, "node:")) {
         return .implicit;
+    }
+    if (data_url.is_data_url(path)) {
+        return switch (data_url.format_of(path)) {
+            .module, .wasm => .implicit,
+            .json => .json,
+            .unknown => .none,
+        };
     }
     if (std.mem.endsWith(u8, path, ".json")) {
         return .json;
@@ -490,6 +498,10 @@ pub fn mark_job(rt: *Runtime, index: u64, phase: Phase) bool {
             if (flags & program_info.module_flags_failed_load != 0) {
                 if (phase == .evaluation) {
                     _ = mark_requests(rt, index);
+                } else if (!module_records.is_broken(module_records.info_of(rt, index))) {
+                    // A source phase import loads the module alone.
+                    module_records.record_of(rt, index).job = .source;
+                    return true;
                 }
                 return false;
             }

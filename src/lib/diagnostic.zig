@@ -34,6 +34,14 @@ pub const SourceLocation = struct {
 };
 
 //
+// The bytes of a module's text from `start` up to `end`.
+//
+pub const SourceRange = struct {
+    start: u32,
+    end: u32,
+};
+
+//
 // A compile error the tokenizer, the parser, the resolver or the code generator found in one
 // module, so the compiler can report the message with its line and column.
 //

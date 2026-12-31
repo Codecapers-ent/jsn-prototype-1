@@ -1523,8 +1523,10 @@ pub fn lower_import_call(
         );
         const data = try lower_context.request_index_blob(gpa, function.module, request);
         try lower_context.load_blob_word(gpa, function, index, data);
+        const referrer = new_slot(function);
+        try lower_context.load_blob_word(gpa, function, referrer, try lower_context.module_index_blob(gpa, function.module));
         const name = if (fields.is_source_phase) "jsn_dynamic_import_source" else "jsn_dynamic_import";
-        try call(gpa, function, destination, name, &.{ index, specifier, options });
+        try call(gpa, function, destination, name, &.{ index, referrer, specifier, options });
     } else {
         const data = try lower_context.module_index_blob(gpa, function.module);
         try lower_context.load_blob_word(gpa, function, index, data);

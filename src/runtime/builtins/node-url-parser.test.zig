@@ -198,3 +198,32 @@ test "query pairs" {
     defer testing.allocator.free(text);
     try testing.expectEqualStrings("a=1&b=&a=2&c=%25zz&d=a+b", text);
 }
+
+//
+// Parses, copies and edits a URL of each kind with the allocator under test.
+//
+fn parse_with(allocator: std.mem.Allocator, input: []const u8, base_text: ?[]const u8) !void {
+    var base: ?parser.Url = if (base_text) |text| (try parser.parse(allocator, text, null)).? else null;
+    defer if (base) |*held| {
+        held.deinit(allocator);
+    };
+    var url = (try parser.parse(allocator, input, if (base) |*held| held else null)).?;
+    defer url.deinit(allocator);
+    var copy = try url.clone(allocator);
+    defer copy.deinit(allocator);
+    _ = try parser.parse_into(allocator, &copy, "ws:", .scheme_start);
+}
+
+test "parse, clone and parse_into free everything when an allocation fails" {
+    const cases = [_]struct { []const u8, ?[]const u8 }{
+        .{ "https://user:pass@host:81/a/b/../c?q#f", null },
+        .{ "data:text/javascript,1", null },
+        .{ "../x/y?z", "https://user:pass@host:81/a/b/c?q#f" },
+        .{ "#f", "https://host/a/b" },
+        .{ "", "file:///a/b/c?q" },
+        .{ "file:///C:/a/../../b", null },
+    };
+    for (cases) |case| {
+        try testing.checkAllAllocationFailures(testing.allocator, parse_with, .{ case[0], case[1] });
+    }
+}

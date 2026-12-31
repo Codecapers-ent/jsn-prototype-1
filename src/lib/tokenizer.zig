@@ -310,11 +310,17 @@ pub const Tokenizer = struct {
 pub const jsx_factory_capacity = 64;
 
 //
+// The least number of bytes the buffer of a tokenizer's reader has room for, the longest text the
+// tokenizer looks ahead at.
+//
+pub const minimum_buffer_length = 4;
+
+//
 // Sets up `tokenizer` to read the source from `reader`, from line 1, column 1. The tokenizer
 // borrows `reader`, which must stay open until the tokenizer is done.
 //
 pub fn init_tokenizer(tokenizer: *Tokenizer, reader: *std.Io.Reader) void {
-    assert(reader.buffer.len >= 4);
+    assert(reader.buffer.len >= minimum_buffer_length);
 
     tokenizer.* = .{
         .reader = reader,

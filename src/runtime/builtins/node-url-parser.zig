@@ -104,8 +104,8 @@ pub const Url = struct {
         assert(self.scheme.len > 0);
         var result: Url = .{
             .scheme = try allocator.dupe(u8, self.scheme),
-            .username = undefined,
-            .password = undefined,
+            .username = try allocator.alloc(u8, 0),
+            .password = try allocator.alloc(u8, 0),
             .host = null,
             .port = self.port,
             .path = .{ .list = try allocator.alloc([]u8, 0) },
@@ -1457,6 +1457,7 @@ pub fn parse(
     defer allocator.free(cleaned);
     var parser = try make_parser(allocator, base, null);
     defer parser.buffer.deinit(allocator);
+    errdefer parser.url.deinit(allocator);
     const done = try run_parser(&parser, cleaned, .scheme_start);
     if (!done) {
         parser.url.deinit(allocator);
@@ -1491,6 +1492,7 @@ pub fn parse_into(
         .failed = false,
     };
     defer parser.buffer.deinit(allocator);
+    errdefer parser.url.deinit(allocator);
     const done = try run_parser(&parser, cleaned, state);
     if (!done) {
         parser.url.deinit(allocator);
@@ -2613,6 +2615,7 @@ pub fn append_path_segment(parser: *Parser, segment: []const u8) Allocator.Error
     for (held, 0..) |held_segment, index| {
         grown[index] = held_segment;
     }
+    errdefer allocator.free(grown);
     grown[held.len] = try allocator.dupe(u8, segment);
     allocator.free(held);
     parser.url.path = .{ .list = grown };
@@ -2628,7 +2631,7 @@ pub fn clear_path(parser: *Parser) Allocator.Error!void {
         parser.allocator.free(segment);
     }
     parser.allocator.free(parser.url.path.list);
-    parser.url.path = .{ .list = try parser.allocator.alloc([]u8, 0) };
+    parser.url.path = .{ .list = &.{} };
     assert(parser.url.path.list.len == 0);
 }
 
@@ -2648,8 +2651,8 @@ pub fn shorten_path(parser: *Parser) Allocator.Error!void {
         }
     }
     const last = segments[segments.len - 1];
-    parser.allocator.free(last);
     const shortened = try parser.allocator.alloc([]u8, segments.len - 1);
+    parser.allocator.free(last);
     for (segments[0 .. segments.len - 1], 0..) |segment, index| {
         shortened[index] = segment;
     }
@@ -2690,6 +2693,7 @@ pub fn copy_path(parser: *Parser, base: *const Url) Allocator.Error!void {
         },
         .opaque_path => |text| allocator.free(text),
     }
+    parser.url.path = .{ .list = &.{} };
     switch (base.path) {
         .list => |segments| {
             const copy = try allocator.alloc([]u8, segments.len);
@@ -2905,17 +2909,16 @@ pub fn set_host_value(allocator: Allocator, url: *Url, value: []const u8) Alloca
 // Sets the hostname of `url` from `value`, as the hostname setter does, unless the
 // path is opaque.
 //
-pub fn set_hostname(allocator: Allocator, url: *Url, value: []const u8) Allocator.Error!void {
+pub fn set_hostname(allocator: Allocator, url: *Url, value: []const u8) Allocator.Error!bool {
     assert(url.scheme.len > 0);
     if (url.cannot_be_a_base()) {
-        return;
+        return false;
     }
     var state: State = .hostname;
     if (std.mem.eql(u8, url.scheme, "file")) {
         state = .file_host;
     }
-    _ = try parse_into(allocator, url, value, state);
-    assert(url.scheme.len > 0);
+    return parse_into(allocator, url, value, state);
 }
 
 //

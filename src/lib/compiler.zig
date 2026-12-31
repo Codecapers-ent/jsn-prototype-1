@@ -13,6 +13,7 @@
 //
 
 const std = @import("std");
+const cjs_lexer = @import("cjs-lexer.zig");
 const builtin = @import("builtin");
 const commonjs = @import("commonjs.zig");
 const framed_reader = @import("framed-reader.zig");
@@ -467,6 +468,7 @@ pub fn compile(
         .runtime = options.runtime,
         .module_rules = options.module_rules,
         .parent_depth = __compile_parent_depth(options.base_directory),
+        .base_directory = options.base_directory,
         .relative_to = if (module_resolver.root_length(module_resolver.on_windows, entry_path) == 0)
             options.base_directory
         else
@@ -594,6 +596,11 @@ pub const WorkerSettings = struct {
     parent_depth: u32 = 0,
 
     //
+    // The absolute path of the folder the compiler runs in, from CompileOptions.
+    //
+    base_directory: ?[]const u8 = null,
+
+    //
     // The absolute path of the folder the paths are relative to, or null when the entry file's path is
     // absolute, so every path is, and when the folder's path is not known.
     //
@@ -695,6 +702,11 @@ pub fn __compile_link(
             const refused_path = files[load_failure.refused_file_index].path;
             const url_path = try __compile_link_path(gpa, options.base_directory, refused_path, &absolute_paths);
             break :blk try __compile_refusal_message(gpa, url_path, refusal.attributes);
+        } else if (load_failure.kind == .resolution) blk: {
+            const importer = files[load_failure.error_file_index];
+            const importer_path = try __compile_link_path(gpa, options.base_directory, importer.path, &absolute_paths);
+            const specifier = __compile_specifier_at(importer, load_failure.diagnostic.location);
+            break :blk try __compile_refusal_message(gpa, importer_path, specifier);
         } else try std.fmt.allocPrint(gpa, "{s}:{d}:{d}: {s}", .{
             files[load_failure.error_file_index].path,
             load_failure.diagnostic.location.line,
@@ -709,6 +721,7 @@ pub fn __compile_link(
         failure.* = .{
             .path = link_path,
             .kind = load_failure.kind,
+            .is_import = load_failure.error_file_index != load_failure.file_index,
             .message = message,
             .loaded_modules = loaded_modules,
             .import_type = file.import_type,
@@ -731,6 +744,18 @@ pub fn __compile_link(
         executable,
         module_diagnostic,
     );
+}
+
+//
+// Returns the specifier of the import at `location` of the compiled module `file`.
+//
+pub fn __compile_specifier_at(file: *const LoadedFile, location: SourceLocation) []const u8 {
+    for (file.module_code.?.lowered.requested_modules) |request| {
+        if (request.location.line == location.line and request.location.column == location.column) {
+            return request.specifier;
+        }
+    }
+    unreachable;
 }
 
 //
@@ -816,7 +841,7 @@ pub fn __compile_link_path(
     absolute_paths: *std.ArrayList([]u8),
 ) Allocator.Error![]const u8 {
     const base = base_directory orelse return path;
-    if (node_modules.is_builtin_path(path)) {
+    if (node_modules.is_builtin_path(path) or module_resolver.is_url_path(path)) {
         return path;
     }
     try absolute_paths.ensureUnusedCapacity(gpa, 1);
@@ -879,6 +904,7 @@ pub fn __compile_resolve_request(
         .{
             .parent_depth = worker_settings.parent_depth,
             .allows_internal = allows_internal or node_modules.is_builtin_path(importer_path),
+            .base_directory = worker_settings.base_directory,
         },
     );
     return __compile_real_path(gpa, worker_settings, path);
@@ -893,7 +919,7 @@ pub fn __compile_resolve_request(
 // the result.
 //
 pub fn __compile_real_path(gpa: Allocator, worker_settings: *const WorkerSettings, path: []u8) Allocator.Error![]u8 {
-    if (node_modules.is_builtin_path(path)) {
+    if (node_modules.is_builtin_path(path) or module_resolver.is_url_path(path)) {
         return path;
     }
     const real = try __compile_follow_links(gpa, &worker_settings.file_opener, path);
@@ -1002,7 +1028,8 @@ pub fn __compile_is_file(
 //
 // Opens the module at `path` as open_file does. A built-in Node.js module is native, so it
 // has no file to open and its path gives FileNotFound here; the load worker builds its
-// lowered module from its description instead. Close the stream with close_module.
+// lowered module from its description instead. The module at a data: URL is read from the URL. Close
+// the stream with close_module.
 //
 pub fn open_module(
     file_opener: FileOpener,
@@ -1016,8 +1043,31 @@ pub fn open_module(
     if (node_modules.is_builtin_path(path)) {
         return error.FileNotFound;
     }
+    if (module_resolver.is_url_path(path)) {
+        const body = try module_resolver.url_module_text(gpa, path) orelse return error.FileNotFound;
+        defer gpa.free(body);
+        const text = try gpa.alloc(u8, @max(body.len, tokenizer_module.minimum_buffer_length));
+        errdefer gpa.free(text);
+        @memcpy(text[0..body.len], body);
+        const url_text = try gpa.create(UrlText);
+        url_text.* = .{
+            .text = text,
+            .reader = .fixed(text),
+        };
+        url_text.reader.end = body.len;
+        return &url_text.reader;
+    }
     return file_opener.open_file(file_opener.context, gpa, path, buffer);
 }
+
+//
+// The text of the module at a data: URL, with the reader open_module gives of it. A shorter text than
+// the tokenizer's reader has room for has unused bytes after it.
+//
+pub const UrlText = struct {
+    text: []u8,
+    reader: std.Io.Reader,
+};
 
 //
 // Closes a stream open_module returned for the module at `path`.
@@ -1030,6 +1080,12 @@ pub fn close_module(
 ) void {
     assert(path.len > 0);
     assert(!node_modules.is_builtin_path(path));
+    if (module_resolver.is_url_path(path)) {
+        const url_text: *UrlText = @fieldParentPtr("reader", reader);
+        gpa.free(url_text.text);
+        gpa.destroy(url_text);
+        return;
+    }
     file_opener.close_file(file_opener.context, gpa, reader);
 }
 
@@ -1794,6 +1850,7 @@ pub fn __compile_module_format(
     if (node_modules.is_builtin_path(path)) {
         return .module;
     }
+    // A module at a data: URL is never CommonJS.
     if (module_resolver.format_of_extension(path)) |format| {
         return switch (format) {
             .module => .module,
@@ -2051,7 +2108,7 @@ pub fn __compile_lower_commonjs(
 
 //
 // Lowers the ES module commonjs.wrapper_source writes around the CommonJS module at `path`, with
-// what `analysis` found in it, streaming the module's text from its file again, and marks the
+// what `analysis` found in it and the names __compile_find_export_names finds, streaming the module's text from its file again, and marks the
 // lowered module as CommonJS, which the linker writes into its ModuleInfo flags.
 //
 pub fn __compile_lower_wrapped(
@@ -2059,9 +2116,10 @@ pub fn __compile_lower_wrapped(
     load_result: *LoadResult,
     path: []const u8,
     worker_settings: *const WorkerSettings,
-    analysis: *const commonjs.Analysis,
+    analysis: *commonjs.Analysis,
     lowered: *lower_module.LoweredModule,
 ) Allocator.Error!bool {
+    try __compile_find_export_names(gpa, worker_settings, path, analysis);
     const head = try commonjs.wrapper_head(gpa, analysis);
     defer gpa.free(head);
     const tail = try commonjs.wrapper_tail(gpa, analysis);
@@ -2084,6 +2142,88 @@ pub fn __compile_lower_wrapped(
         lowered.is_commonjs = true;
     }
     return is_lowered;
+}
+
+//
+// Adds to `analysis` the names an ES module can import from the CommonJS module at `path`, as node
+// finds them (cjsPreparseModuleExports in lib/internal/modules/esm/translators.js): those its text
+// exports, as cjs-lexer.zig finds them with the module's types blanked, and those of each module
+// whose exports it exports again, resolved as a require, when that is a CommonJS file. A module
+// that is not found or cannot be read adds none.
+//
+pub fn __compile_find_export_names(
+    gpa: Allocator,
+    worker_settings: *const WorkerSettings,
+    path: []const u8,
+    analysis: *commonjs.Analysis,
+) Allocator.Error!void {
+    // The modules to read, each once, so modules that export each other end.
+    var paths: std.ArrayList([]u8) = .empty;
+    defer {
+        for (paths.items) |known| {
+            gpa.free(known);
+        }
+        paths.deinit(gpa);
+    }
+    try __compile_add_path(gpa, &paths, try gpa.dupe(u8, path));
+    var next: usize = 0;
+    while (next < paths.items.len) : (next += 1) {
+        const module_path = paths.items[next];
+        const source = try __compile_read_module(gpa, worker_settings.file_opener, module_path) orelse continue;
+        defer gpa.free(source);
+        if (next == 0) {
+            for (analysis.erased_ranges.items) |range| {
+                @memset(source[@min(range.start, source.len)..@min(range.end, source.len)], ' ');
+            }
+        }
+        var exports = try cjs_lexer.parse(gpa, source);
+        defer cjs_lexer.free_exports(gpa, &exports);
+        for (exports.names.items) |name| {
+            try commonjs.add_export(gpa, analysis, name);
+        }
+        for (exports.reexports.items) |specifier| {
+            const found = try __compile_resolve_request(gpa, worker_settings, module_path, specifier, .require, false);
+            try __compile_add_path(gpa, &paths, found);
+        }
+    }
+}
+
+//
+// Adds `path`, which it takes, to `paths`, unless it is there or is no CommonJS file: a built-in
+// module, a JSON file, a native addon or a TypeScript file, which node's loader does not read here.
+//
+pub fn __compile_add_path(gpa: Allocator, paths: *std.ArrayList([]u8), path: []u8) Allocator.Error!void {
+    errdefer gpa.free(path);
+    const is_first = paths.items.len == 0;
+    const is_other = node_modules.is_builtin_path(path) or module_resolver.is_typescript_path(path) or
+        std.mem.endsWith(u8, path, ".json") or std.mem.endsWith(u8, path, ".node");
+    var is_known = false;
+    for (paths.items) |known| {
+        is_known = is_known or std.mem.eql(u8, known, path);
+    }
+    if (is_known or (is_other and !is_first)) {
+        gpa.free(path);
+        return;
+    }
+    try paths.append(gpa, path);
+}
+
+//
+// Returns the whole text of the module at `path`, which the caller owns, or null when it cannot be
+// read.
+//
+pub fn __compile_read_module(gpa: Allocator, file_opener: FileOpener, path: []const u8) Allocator.Error!?[]u8 {
+    const buffer = try gpa.alloc(u8, reread_buffer_size);
+    defer gpa.free(buffer);
+    const reader = open_module(file_opener, gpa, path, buffer) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.FileNotFound, error.FileUnreadable => return null,
+    };
+    defer close_module(file_opener, gpa, path, reader);
+    return reader.allocRemaining(gpa, .unlimited) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.ReadFailed, error.StreamTooLong => return null,
+    };
 }
 
 //
@@ -2122,7 +2262,7 @@ pub fn __compile_check_commonjs(
         __compile_parse_all_typescript(gpa, path, &tokenizer, &tree, &items, &diagnostic, .{
             .context = load_result,
             .on_module_request = __compile_ignore_request,
-        })
+        }, &analysis.erased_ranges)
     else checked: {
         var parser: parser_module.Parser = undefined;
         break :checked __compile_parse_all(gpa, &parser, &tokenizer, &tree, &items, &diagnostic, .{
@@ -2190,6 +2330,7 @@ pub fn __compile_parse_all_typescript(
     items: *std.ArrayList(syntax_tree.NodeIndex),
     diagnostic: *Diagnostic,
     listener: ts_parser_module.ModuleRequestListener,
+    erased_ranges: *std.ArrayList(diagnostic_module.SourceRange),
 ) ts_parser_module.ParseError!void {
     assert(module_resolver.is_typescript_path(path));
     assert(tree.nodes.items.len == 0);
@@ -2204,6 +2345,14 @@ pub fn __compile_parse_all_typescript(
         try items.append(gpa, item);
     }
     _ = try ts_parser_module.finish_module(gpa, &parser);
+    for (parser.erased_ranges.items) |range| {
+        if (range.start >= commonjs.check_prefix.len) {
+            try erased_ranges.append(gpa, .{
+                .start = range.start - @as(u32, commonjs.check_prefix.len),
+                .end = range.end - @as(u32, commonjs.check_prefix.len),
+            });
+        }
+    }
 }
 
 //
@@ -2892,7 +3041,7 @@ pub fn __compile_load_file_on_import(
 // for one and its loader keeps a module for each.
 //
 pub fn __compile_takes_any_type(path: []const u8) bool {
-    if (node_modules.is_builtin_path(path)) {
+    if (node_modules.is_builtin_path(path) or module_resolver.is_url_path(path)) {
         return false;
     }
     return std.mem.endsWith(u8, path, ".ts") or std.mem.endsWith(u8, path, ".mts") or
@@ -2949,7 +3098,7 @@ pub fn __compile_check_attributes(
     attributes: []const syntax_tree.RequestAttribute,
 ) Allocator.Error!?AttributeRefusal {
     const import_type = syntax_tree.type_attribute(attributes);
-    const is_json = !node_modules.is_builtin_path(path) and std.mem.endsWith(u8, path, ".json");
+    const is_json = !node_modules.is_builtin_path(path) and module_resolver.format_of_extension(path) == .json;
     var has_right_type = import_type == null;
     if (__compile_takes_any_type(path)) {
         has_right_type = true;

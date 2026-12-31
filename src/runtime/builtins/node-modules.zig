@@ -522,13 +522,7 @@ pub fn evaluate_module(rt: *Runtime, index: u64) Thrown!void {
     try set_export(rt, index, "registerHooks", register_hooks);
     const find_package_json = try node_package_json.make_find_package_json(rt, .{
         .validate_string = try dependency_export(rt, index, 2, "validateString"),
-        .missing_args = try dependency_export(rt, index, 2, "ERR_MISSING_ARGS"),
-        .invalid_arg_type = try dependency_export(rt, index, 2, "ERR_INVALID_ARG_TYPE"),
-        .invalid_module_specifier = try dependency_export(rt, index, 2, "ERR_INVALID_MODULE_SPECIFIER"),
-        .module_not_found = try dependency_export(rt, index, 2, "ERR_MODULE_NOT_FOUND"),
-        .unsupported_dir_import = try dependency_export(rt, index, 2, "ERR_UNSUPPORTED_DIR_IMPORT"),
-        .unsupported_resolve_request = try dependency_export(rt, index, 2, "ERR_UNSUPPORTED_RESOLVE_REQUEST"),
-        .dirname = try dependency_export(rt, index, 4, "dirname"),
+        .codes = try dependency_export(rt, index, 2, "codes"),
     });
     try set_property_of(rt, module_class, "findPackageJSON", find_package_json);
     try set_export(rt, index, "findPackageJSON", find_package_json);

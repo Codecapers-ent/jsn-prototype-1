@@ -15,6 +15,7 @@ const errors = @import("../errors.zig");
 const function = @import("../function.zig");
 const iteration = @import("../iteration.zig");
 const node_modules = @import("node-modules.zig");
+const node_path = @import("node-path.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const parser = @import("node-url-parser.zig");
@@ -73,7 +74,7 @@ pub fn evaluate_url_module(rt: *Runtime, index: u64) Thrown!void {
     const state = node_shared.make_state(rt);
     node_shared.state_set(rt, state, "URL", url_class);
     node_shared.state_set(rt, state, "URLSearchParams", params_class);
-    const error_names = [_][]const u8{ "ERR_INVALID_ARG_TYPE", "ERR_MISSING_ARGS" };
+    const error_names = [_][]const u8{ "ERR_INVALID_ARG_TYPE", "ERR_INVALID_ARG_VALUE", "ERR_MISSING_ARGS" };
     for (error_names) |name| {
         const constructor = try node_modules.dependency_export(rt, index, 1, name);
         node_shared.state_set(rt, state, name, constructor);
@@ -120,7 +121,7 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
     node_shared.state_set(rt, state, "patterns", try node_shared.make_weak_map(rt));
     node_shared.state_set(rt, state, "objectUrls", node_shared.make_array(rt));
     node_shared.state_set(rt, state, "objectUrlCount", value_module.from_number(0));
-    const error_names = [_][]const u8{ "ERR_INVALID_ARG_TYPE", "ERR_MISSING_ARGS" };
+    const error_names = [_][]const u8{ "ERR_INVALID_ARG_TYPE", "ERR_INVALID_ARG_VALUE", "ERR_MISSING_ARGS" };
     for (error_names) |name| {
         const constructor = try node_modules.dependency_export(rt, index, 0, name);
         node_shared.state_set(rt, state, name, constructor);
@@ -786,7 +787,7 @@ pub fn url_set_part(rt: *Runtime, call: *const NativeCall, part: []const u8) Thr
     } else if (std.mem.eql(u8, part, "host")) {
         parser.set_host_value(allocator, &url, value) catch out_of_memory(rt);
     } else if (std.mem.eql(u8, part, "hostname")) {
-        parser.set_hostname(allocator, &url, value) catch out_of_memory(rt);
+        _ = parser.set_hostname(allocator, &url, value) catch out_of_memory(rt);
     } else if (std.mem.eql(u8, part, "port")) {
         parser.set_port(allocator, &url, value) catch out_of_memory(rt);
     } else if (std.mem.eql(u8, part, "pathname")) {
@@ -2155,20 +2156,8 @@ pub fn path_to_file_url_body(rt: *Runtime, call: *const NativeCall) Thrown!Value
         const expected = node_shared.text_value(rt, "string");
         return node_shared.throw_node_error(rt, constructor, &.{ name, expected, input });
     }
-    const path = utf8_of_string(rt, input);
-    defer allocator.free(path);
-    if (std.mem.indexOfScalar(u8, path, 0) != null) {
-        return throw_coded(
-            rt,
-            "ERR_INVALID_ARG_VALUE",
-            "The argument 'path' must be a string without null bytes",
-            null,
-        );
-    }
     const windows = try windows_option_of(rt, call);
-    const resolved = resolve_file_path(rt, path, windows);
-    defer allocator.free(resolved);
-    var url = file_url_of_path(rt, resolved, windows);
+    var url = try url_of_file_path(rt, state, input, windows);
     defer url.deinit(allocator);
     const url_class = try node_shared.state_get(rt, state, "URL");
     const prototype = try node_shared.property(rt, url_class, "prototype");
@@ -2280,52 +2269,97 @@ pub fn normalize_file_path(rt: *Runtime, path: []const u8, windows: bool) []u8 {
 }
 
 //
-// Returns the file URL of an absolute path with slashes, percent-encoding each
-// segment. The URL is owned by the caller.
+// pathToFileURL(filepath, { windows }) of lib/internal/url.js: the URL, owned by the caller, or
+// ERR_INVALID_ARG_VALUE, a property of `codes`, for a Windows network path with no server name or no
+// resource.
 //
-pub fn file_url_of_path(rt: *Runtime, path: []const u8, windows: bool) parser.Url {
+pub fn url_of_file_path(rt: *Runtime, codes: Value, filepath: Value, windows: bool) Thrown!parser.Url {
+    const allocator = allocator_of(rt);
+    const text = utf8_of_string(rt, filepath);
+    defer allocator.free(text);
+    const is_unc = windows and std.mem.startsWith(u8, text, "\\\\");
+    var resolved: ArrayList(u8) = .empty;
+    defer resolved.deinit(allocator);
+    if (is_unc) {
+        resolved.appendSlice(allocator, text) catch out_of_memory(rt);
+    } else {
+        const made = if (windows)
+            try node_path.resolve_win32(rt, &.{filepath})
+        else
+            try node_path.resolve_posix(rt, &.{filepath});
+        const made_text = utf8_of_string(rt, made);
+        defer allocator.free(made_text);
+        resolved.appendSlice(allocator, made_text) catch out_of_memory(rt);
+    }
+    if (is_unc or (windows and std.mem.startsWith(u8, resolved.items, "\\\\"))) {
+        const path = resolved.items;
+        // The path prefix \\?\UNC\ of an extended network path is left out.
+        const prefix_length: usize = if (std.mem.startsWith(u8, path, "\\\\?\\UNC\\")) 8 else 2;
+        const host_end = std.mem.indexOfScalarPos(u8, path, prefix_length, '\\') orelse {
+            return throw_file_path(rt, codes, path, "Missing UNC resource path");
+        };
+        if (host_end == 2) {
+            return throw_file_path(rt, codes, path, "Empty UNC servername");
+        }
+        return file_url_of_path(rt, path[host_end..], path[prefix_length..host_end], true);
+    }
+    // path.resolve strips trailing slashes so we must add them back
+    const last = if (text.len > 0) text[text.len - 1] else 0;
+    const separator: u8 = if (node_path.is_windows_platform(rt)) '\\' else '/';
+    if ((last == '/' or (windows and last == '\\')) and resolved.items[resolved.items.len - 1] != separator) {
+        resolved.append(allocator, '/') catch out_of_memory(rt);
+    }
+    return file_url_of_path(rt, resolved.items, null, windows);
+}
+
+//
+// Throws ERR_INVALID_ARG_VALUE for the argument 'path' of pathToFileURL.
+//
+pub fn throw_file_path(rt: *Runtime, codes: Value, path: []const u8, reason: []const u8) Thrown {
+    const constructor = try node_shared.property(rt, codes, "ERR_INVALID_ARG_VALUE");
+    return node_shared.throw_node_error(rt, constructor, &.{
+        node_shared.text_value(rt, "path"),
+        value_of_utf8(rt, path),
+        node_shared.text_value(rt, reason),
+    });
+}
+
+//
+// PathToFileURL of node's src/node_url.cc: the file URL of an absolute path, with the characters a
+// URL's parser would read as something else than a part of the path escaped (EncodePathChars), and
+// with the host of a Windows network path, or ERR_INVALID_URL for a host the URL's parser refuses. The
+// URL is owned by the caller.
+//
+pub fn file_url_of_path(rt: *Runtime, path: []const u8, host: ?[]const u8, windows: bool) Thrown!parser.Url {
     assert(path.len > 0);
     const allocator = allocator_of(rt);
-    var host: []const u8 = "";
-    var rest = path;
-    if (windows and std.mem.startsWith(u8, path, "//")) {
-        const after = path[2..];
-        if (std.mem.indexOfScalar(u8, after, '/')) |at| {
-            host = after[0..at];
-            rest = after[at..];
-        } else {
-            host = after;
-            rest = "/";
+    var url = (parser.parse(allocator, "file://", null) catch out_of_memory(rt)) orelse unreachable;
+    var escaped: ArrayList(u8) = .empty;
+    defer escaped.deinit(allocator);
+    for (path) |byte| {
+        if (byte == '\\' and windows) {
+            escaped.append(allocator, '/') catch out_of_memory(rt);
+            continue;
+        }
+        switch (byte) {
+            0, '\t', '\n', '\r', ' ', '"', '#', '%', '?', '[', ']', '^', '|', '~', '\\' => {
+                parser.append_percent_byte(allocator, &escaped, byte) catch out_of_memory(rt);
+            },
+            else => escaped.append(allocator, byte) catch out_of_memory(rt),
         }
     }
-    var text: ArrayList(u8) = .empty;
-    defer text.deinit(allocator);
-    text.appendSlice(allocator, "file://") catch out_of_memory(rt);
-    text.appendSlice(allocator, host) catch out_of_memory(rt);
-    // A drive path such as C:/a gets its leading slash from the loop below,
-    // which writes one before every segment after the first character.
-    var start: usize = 0;
-    var index: usize = 0;
-    while (index <= rest.len) {
-        if (index == rest.len or rest[index] == '/') {
-            const segment = rest[start..index];
-            if (index > 0 or segment.len > 0) {
-                text.append(allocator, '/') catch out_of_memory(rt);
-                const encoded = parser.percent_encode(
-                    allocator,
-                    segment,
-                    .path,
-                ) catch out_of_memory(rt);
-                defer allocator.free(encoded);
-                text.appendSlice(allocator, encoded) catch out_of_memory(rt);
-            }
-            start = index + 1;
+    parser.set_pathname(allocator, &url, escaped.items) catch out_of_memory(rt);
+    if (host) |name| {
+        const is_set = parser.set_hostname(allocator, &url, name) catch out_of_memory(rt);
+        if (!is_set) {
+            url.deinit(allocator);
+            _ = throw_coded(rt, "ERR_INVALID_URL", "Invalid URL", path) catch {};
+            const thrown = rt.pending_exception;
+            node_shared.define_data(rt, thrown, "base", node_shared.text_value(rt, name), attribute.default_data);
+            return error.Thrown;
         }
-        index += 1;
     }
-    const parsed = parser.parse(allocator, text.items, null) catch out_of_memory(rt);
-    assert(parsed != null);
-    return parsed.?;
+    return url;
 }
 
 //

@@ -5,9 +5,11 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const array = @import("array.zig");
 const async_function = @import("async-function.zig");
 const conversions = @import("conversions.zig");
+const data_url = @import("data-url.zig");
 const define = @import("builtins/define.zig");
 const errors = @import("errors.zig");
 const function = @import("function.zig");
@@ -15,6 +17,7 @@ const gc = @import("gc.zig");
 const import_attributes = @import("import-attributes.zig");
 const inspect = @import("inspect.zig");
 const module_namespace = @import("module-namespace.zig");
+const module_resolution = @import("module-resolution.zig");
 const object = @import("object.zig");
 const platform_module = @import("platform.zig");
 const program_info = @import("program-info.zig");
@@ -148,6 +151,28 @@ pub const ModuleTable = struct {
     // message of its condition, until make_job throws the error it gives.
     //
     refused_import: ?[]const u8 = null,
+
+    //
+    // The state module-resolution.zig resolves specifiers with, or undefined before the first.
+    //
+    resolver_state: Value = undefined_value,
+};
+
+//
+// module-resolution.zig's functions, for failure_reason, in a section whose references keep nothing
+// in the runtime package, so the slot is null in a program with no import() and no module that
+// failed for an import that names nothing (jsn_keep_module_resolution, which the linker keeps for
+// one). A var, so the compiler cannot read the value it starts with in its place.
+//
+pub var resolution: ?*const module_resolution.Functions linksection(resolution_section) = &module_resolution.kept_functions;
+
+//
+// The section of `resolution`.
+//
+const resolution_section = if (builtin.os.tag == .freestanding) ".data.rel.ro.jsn_weak.resolution" else switch (builtin.object_format) {
+    .macho => "__DATA,__data",
+    .coff => ".data",
+    else => ".data",
 };
 
 //
@@ -209,6 +234,7 @@ pub fn mark_module_records(rt: *Runtime, mark_stack: *gc.MarkStack) void {
     if (rt.module_records == 0) {
         return;
     }
+    gc.mark_word(rt, mark_stack, table_of(rt).resolver_state);
     for (table_of(rt).records) |*record| {
         gc.mark_word(rt, mark_stack, record.top_level_promise);
         gc.mark_word(rt, mark_stack, record.evaluation_promise);
@@ -267,35 +293,31 @@ pub fn is_failed(module: *const program_info.ModuleInfo) bool {
 }
 
 //
-// Gives module `index`, one that cannot run, its [[EvaluationError]] the first time it is
-// evaluated: a TypeError of its failure message when a file of it could not be found or read,
-// for import attributes node refuses node's error for them, otherwise a SyntaxError, as node's
-// loader rejects with when loading or linking the module fails. Marking it evaluated with that
-// error makes every evaluation of it, through `import()` or `require`, throw the same error
-// object, as a module whose body threw does.
+// Returns whether the module's own text does not parse, so its loader gets no module from it, where
+// another failed module loads and one of its imports does not.
 //
-pub fn __fail_module(rt: *Runtime, index: u64) void {
+pub fn is_broken(module: *const program_info.ModuleInfo) bool {
+    const flags = program_info.module_flag_failed_syntax | program_info.module_flag_failed_import;
+    return module.flags & flags == program_info.module_flag_failed_syntax;
+}
+
+//
+// Makes the error node's loader rejects with when loading or linking module `index` fails: its own
+// error for an import that names nothing and for import attributes it refuses, otherwise a
+// SyntaxError of the failure message. node's loader keeps no job of a failed module, or links it
+// again, so each import() or require of one makes the error again.
+//
+pub fn failure_reason(rt: *Runtime, index: u64) Value {
     const module = info_of(rt, index);
     assert(is_failed(module));
-    const record = record_of(rt, index);
-    if (record.evaluation_error != empty_value) {
-        return;
-    }
     const message = program_info.failure_message_of(module);
-    var reason: Value = undefined;
     if (module.flags & program_info.module_flag_failed_attributes != 0) {
-        import_attributes.throw_failed_attributes(rt, message) catch {
-            reason = promise.take_exception(rt);
-        };
-    } else {
-        var kind: errors.ErrorKind = .syntax_error;
-        if (module.flags & program_info.module_flag_failed_resolution != 0) {
-            kind = .type_error;
-        }
-        reason = errors.create_error(rt, kind, message);
+        import_attributes.throw_failed_attributes(rt, message) catch return promise.take_exception(rt);
     }
-    record.status = .evaluated;
-    record.evaluation_error = reason;
+    if (module.flags & program_info.module_flag_failed_resolution != 0) {
+        resolution.?.throw_failed_resolution(rt, message) catch return promise.take_exception(rt);
+    }
+    return errors.create_error(rt, .syntax_error, message);
 }
 
 //
@@ -324,7 +346,9 @@ pub fn evaluate_global_modules(rt: *Runtime) Thrown!void {
 pub fn evaluate(rt: *Runtime, start: u64) Value {
     var index = start;
     if (is_failed(info_of(rt, index))) {
-        __fail_module(rt, index);
+        const rejected = promise.create_intrinsic_promise(rt);
+        promise.reject_promise(rt, rejected, failure_reason(rt, index));
+        return rejected;
     }
     var record = record_of(rt, index);
     // A module whose evaluation threw keeps its own record: the stack members of a failed
@@ -663,14 +687,14 @@ pub fn module_index_number(rt: *Runtime, index: u64) Value {
 
 //
 // import(): a promise for the namespace of a compiled-in module, after evaluating it. The promise
-// rejects with what reading the import attributes of `options` throws, then for a specifier that
-// names no compiled-in module, then with what node's loader throws for the attributes.
+// rejects with what reading the import attributes of `options` throws, then with what node's loader
+// throws for the attributes.
 //
-pub fn dynamic_import(rt: *Runtime, index: u64, specifier: Value, options: Value) Thrown!Value {
+pub fn dynamic_import(rt: *Runtime, index: u64, options: Value) Thrown!Value {
     const attributes = import_attributes.read_import_attributes(rt, options) catch {
         return rejected_promise(rt);
     };
-    return dynamic_import_with(rt, index, specifier, attributes);
+    return dynamic_import_with(rt, index, attributes);
 }
 
 //
@@ -765,17 +789,7 @@ pub fn failed_import(rt: *Runtime, reason: Value) Value {
 // (lib/internal/modules/esm/loader.js). A module that cannot be loaded rejects without a job, and
 // any other runs its job, __dynamic_import_start, one job after the call.
 //
-pub fn dynamic_import_with(rt: *Runtime, imported: u64, specifier: Value, attributes: Value) Thrown!Value {
-    if (imported == missing_module) {
-        var message: errors.MessageText = .empty;
-        defer message.deinit(runtime_state.system_allocator(rt));
-        errors.append_text(rt, &message, "Cannot find module '");
-        if (value_module.is_string(specifier)) {
-            errors.append_string(rt, &message, specifier);
-        }
-        errors.append_text(rt, &message, "'");
-        return failed_import(rt, errors.create_error(rt, .type_error, message.items));
-    }
+pub fn dynamic_import_with(rt: *Runtime, imported: u64, attributes: Value) Thrown!Value {
     const index = import_attributes.instance_of(rt, imported, attributes) catch {
         return failed_import(rt, promise.take_exception(rt));
     };
@@ -783,8 +797,7 @@ pub fn dynamic_import_with(rt: *Runtime, imported: u64, specifier: Value, attrib
         return failed_import(rt, promise.take_exception(rt));
     };
     if (info_of(rt, index).flags & program_info.module_flags_failed_load != 0) {
-        __fail_module(rt, index);
-        return failed_import(rt, record_of(rt, index).evaluation_error);
+        return failed_import(rt, failure_reason(rt, index));
     }
     const result = promise.create_intrinsic_promise(rt);
     // The module is evaluated in a job after the code that called import(), as node's loader
@@ -859,7 +872,8 @@ pub fn __dynamic_import_start(rt: *Runtime, callee: Value, this: Value, argument
     const index = __module_index_of(callee);
     const result = function.function_of(callee).slots[1];
     if (is_failed(info_of(rt, index))) {
-        __fail_module(rt, index);
+        settle_import_later(rt, result, failure_reason(rt, index), true, import_settle_jobs);
+        return undefined_value;
     }
     const record = record_of(rt, index);
     if (record.evaluation_error == empty_value and record.status != .linked) {
@@ -907,18 +921,15 @@ pub fn settle_import_with(rt: *Runtime, index: u64, result: Value, evaluation: V
 //
 // import.source(): the source phase import of a module, a promise for its source object. No
 // module jsn compiles has one, as node gives none for a JavaScript module, so the promise rejects:
-// with the TypeError import() gives for a specifier that names no compiled-in module, with what
-// node's loader throws for its import attributes, of which a source phase import has none (so a
-// JSON module rejects with ERR_IMPORT_ATTRIBUTE_MISSING), with the
-// error of a module that could not be loaded, or otherwise with node's ERR_SOURCE_PHASE_NOT_DEFINED
-// SyntaxError. A module that loaded but could not be linked rejects with that SyntaxError too,
-// since a source phase import does not link the module. The module is never evaluated.
+// with what node's loader throws for its import attributes, of which a source phase import has none
+// (so a JSON module rejects with ERR_IMPORT_ATTRIBUTE_MISSING), with the SyntaxError of a module
+// whose own text is broken, or otherwise with node's ERR_SOURCE_PHASE_NOT_DEFINED
+// SyntaxError. A module that could not be linked rejects with that SyntaxError too, as does one
+// with an import that failed, since a source phase import neither links the module nor loads what
+// it imports. The module is never evaluated.
 //
-pub fn dynamic_import_source(rt: *Runtime, imported: u64, specifier: Value) Thrown!Value {
+pub fn dynamic_import_source(rt: *Runtime, imported: u64) Thrown!Value {
     const attributes = array.create_array(rt, 0);
-    if (imported == missing_module) {
-        return dynamic_import_with(rt, imported, specifier, attributes);
-    }
     const index = import_attributes.instance_of(rt, imported, attributes) catch {
         return failed_import(rt, promise.take_exception(rt));
     };
@@ -926,9 +937,8 @@ pub fn dynamic_import_source(rt: *Runtime, imported: u64, specifier: Value) Thro
         return failed_import(rt, promise.take_exception(rt));
     };
     const module = info_of(rt, index);
-    if (module.flags & program_info.module_flags_failed_load != 0) {
-        __fail_module(rt, index);
-        return failed_import(rt, record_of(rt, index).evaluation_error);
+    if (is_broken(module)) {
+        return failed_import(rt, failure_reason(rt, index));
     }
     const gpa = runtime_state.system_allocator(rt);
     var message: std.ArrayList(u8) = .empty;
@@ -1110,7 +1120,7 @@ pub fn import_meta_of(rt: *Runtime, index: u64) Value {
     }
     var url: std.ArrayList(u8) = .empty;
     defer url.deinit(gpa);
-    append_file_url(rt, &url, program_info.path_of(info_of(rt, index)));
+    append_file_url(rt, &url, path);
     const url_value = string.string_from_wtf8(rt, url.items);
     const resolve_key = define.key_of(rt, "resolve");
     const resolve = define.create_function(rt, import_meta_resolve, resolve_key, 1);
@@ -1251,10 +1261,14 @@ pub fn remove_dot_segments(rt: *Runtime, output: *std.ArrayList(u8), path: []con
 //
 // Appends the file URL of a path: `file://`, a slash before a drive letter, forward slashes,
 // and percent escapes for bytes outside the characters URLs keep as they are. A path that starts
-// with `//` has its server there already.
+// with `//` has its server there already. The path of a module from a data: URL is that URL.
 //
 pub fn append_file_url(rt: *Runtime, url: *std.ArrayList(u8), path: []const u8) void {
     const gpa = runtime_state.system_allocator(rt);
+    if (data_url.is_data_url(path)) {
+        url.appendSlice(gpa, path) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+        return;
+    }
     const kept = "-._~!$&'()*+,;=:@/";
     url.appendSlice(gpa, if (std.mem.startsWith(u8, path, "//")) "file:" else "file://") catch {
         runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");

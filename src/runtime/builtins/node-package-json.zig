@@ -1,36 +1,36 @@
 //
-// Implements module.findPackageJSON in Zig: node v26.15.0's findPackageJSON from
+// Implements node v26.15.0's module resolution for a running program in Zig: findPackageJSON from
 // lib/internal/modules/package_json_reader.js, with the parts of
-// lib/internal/modules/esm/resolve.js it calls (defaultResolve, moduleResolve,
+// lib/internal/modules/esm/resolve.js that find a file (defaultResolve, moduleResolve,
 // finalizeResolution, packageResolve and legacyMainResolve) and what node's C++ does for
 // them in src/node_modules.cc (reading, parsing and caching package.json files, finding the
 // nearest parent package.json and the package scope config) and src/node_file.cc
-// (internalModuleStat and legacyMainResolve) done natively. URLs are parsed and
+// (internalModuleStat and legacyMainResolve) done natively. node-esm-resolve.zig resolves a
+// package's "exports" and "imports", and node-cjs-resolve.zig is the CommonJS loader's
+// resolution. URLs are parsed and
 // serialised by jsn's URL parser (node-url-parser.zig), as node's C++ uses ada and its
 // JavaScript uses URL objects backed by it, and file paths and file URLs are converted
 // by node-url.zig's fileURLToPath and pathToFileURL. Files are read and checked through
 // platform.zig.
 //
+// The modules compiled into the program count as files where they were when it was compiled
+// (compiled_stat), so a program finds them wherever it runs, and a package.json compiled in is
+// read from the program (compiled_package_json).
+//
 // The departures from node, each noted where it happens and in docs/node-modules.md:
 //
-// - An error from a relative or absolute specifier that resolves to no file gets no
-//   "Did you mean to import ...?" hint: node finds the hint with its CommonJS loader's
-//   file resolution, which jsn does not have at run time, since every require is linked
-//   when the program is compiled.
-// - defaultResolve's format, which findPackageJSON never reads, is not worked out.
+// - defaultResolve's format, which nothing here reads, is not worked out.
 // - legacyMainResolve does not emit DEP0151's DeprecationWarning, which jsn leaves out
 //   as it leaves out every deprecation.
-// - The resolution of a package's "exports" field, reachable only for an empty specifier
-//   when a node_modules directory above the base holds a package.json with "exports",
-//   throws ERR_NOT_IMPLEMENTED.
 // - realpath is the system's, not node's JavaScript fs.realpathSync, which gives the same
 //   path.
 // - node aborts when a package's scope config is looked up for a file URL with a host on
 //   Linux and macOS; jsn throws the ERR_INVALID_URL node throws for other URLs it cannot
 //   turn into a path there.
 //
-// node:module's evaluation in node-modules.zig makes the function with
-// make_find_package_json.
+// node:module's evaluation in node-modules.zig makes findPackageJSON with
+// make_find_package_json, and module-resolution.zig calls the rest for import(),
+// import.meta.resolve and require.
 //
 
 const std = @import("std");
@@ -39,12 +39,19 @@ const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
+const esm_resolve = @import("node-esm-resolve.zig");
+const cjs_resolve = @import("node-cjs-resolve.zig");
+const json = @import("json.zig");
+const module_records = @import("../module-records.zig");
+const node_commonjs = @import("node-commonjs.zig");
 const node_fs = @import("node-fs.zig");
+const node_path = @import("node-path.zig");
 const node_shared = @import("node-shared.zig");
 const node_url = @import("node-url.zig");
 const object = @import("../object.zig");
 const parser = @import("node-url-parser.zig");
 const platform_module = @import("../platform.zig");
+const program_info = @import("../program-info.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
 const value_module = @import("../value.zig");
@@ -63,17 +70,11 @@ const undefined_value = value_module.undefined_value;
 
 //
 // What findPackageJSON reads from node:module's dependencies: node:internal/errors'
-// validators and error classes and node:path's platform functions.
+// validators and its codes object, which holds node's error classes.
 //
 pub const Dependencies = struct {
     validate_string: Value,
-    missing_args: Value,
-    invalid_arg_type: Value,
-    invalid_module_specifier: Value,
-    module_not_found: Value,
-    unsupported_dir_import: Value,
-    unsupported_resolve_request: Value,
-    dirname: Value,
+    codes: Value,
 };
 
 //
@@ -85,17 +86,8 @@ pub const Dependencies = struct {
 // findPackageJSON reads only the path, so the path stands for the config here.
 //
 pub fn make_find_package_json(rt: *Runtime, dependencies: Dependencies) Thrown!Value {
-    const state = node_shared.make_state(rt);
+    const state = try make_resolver_state(rt, dependencies.codes);
     node_shared.state_set(rt, state, "validateString", dependencies.validate_string);
-    node_shared.state_set(rt, state, "ERR_MISSING_ARGS", dependencies.missing_args);
-    node_shared.state_set(rt, state, "ERR_INVALID_ARG_TYPE", dependencies.invalid_arg_type);
-    node_shared.state_set(rt, state, "ERR_INVALID_MODULE_SPECIFIER", dependencies.invalid_module_specifier);
-    node_shared.state_set(rt, state, "ERR_MODULE_NOT_FOUND", dependencies.module_not_found);
-    node_shared.state_set(rt, state, "ERR_UNSUPPORTED_DIR_IMPORT", dependencies.unsupported_dir_import);
-    node_shared.state_set(rt, state, "ERR_UNSUPPORTED_RESOLVE_REQUEST", dependencies.unsupported_resolve_request);
-    node_shared.state_set(rt, state, "dirname", dependencies.dirname);
-    node_shared.state_set(rt, state, "packageConfigs", try node_shared.make_map(rt));
-    node_shared.state_set(rt, state, "directoryToParentPackageJSONPathCache", try node_shared.make_map(rt));
     const made = define.create_function(
         rt,
         find_package_json,
@@ -105,6 +97,20 @@ pub fn make_find_package_json(rt: *Runtime, dependencies: Dependencies) Thrown!V
     define.slots_of(made)[0] = state;
     assert(object.is_callable(made));
     return made;
+}
+
+//
+// Makes the state the resolution functions here, in node-esm-resolve.zig and in
+// node-cjs-resolve.zig take: `codes`, node:internal/errors' error classes, the caches
+// make_find_package_json describes and the CommonJS loader's Module._pathCache.
+//
+pub fn make_resolver_state(rt: *Runtime, codes: Value) Thrown!Value {
+    const state = node_shared.make_state(rt);
+    node_shared.state_set(rt, state, "codes", codes);
+    node_shared.state_set(rt, state, "packageConfigs", try node_shared.make_map(rt));
+    node_shared.state_set(rt, state, "directoryToParentPackageJSONPathCache", try node_shared.make_map(rt));
+    node_shared.state_set(rt, state, "pathCache", try node_shared.make_map(rt));
+    return state;
 }
 
 //
@@ -153,12 +159,11 @@ pub fn is_separator(rt: *Runtime, byte: u8) bool {
 }
 
 //
-// Throws a new error of the coded error class held in the state under `name`, made with
-// `arguments`.
+// Throws a new error of the coded error class `name`, made with `arguments`.
 //
 pub fn throw_coded(rt: *Runtime, state: Value, name: []const u8, arguments: []const Value) Thrown {
-    const constructor = try node_shared.state_get(rt, state, name);
-    return node_shared.throw_node_error(rt, constructor, arguments);
+    const codes = try node_shared.state_get(rt, state, "codes");
+    return node_shared.throw_node_error(rt, try node_shared.property(rt, codes, name), arguments);
 }
 
 //
@@ -276,13 +281,9 @@ pub fn file_url_value_to_path(rt: *Runtime, state: Value, value: Value) Thrown![
 // pathToFileURL(path): the href of the file URL of `path`, made absolute against the
 // working directory, owned by the caller.
 //
-pub fn path_to_file_url(rt: *Runtime, path: []const u8) []u8 {
-    const allocator = allocator_of(rt);
-    const windows = is_windows(rt);
-    const resolved = node_url.resolve_file_path(rt, if (path.len == 0) "." else path, windows);
-    defer allocator.free(resolved);
-    var url = node_url.file_url_of_path(rt, resolved, windows);
-    defer url.deinit(allocator);
+pub fn path_to_file_url(rt: *Runtime, state: Value, path: []const u8) Thrown![]u8 {
+    var url = try node_url.url_of_file_path(rt, try node_shared.state_get(rt, state, "codes"), text_value(rt, path), is_windows(rt));
+    defer url.deinit(allocator_of(rt));
     return href_of(rt, &url);
 }
 
@@ -355,7 +356,7 @@ pub fn find_package_json(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         const base_text = utf8_of(rt, base);
         defer allocator.free(base_text);
         if (is_absolute(rt, base_text)) {
-            parent_text = path_to_file_url(rt, base_text);
+            parent_text = try path_to_file_url(rt, state, base_text);
         } else {
             parent_text = try new_url(rt, base_text, null);
         }
@@ -376,7 +377,7 @@ pub fn find_package_json(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const parent_string = try conversions.to_string(rt, parent_value);
     const parent_href = utf8_of(rt, parent_string);
     defer allocator.free(parent_href);
-    const resolved_target = default_resolve(rt, state, specifier_text, parent_href) catch |failure| {
+    const resolved_target = default_resolve(rt, state, specifier_text, parent_href, &esm_resolve.import_conditions) catch |failure| {
         const thrown = rt.pending_exception;
         if (!value_module.is_object(thrown)) {
             return failure;
@@ -516,9 +517,9 @@ pub fn get_package_json_url(
     const scope = try get_package_scope_config(rt, state, base_text);
     defer scope.deinit(allocator);
     if (scope.exists) {
-        if (scope.has_exports and scope.name != null and std.mem.eql(u8, scope.name.?, name.name)) {
+        if (scope.exports != null and scope.name != null and std.mem.eql(u8, scope.name.?, name.name)) {
             const path = allocator.dupe(u8, scope.path) catch out_of_memory(rt);
-            return .{ .url = path_to_file_url(rt, path), .path = path, .subpath = name.subpath };
+            return .{ .url = try path_to_file_url(rt, state, path), .path = path, .subpath = name.subpath };
         }
     }
     const first = std.mem.concat(allocator, u8, &.{ "./node_modules/", name.name, "/package.json" }) catch out_of_memory(rt);
@@ -569,6 +570,9 @@ pub fn get_package_json_url(
 // and a negative error code when the path cannot be read, following symbolic links.
 //
 pub fn internal_module_stat(rt: *Runtime, path: []const u8) i32 {
+    if (compiled_stat(rt, path)) |status| {
+        return status;
+    }
     var status: platform_module.FileStat = undefined;
     const result = platform_module.file_stat_path(&rt.platform, path, true, &status);
     if (result != 0) {
@@ -581,6 +585,85 @@ pub fn internal_module_stat(rt: *Runtime, path: []const u8) i32 {
 }
 
 //
+// What internalModuleStat gives for `path` from the modules compiled into the program: 0 for the
+// path of one, 1 for a folder one is in, or null when no module's path starts with it.
+//
+pub fn compiled_stat(rt: *Runtime, path: []const u8) ?i32 {
+    const program = rt.program orelse return null;
+    for (program_info.modules_of(program)) |*module| {
+        const module_path = program_info.path_of(module);
+        if (path.len == 0 or module_path.len < path.len or !is_same_path(rt, module_path[0..path.len], path)) {
+            continue;
+        }
+        if (module_path.len == path.len) {
+            return 0;
+        }
+        if (module_path[path.len] == '/' or path[path.len - 1] == '/') {
+            return 1;
+        }
+    }
+    return null;
+}
+
+//
+// Returns whether `module_path`, a path as the compiler writes it, with a `/` between folders on
+// every system, is the native path `path`.
+//
+pub fn is_same_path(rt: *Runtime, module_path: []const u8, path: []const u8) bool {
+    if (!is_windows(rt)) {
+        return std.mem.eql(u8, module_path, path);
+    }
+    for (module_path, path) |left, right| {
+        if (left != (if (right == '\\') '/' else right)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+//
+// Returns the index of the module compiled from the file at the native path `path`, or
+// missing_module.
+//
+pub fn compiled_index(rt: *Runtime, path: []const u8) u64 {
+    if (!is_windows(rt)) {
+        return module_records.__index_of_exact_path(rt, path);
+    }
+    const allocator = allocator_of(rt);
+    const slashed = allocator.dupe(u8, path) catch out_of_memory(rt);
+    defer allocator.free(slashed);
+    std.mem.replaceScalar(u8, slashed, '\\', '/');
+    return module_records.__index_of_exact_path(rt, slashed);
+}
+
+//
+// Appends to `out` the text of the package.json at `path` when it is compiled into the program as
+// a JSON module, from the module's value, and returns whether it is.
+//
+pub fn compiled_package_json(rt: *Runtime, path: []const u8, out: *ArrayList(u8)) Thrown!bool {
+    if (rt.program == null) {
+        return false;
+    }
+    const index = compiled_index(rt, path);
+    if (index == module_records.missing_module or module_records.is_failed(module_records.info_of(rt, index))) {
+        return false;
+    }
+    if (module_records.record_of(rt, index).status != .evaluated) {
+        _ = module_records.evaluate(rt, index);
+    }
+    const value = try node_shared.property(rt, module_records.namespace_of(rt, index), "default");
+    const text = try node_shared.call_primordial(rt, json.stringify, undefined_value, &.{value});
+    if (!value_module.is_string(text)) {
+        return false;
+    }
+    const allocator = allocator_of(rt);
+    const bytes = utf8_of(rt, text);
+    defer allocator.free(bytes);
+    out.appendSlice(allocator, bytes) catch out_of_memory(rt);
+    return true;
+}
+
+//
 // A package.json as node's PackageConfig::Serialize and the JavaScript deserialisation give
 // it to the resolver: whether it exists, the path of the file, and the fields the resolver
 // reads. The texts are owned.
@@ -590,10 +673,17 @@ pub const PackageScope = struct {
     path: []u8,
     name: ?[]u8,
     main: ?[]u8,
-    has_exports: bool,
+
+    //
+    // The text of "exports" and of "imports", as esm_resolve.map_value reads it.
+    //
+    exports: ?[]u8,
+    imports: ?[]u8,
 
     pub fn deinit(self: *const PackageScope, allocator: Allocator) void {
         allocator.free(self.path);
+        if (self.exports) |text| allocator.free(text);
+        if (self.imports) |text| allocator.free(text);
         if (self.name) |text| allocator.free(text);
         if (self.main) |text| allocator.free(text);
     }
@@ -607,6 +697,7 @@ pub const PackageScope = struct {
 pub fn scope_of_serialized(rt: *Runtime, serialized: Value) Thrown!PackageScope {
     const name = try node_shared.array_at(rt, serialized, 0);
     const main = try node_shared.array_at(rt, serialized, 1);
+    const imports = try node_shared.array_at(rt, serialized, 3);
     const exports = try node_shared.array_at(rt, serialized, 4);
     const file_path = try node_shared.array_at(rt, serialized, 5);
     return .{
@@ -617,7 +708,8 @@ pub fn scope_of_serialized(rt: *Runtime, serialized: Value) Thrown!PackageScope 
         // exports is defined as a lazy getter whenever it is not null, and reads back as
         // undefined when the config holds none, so `exports != null` is whether it holds
         // one.
-        .has_exports = value_module.is_string(exports),
+        .exports = if (value_module.is_string(exports)) utf8_of(rt, exports) else null,
+        .imports = if (value_module.is_string(imports)) utf8_of(rt, imports) else null,
     };
 }
 
@@ -677,7 +769,7 @@ pub fn get_package_scope_config(rt: *Runtime, state: Value, resolved: []const u8
         }
     }
     const path = native_file_url_to_path(rt, &package_json_url) orelse unreachable;
-    return .{ .exists = false, .path = path, .name = null, .main = null, .has_exports = false };
+    return .{ .exists = false, .path = path, .name = null, .main = null, .exports = null, .imports = null };
 }
 
 //
@@ -722,7 +814,7 @@ pub fn get_package_json(rt: *Runtime, state: Value, path: []const u8, context: ?
     }
     var contents: ArrayList(u8) = .empty;
     defer contents.deinit(allocator);
-    const read_error = read_file(rt, path, &contents);
+    const read_error = if (try compiled_package_json(rt, path, &contents)) 0 else read_file(rt, path, &contents);
     if (read_error != 0) {
         const name = error_name(rt, read_error);
         if (!std.mem.eql(u8, name, "ENOENT") and !std.mem.eql(u8, name, "ENOTDIR") and !std.mem.eql(u8, name, "EISDIR")) {
@@ -1027,7 +1119,7 @@ pub fn raw_value_of(text: []const u8, start: usize, end: usize) []const u8 {
 pub fn get_nearest_parent_package_json(rt: *Runtime, state: Value, check_path: []const u8) Thrown!Value {
     const allocator = allocator_of(rt);
     const cache = try node_shared.state_get(rt, state, "directoryToParentPackageJSONPathCache");
-    const key_text = try traversal_start_directory(rt, state, check_path);
+    const key_text = traversal_start_directory(rt, check_path);
     defer allocator.free(key_text);
     const key = text_value(rt, key_text);
     var found_path = try node_shared.call_map(rt, cache, "get", &.{key});
@@ -1057,15 +1149,12 @@ pub fn get_nearest_parent_package_json(rt: *Runtime, state: Value, check_path: [
 // getTraversalStartDirectory(checkPath): the path without its trailing separator when it
 // has one, and its dirname otherwise. Owned by the caller.
 //
-pub fn traversal_start_directory(rt: *Runtime, state: Value, check_path: []const u8) Thrown![]u8 {
+pub fn traversal_start_directory(rt: *Runtime, check_path: []const u8) []u8 {
     const allocator = allocator_of(rt);
     if (check_path.len > 0 and is_separator(rt, check_path[check_path.len - 1])) {
         return allocator.dupe(u8, check_path[0 .. check_path.len - 1]) catch out_of_memory(rt);
     }
-    const dirname = try node_shared.state_get(rt, state, "dirname");
-    const result = try function.call(rt, dirname, undefined_value, &.{text_value(rt, check_path)});
-    assert(value_module.is_string(result));
-    return utf8_of(rt, result);
+    return allocator.dupe(u8, dirname(rt, check_path) orelse check_path) catch out_of_memory(rt);
 }
 
 //
@@ -1239,14 +1328,18 @@ pub fn is_relative_specifier(specifier: []const u8) bool {
 }
 
 //
-// defaultResolve(specifier, { parentURL }) from resolve.js, for findPackageJSON's string
-// parent URL: a data: URL resolves to itself and a node: specifier to the specifier; any
+// defaultResolve(specifier, { parentURL, conditions }) from resolve.js, for a string parent URL:
+// a data: URL resolves to itself and a node: specifier to the specifier; any
 // other goes through moduleResolve. Returns the resolved URL's href, owned by the caller.
-// node's conditions are only read when a package's "exports" are resolved, which jsn does
-// not do (see package_resolve), and --preserve-symlinks is never set, so symbolic links are
-// followed.
+// --preserve-symlinks is never set, so symbolic links are followed.
 //
-pub fn default_resolve(rt: *Runtime, state: Value, specifier: []const u8, parent_url: []const u8) Thrown![]u8 {
+pub fn default_resolve(
+    rt: *Runtime,
+    state: Value,
+    specifier: []const u8,
+    parent_url: []const u8,
+    conditions: []const []const u8,
+) Thrown![]u8 {
     const allocator = allocator_of(rt);
     var parsed: ?parser.Url = null;
     defer if (parsed) |*held| held.deinit(allocator);
@@ -1276,10 +1369,7 @@ pub fn default_resolve(rt: *Runtime, state: Value, specifier: []const u8, parent
             return allocator.dupe(u8, specifier) catch out_of_memory(rt);
         }
     }
-    return module_resolve(rt, state, specifier, parent_url) catch |failure| {
-        // Hint at the CommonJS module node's resolver would have found: left out, as the
-        // top of this file says, after the same conversion of a file: specifier, which can
-        // throw.
+    return module_resolve(rt, state, specifier, parent_url, conditions) catch |failure| {
         const thrown = rt.pending_exception;
         if (value_module.is_object(thrown)) {
             const code = node_shared.property(rt, thrown, "code") catch return failure;
@@ -1288,12 +1378,21 @@ pub fn default_resolve(rt: *Runtime, state: Value, specifier: []const u8, parent
                 (string.equals_latin1(rt, code, "ERR_MODULE_NOT_FOUND") or
                     string.equals_latin1(rt, code, "ERR_UNSUPPORTED_DIR_IMPORT")))
             {
+                var arena: std.heap.ArenaAllocator = .init(allocator);
+                defer arena.deinit();
+                const resolver: esm_resolve.Resolver = .{
+                    .rt = rt,
+                    .state = state,
+                    .arena = arena.allocator(),
+                    .conditions = &esm_resolve.require_conditions,
+                };
+                var hinted = specifier;
                 if (std.mem.startsWith(u8, specifier, "file://")) {
                     _ = take_exception(rt);
-                    const converted = try file_url_to_path(rt, state, specifier);
-                    allocator.free(converted);
+                    hinted = cjs_resolve.keep(&resolver, try file_url_to_path(rt, state, specifier));
                     rt.pending_exception = thrown;
                 }
+                try cjs_resolve.decorate_with_commonjs_hint(&resolver, hinted, parent_url);
             }
         }
         return failure;
@@ -1306,7 +1405,13 @@ pub fn default_resolve(rt: *Runtime, state: Value, specifier: []const u8, parent
 // as it is, and anything else goes to packageResolve; a file: result is finalised.
 // Returns the href, owned by the caller.
 //
-pub fn module_resolve(rt: *Runtime, state: Value, specifier: []const u8, base: []const u8) Thrown![]u8 {
+pub fn module_resolve(
+    rt: *Runtime,
+    state: Value,
+    specifier: []const u8,
+    base: []const u8,
+    conditions: []const []const u8,
+) Thrown![]u8 {
     const allocator = allocator_of(rt);
     const colon = std.mem.indexOfScalar(u8, base, ':');
     const protocol = if (colon) |index| base[0 .. index + 1] else "";
@@ -1318,9 +1423,15 @@ pub fn module_resolve(rt: *Runtime, state: Value, specifier: []const u8, base: [
             return throw_unsupported_resolve_request(rt, state, specifier, base, cause);
         };
     } else if (std.mem.eql(u8, protocol, "file:") and specifier.len > 0 and specifier[0] == '#') {
-        // packageImportsResolve: findPackageJSON sends every '#' specifier down its bare
-        // path, so this branch is never reached from it.
-        unreachable;
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        defer arena.deinit();
+        const found = try esm_resolve.package_imports_resolve(&.{
+            .rt = rt,
+            .state = state,
+            .arena = arena.allocator(),
+            .conditions = conditions,
+        }, specifier, base);
+        resolved = allocator.dupe(u8, found) catch out_of_memory(rt);
     } else {
         if (parse_url(rt, specifier, null)) |url| {
             var held = url;
@@ -1331,7 +1442,7 @@ pub fn module_resolve(rt: *Runtime, state: Value, specifier: []const u8, base: [
                 const cause = make_invalid_url(rt, specifier, null);
                 return throw_unsupported_resolve_request(rt, state, specifier, base, cause);
             }
-            resolved = try package_resolve(rt, state, specifier, base);
+            resolved = try package_resolve(rt, state, specifier, base, conditions);
         }
     }
     if (!std.mem.startsWith(u8, resolved, "file:")) {
@@ -1352,7 +1463,8 @@ pub fn throw_unsupported_resolve_request(
     base: []const u8,
     cause: Value,
 ) Thrown {
-    const constructor = try node_shared.state_get(rt, state, "ERR_UNSUPPORTED_RESOLVE_REQUEST");
+    const codes = try node_shared.state_get(rt, state, "codes");
+    const constructor = try node_shared.property(rt, codes, "ERR_UNSUPPORTED_RESOLVE_REQUEST");
     const made = try node_shared.make_node_error(rt, constructor, &.{ text_value(rt, specifier), text_value(rt, base) });
     node_shared.define_data(rt, made, "cause", cause, attribute.default_data);
     return runtime_state.throw_value(rt, made);
@@ -1360,12 +1472,14 @@ pub fn throw_unsupported_resolve_request(
 
 //
 // BuiltinModule.canBeRequiredWithoutScheme(specifier): whether `specifier` names a built-in
-// module that can be required without the node: scheme. findPackageJSON only asks it of
-// specifiers that are not URLs and that are empty or start with '.', since the rest are
-// bare and take its own path, and no built-in module's name is empty or starts with '.'.
+// module that can be required without the node: scheme.
 //
 pub fn can_be_required_without_scheme(specifier: []const u8) bool {
-    assert(specifier.len == 0 or specifier[0] == '.');
+    for (node_commonjs.builtin_module_names) |name| {
+        if (std.mem.eql(u8, name, specifier)) {
+            return true;
+        }
+    }
     return false;
 }
 
@@ -1426,7 +1540,7 @@ pub fn finalize_resolution(rt: *Runtime, state: Value, resolved: []const u8, bas
     const separator: []const u8 = if (is_windows(rt)) "\\" else "/";
     const with_slash = std.mem.concat(allocator, u8, &.{ real, if (std.mem.endsWith(u8, path, separator)) "/" else "" }) catch out_of_memory(rt);
     defer allocator.free(with_slash);
-    const href = path_to_file_url(rt, with_slash);
+    const href = try path_to_file_url(rt, state, with_slash);
     defer allocator.free(href);
     var url = parse_url(rt, href, null) orelse unreachable;
     defer url.deinit(allocator);
@@ -1478,6 +1592,10 @@ pub fn base_path_or_base(rt: *Runtime, state: Value, base: []const u8) Thrown!Va
 //
 pub fn real_path(rt: *Runtime, path: []const u8) Thrown![]u8 {
     const allocator = allocator_of(rt);
+    // The path of a compiled module is its file's real path.
+    if (compiled_stat(rt, path) == 0) {
+        return allocator.dupe(u8, path) catch out_of_memory(rt);
+    }
     var buffer = allocator.alloc(u8, 4096) catch out_of_memory(rt);
     defer allocator.free(buffer);
     var length: u32 = 0;
@@ -1499,16 +1617,22 @@ pub fn real_path(rt: *Runtime, path: []const u8) Thrown![]u8 {
 }
 
 //
-// packageResolve(specifier, base, conditions) from resolve.js, for the specifiers
-// findPackageJSON sends here, the empty string and those that start with '.' and are not
-// relative, none of which names a built-in module: finds the
-// package's package.json, then resolves its "exports" when it has them, its main entry for
-// the package itself, or the subpath against the package. No package map is ever enabled
+// packageResolve(specifier, base, conditions) from resolve.js: a built-in module's node: URL,
+// or else finds the package's package.json, then resolves its "exports" when it has them, its main
+// entry for the package itself, or the subpath against the package. No package map is ever enabled
 // in jsn. Returns the href, owned by the caller.
 //
-pub fn package_resolve(rt: *Runtime, state: Value, specifier: []const u8, base: []const u8) Thrown![]u8 {
+pub fn package_resolve(
+    rt: *Runtime,
+    state: Value,
+    specifier: []const u8,
+    base: []const u8,
+    conditions: []const []const u8,
+) Thrown![]u8 {
     const allocator = allocator_of(rt);
-    assert(!can_be_required_without_scheme(specifier));
+    if (can_be_required_without_scheme(specifier)) {
+        return std.mem.concat(allocator, u8, &.{ "node:", specifier }) catch out_of_memory(rt);
+    }
     const location = try get_package_json_url(rt, state, text_value(rt, specifier), specifier, text_value(rt, base));
     defer allocator.free(location.url);
     defer allocator.free(location.path);
@@ -1522,11 +1646,16 @@ pub fn package_resolve(rt: *Runtime, state: Value, specifier: []const u8, base: 
         scope = try scope_of_serialized(rt, config);
     }
     if (scope) |*held| {
-        if (held.has_exports) {
-            // packageExportsResolve is not translated yet.
-            const made = errors.create_error(rt, .@"error", "Resolving a package's \"exports\" in module.findPackageJSON is not implemented in jsn");
-            node_shared.define_data(rt, made, "code", node_shared.text_value(rt, "ERR_NOT_IMPLEMENTED"), attribute.default_data);
-            return runtime_state.throw_value(rt, made);
+        if (held.exports) |text| {
+            var arena: std.heap.ArenaAllocator = .init(allocator);
+            defer arena.deinit();
+            const found = try esm_resolve.package_exports_resolve(&.{
+                .rt = rt,
+                .state = state,
+                .arena = arena.allocator(),
+                .conditions = conditions,
+            }, location.url, location.subpath, try esm_resolve.map_value(rt, text), base);
+            return allocator.dupe(u8, found) catch out_of_memory(rt);
         }
     }
     if (std.mem.eql(u8, location.subpath, ".")) {
@@ -1579,30 +1708,30 @@ pub fn legacy_main_resolve(
     var package_initial_file: ?[]u8 = null;
     defer if (package_initial_file) |held| allocator.free(held);
     if (main) |main_field| {
-        const initial = resolve_path(rt, &.{ package_path, main_field });
+        const initial = try resolve_path(rt, &.{ package_path, main_field });
         package_initial_file = initial;
         for (legacy_main_extensions[0..7], 0..) |extension, index| {
             const file_path = std.mem.concat(allocator, u8, &.{ initial, extension }) catch out_of_memory(rt);
             defer allocator.free(file_path);
             if (internal_module_stat(rt, file_path) == 0) {
-                return main_resolved(rt, package_path, main, index);
+                return main_resolved(rt, state, package_path, main, index);
             }
         }
     }
-    const index_path = resolve_path(rt, &.{ package_path, "./index" });
+    const index_path = try resolve_path(rt, &.{ package_path, "./index" });
     defer allocator.free(index_path);
     for (legacy_main_extensions[7..10], 7..) |extension, index| {
         const file_path = std.mem.concat(allocator, u8, &.{ index_path, extension }) catch out_of_memory(rt);
         defer allocator.free(file_path);
         if (internal_module_stat(rt, file_path) == 0) {
-            return main_resolved(rt, package_path, main, index);
+            return main_resolved(rt, state, package_path, main, index);
         }
     }
     if (package_initial_file == null) {
         package_initial_file = std.mem.concat(allocator, u8, &.{ index_path, ".js" }) catch out_of_memory(rt);
     }
     // THROW_ERR_MODULE_NOT_FOUND from C++: a plain Error with the code, naming the first
-    // path tried and the base's file path. findPackageJSON's base is always a file URL here.
+    // path tried and the base's file path.
     var base_url = parse_url(rt, base, null) orelse {
         const made = errors.create_error(rt, .type_error, "Invalid URL");
         node_shared.define_data(rt, made, "code", node_shared.text_value(rt, "ERR_INVALID_URL"), attribute.default_data);
@@ -1628,7 +1757,7 @@ pub fn legacy_main_resolve(
 // './' with no main field, for indexes up to 6, and nothing for the rest, joined to the
 // extension and resolved against the package directory. Owned by the caller.
 //
-pub fn main_resolved(rt: *Runtime, package_path: []const u8, main: ?[]const u8, index: usize) []u8 {
+pub fn main_resolved(rt: *Runtime, state: Value, package_path: []const u8, main: ?[]const u8, index: usize) Thrown![]u8 {
     const allocator = allocator_of(rt);
     var maybe_main: []const u8 = "";
     if (index <= 6) {
@@ -1636,31 +1765,39 @@ pub fn main_resolved(rt: *Runtime, package_path: []const u8, main: ?[]const u8, 
     }
     const joined = std.mem.concat(allocator, u8, &.{ maybe_main, legacy_main_resolve_extensions[index] }) catch out_of_memory(rt);
     defer allocator.free(joined);
-    const resolved = resolve_path(rt, &.{ package_path, joined });
+    const resolved = try resolve_path(rt, &.{ package_path, joined });
     defer allocator.free(resolved);
-    return path_to_file_url(rt, resolved);
+    return path_to_file_url(rt, state, resolved);
 }
 
 //
 // path.resolve(...parts) for the running system, owned by the caller.
 //
-pub fn resolve_path(rt: *Runtime, parts: []const []const u8) []u8 {
-    const allocator = allocator_of(rt);
-    const windows = is_windows(rt);
-    var joined: ArrayList(u8) = .empty;
-    defer joined.deinit(allocator);
-    for (parts) |part| {
-        if (part.len == 0) {
-            continue;
-        }
-        if (node_url.is_absolute_path(part, windows)) {
-            joined.clearRetainingCapacity();
-        } else if (joined.items.len > 0) {
-            joined.append(allocator, if (windows) '\\' else '/') catch out_of_memory(rt);
-        }
-        joined.appendSlice(allocator, part) catch out_of_memory(rt);
+pub fn resolve_path(rt: *Runtime, parts: []const []const u8) Thrown![]u8 {
+    var values: [4]Value = undefined;
+    for (parts, 0..) |part, index| {
+        values[index] = text_value(rt, part);
     }
-    return node_url.resolve_file_path(rt, if (joined.items.len == 0) "." else joined.items, windows);
+    const arguments = values[0..parts.len];
+    const resolved = if (is_windows(rt))
+        try node_path.resolve_win32(rt, arguments)
+    else
+        try node_path.resolve_posix(rt, arguments);
+    return utf8_of(rt, resolved);
+}
+
+//
+// The folder `path` is in on the running system, or null for a root and a name alone.
+//
+pub fn dirname(rt: *Runtime, path: []const u8) ?[]const u8 {
+    return if (is_windows(rt)) std.fs.path.dirnameWindows(path) else std.fs.path.dirnamePosix(path);
+}
+
+//
+// The last part of `path` on the running system.
+//
+pub fn basename(rt: *Runtime, path: []const u8) []const u8 {
+    return if (is_windows(rt)) std.fs.path.basenameWindows(path) else std.fs.path.basenamePosix(path);
 }
 
 test {

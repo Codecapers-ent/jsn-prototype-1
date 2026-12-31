@@ -5,9 +5,9 @@
 # checkout on Windows, and checks each entry module there against node v26, live: a module reached
 # through a link and through its own path is one module, named by its own path, whether an import, a
 # require or a specifier worked out as the program runs names it, and so is an entry module that is
-# itself a link. A file named by its absolute path and by a relative one is one module too. Git Bash
-# on Windows makes copies in place of links unless it is asked for the system's own links, and where
-# those are not allowed node and jsn both have a module for each copy.
+# itself a link. A file named by its absolute path, by a file: URL and by a relative path is one module
+# too. Git Bash on Windows makes copies in place of links unless it is asked for the system's own
+# links, and where those are not allowed node and jsn both have a module for each copy.
 #
 
 set -euo pipefail
@@ -65,7 +65,9 @@ windows_folder=$(pwd -W 2>/dev/null || pwd)
 cat > absolute.js <<END
 import * as relative from "./real/counter.js"
 import * as absolute from "${windows_folder#[A-Za-z]:}/real/counter.js"
+import * as url from "file:///${windows_folder#/}/real/counter.js"
 console.log(\`one module through an absolute path: \${relative === absolute}\`)
+console.log(\`one module through a file: URL: \${relative === url}\`)
 END
 
 failure_count=0

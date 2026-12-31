@@ -76,9 +76,10 @@ pub fn is_declaration_word(token: *const Token) bool {
 pub fn parse_ambient_declaration(gpa: Allocator, parser: *Parser) ParseError!bool {
     assert(is_contextual_word(&parser.current, "declare"));
 
+    const start = parser.current.start;
     try parser_module.advance(gpa, parser);
     const declares_value = try parse_ambient_element(gpa, parser);
-    assert(parser.previous_end > 0);
+    try parser_module.note_erased(gpa, parser, start);
     return declares_value;
 }
 

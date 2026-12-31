@@ -23,12 +23,9 @@ These are not faults, so they are left out: what jsn leaves out on purpose, whic
 
 ## Compiler and modules
 
-- **An `import()` of a missing file:** one named by a string rejects with a `TypeError` with no code, as does one of a module whose static import is missing, where node gives an `Error` with the code `ERR_MODULE_NOT_FOUND`. [runtime-abi.md](docs/runtime-abi.md#modules-that-cannot-run)
-- **Repeated `import()` of a broken module:** each one rejects with the same error object, where node makes a new error each time for a module that failed to load or link. [runtime-abi.md](docs/runtime-abi.md#modules-that-cannot-run)
-- **`import.source()` of a module whose own import is broken:** it rejects with that import's error, where node gives `ERR_SOURCE_PHASE_NOT_DEFINED`. [runtime-abi.md](docs/runtime-abi.md#importsource)
 - **A `type` worked out as the program runs:** for a TypeScript module that no import names under that type, `import()` gives an `EvalError`, where node loads it. [import-attributes.md](docs/import-attributes.md#departures-from-node)
-- **CommonJS named exports:** an export node finds in a few more forms, such as `module.exports = require("./other.js")`, can't be imported by name, so the compile fails. [module-formats.md](docs/module-formats.md#import-of-a-commonjs-module)
-- **`file:` and `data:` specifiers:** an import can't name a file by URL. [module-formats.md](docs/module-formats.md#what-jsn-cannot-do)
+- **A query or fragment in a specifier:** `./a.js?1` and `./a.js?2` are one module, where node has a module for each URL, with its own `import.meta.url`. [module-formats.md](docs/module-formats.md#what-jsn-cannot-do)
+- **A static import of a file with an unknown extension:** `import "./notes.txt"` compiles the file as JavaScript, where node gives `ERR_UNKNOWN_FILE_EXTENSION`. A computed `import()` gives node's error. [module-formats.md](docs/module-formats.md#deciding-a-files-format)
 - **`import.meta.resolve`:** a package name throws, where node resolves it through `node_modules`. [module-formats.md](docs/module-formats.md#what-jsn-cannot-do)
 - **`require.resolve`:** its `paths` option is not supported. [module-formats.md](docs/module-formats.md#what-jsn-cannot-do)
 - **Computed `require`:** it reads no `package.json`, so it misses a compiled module that is reached through a package's `"exports"` or `"main"`. [module-formats.md](docs/module-formats.md#import-and-computed-specifiers)
@@ -212,7 +209,6 @@ These come from jsn's own SQL engine, which the real SQLite is to replace.
 - **`path.resolve("C:file")` on Windows:** uses the drive's root, where node uses the drive's own current folder. [node-modules.md](docs/node-modules.md#nodepath)
 - **International domain names:** some characters, such as ligatures, can give another label than node's. [url.md](docs/url.md#domains)
 - **`URLPattern`:** a regular expression node refuses can fail with the engine's error instead of node's. [url.md](docs/url.md#what-is-left-out)
-- **`module.findPackageJSON`:** gives no "Did you mean to import" hint, and throws `ERR_NOT_IMPLEMENTED` for an empty specifier that reaches a package with `"exports"`. [node-modules.md](docs/node-modules.md)
 - **`node:trace_events`:** an enabled category records nothing and writes no file. [node-modules.md](docs/node-modules.md)
 - **`async_hooks` callbacks that throw:** the error is dropped, where node ends the program. [async-hooks.md](docs/async-hooks.md#differences-from-node)
 - **`async_hooks` for other modules:** files, sockets and other handles get no async ids and no notifications. [async-hooks.md](docs/async-hooks.md#differences-from-node)

@@ -1,0 +1,10 @@
+{
+  "name": "computed-packages",
+  "type": "module",
+  "exports": { "./own": "./own.js" },
+  "imports": {
+    "#inside": "./own.js",
+    "#lib/*": "./lib/*.js",
+    "#toolbox": { "require": null, "default": "toolbox" }
+  }
+}

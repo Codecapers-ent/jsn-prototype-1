@@ -358,13 +358,13 @@ test "validate_attributes throws node's import attribute errors" {
     try import_attributes.load_module(rt, json_index, json, .evaluation);
 
     // import() rejects with what reading the options throws, before the specifier is looked up.
-    const rejected = try module_records.dynamic_import(rt, module_records.missing_module, test_runtime.text(rt, "./x.js"), test_runtime.number(1));
+    const rejected = try module_records.dynamic_import(rt, json_index, test_runtime.number(1));
     const state = promise.promise_of(rejected);
     try testing.expectEqual(@import("object-layout.zig").promise_state.rejected, state.state);
     state.is_handled = 1;
     promise.untrack_rejection(rt, rejected);
     try test_runtime.expect_text(rt, thrown_message(rt, .{ .thrown = state.result }), import_attributes.non_object_argument_message);
-    const source_rejected = try module_records.dynamic_import_source(rt, json_index + 0, test_runtime.text(rt, "./data.json"));
+    const source_rejected = try module_records.dynamic_import_source(rt, json_index);
     promise.promise_of(source_rejected).is_handled = 1;
     try testing.expect(promise.run_jobs(rt) == null);
 

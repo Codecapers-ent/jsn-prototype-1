@@ -303,9 +303,9 @@ fn rejection_message(rt: *runtime_state.Runtime, rejected: value_module.Value) t
 
 //
 // Checks a module that cannot run has nothing to instantiate, that evaluating it rejects with a
-// SyntaxError or TypeError of its message, the same promise every time, and that import.source()
-// of it gives that error for a module that failed to load, and node's
-// ERR_SOURCE_PHASE_NOT_DEFINED SyntaxError for a module that failed to link or any other one.
+// new SyntaxError of its message every time, and that import.source() of it gives that error for a
+// module whose own text is broken, and node's ERR_SOURCE_PHASE_NOT_DEFINED SyntaxError for a module
+// that failed to link, one with a broken import or any other one.
 //
 test "a module that cannot run rejects every evaluation and source phase import with its error" {
     var host: test_runtime.TestRuntime = undefined;
@@ -323,7 +323,7 @@ test "a module that cannot run rejects every evaluation and source phase import 
         },
         .modules = .{
             failed_module("/work/broken.js", program_info.module_flag_failed_syntax, "broken.js:2:3: bad"),
-            failed_module("/work/gone.js", program_info.module_flag_failed_resolution, "gone.js:1:8: missing"),
+            failed_module("/work/gone.js", program_info.module_flag_failed_syntax | program_info.module_flag_failed_import, "gone.js:1:8: bad"),
             failed_module("/work/a b.js", program_info.module_flag_failed_link, "a b.js:1:10: unlinked"),
         },
     };
@@ -338,21 +338,24 @@ test "a module that cannot run rejects every evaluation and source phase import 
     try module_records.link_modules(rt);
 
     const first = module_records.evaluate(rt, 0);
-    try testing.expectEqual(first, module_records.evaluate(rt, 0));
+    const second = module_records.evaluate(rt, 0);
     try test_runtime.expect_text(rt, rejection_message(rt, first), "broken.js:2:3: bad");
-    const reason = module_records.record_of(rt, 0).evaluation_error;
+    try test_runtime.expect_text(rt, rejection_message(rt, second), "broken.js:2:3: bad");
+    const reason = promise.promise_of(first).result;
+    try testing.expect(reason != promise.promise_of(second).result);
     const syntax_prototype = runtime_state.intrinsic(rt, .syntax_error_prototype);
     try testing.expectEqual(syntax_prototype, try object.get_prototype_of(rt, reason));
-    const gone = module_records.evaluate(rt, 1);
-    try test_runtime.expect_text(rt, rejection_message(rt, gone), "gone.js:1:8: missing");
-    const type_prototype = runtime_state.intrinsic(rt, .type_error_prototype);
-    try testing.expectEqual(type_prototype, try object.get_prototype_of(rt, module_records.record_of(rt, 1).evaluation_error));
+    try test_runtime.expect_text(rt, rejection_message(rt, module_records.evaluate(rt, 1)), "gone.js:1:8: bad");
 
-    const specifier = test_runtime.text(rt, "./broken.js");
-    const loaded = try (module_records.dynamic_import_source(rt, 0, specifier));
-    _ = rejection_message(rt, loaded);
-    try testing.expectEqual(reason, promise.promise_of(loaded).result);
-    const unlinked = try (module_records.dynamic_import_source(rt, 2, specifier));
+    const loaded = try module_records.dynamic_import_source(rt, 0);
+    try test_runtime.expect_text(rt, rejection_message(rt, loaded), "broken.js:2:3: bad");
+    const imports_broken = try module_records.dynamic_import_source(rt, 1);
+    try test_runtime.expect_text(
+        rt,
+        rejection_message(rt, imports_broken),
+        "Source phase import object is not defined for module 'file:///work/gone.js'",
+    );
+    const unlinked = try module_records.dynamic_import_source(rt, 2);
     try test_runtime.expect_text(
         rt,
         rejection_message(rt, unlinked),
@@ -361,12 +364,10 @@ test "a module that cannot run rejects every evaluation and source phase import 
     const code = test_runtime.outcome_of(rt, object.get_property(rt, promise.promise_of(unlinked).result, define.key_of(rt, "code")));
     try test_runtime.expect_text(rt, code, "ERR_SOURCE_PHASE_NOT_DEFINED");
     try testing.expectEqual(value_module.empty_value, module_records.record_of(rt, 2).evaluation_error);
-    const missing = try (module_records.dynamic_import_source(rt, module_records.missing_module, specifier));
-    try test_runtime.expect_text(rt, rejection_message(rt, missing), "Cannot find module './broken.js'");
 
     program.modules[2] = module_with_path("node:fs");
     program.modules[2].flags = 0;
-    const builtin = try (module_records.dynamic_import_source(rt, 2, specifier));
+    const builtin = try module_records.dynamic_import_source(rt, 2);
     try test_runtime.expect_text(
         rt,
         rejection_message(rt, builtin),

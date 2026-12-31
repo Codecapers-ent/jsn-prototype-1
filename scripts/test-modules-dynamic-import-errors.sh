@@ -4,8 +4,8 @@
 # it with the jsn compiler given as the first argument, runs the executable and checks that it
 # behaves exactly like node: the same standard output, standard error, order of lines across the
 # two, and exit codes. The examples cover import() calls that reject: a module that fails to load
-# or link, a source phase import, a specifier whose conversion to a string throws, and import
-# attributes that V8 or node's loader refuses.
+# or link, a specifier that names nothing, a source phase import, a specifier whose conversion to a
+# string throws, and import attributes that V8 or node's loader refuses.
 #
 
 set -euo pipefail

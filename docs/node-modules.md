@@ -302,7 +302,7 @@ None of these compile or run code from text, so the rule against dynamic compila
 
 ## module.findPackageJSON
 
-`findPackageJSON(specifier, base)`, in `src/runtime/builtins/node-package-json.zig`, finds the package.json that governs a specifier, as node v26.15.0's `findPackageJSON` in `lib/internal/modules/package_json_reader.js` does. It is translated function by function from node's JavaScript, with the parts of `lib/internal/modules/esm/resolve.js` it calls (`defaultResolve`, `moduleResolve`, `finalizeResolution`, `packageResolve`, `legacyMainResolve`) and what node's C++ does for them done natively: `GetPackageJSON`, `ParsePackageJSON`, `TraverseParent` and `GetPackageScopeConfig` from `src/node_modules.cc`, and `internalModuleStat` and `LegacyMainResolve` from `src/node_file.cc`. URLs are parsed and serialised by jsn's URL parser, as node's C++ uses ada, and paths and file URLs are converted by `node-url.zig`'s `fileURLToPath` and `pathToFileURL`. Files are read and checked through `platform.zig`.
+`findPackageJSON(specifier, base)`, in `src/runtime/builtins/node-package-json.zig`, finds the package.json that governs a specifier, as node v26.15.0's `findPackageJSON` in `lib/internal/modules/package_json_reader.js` does. It is translated function by function from node's JavaScript, with the parts of `lib/internal/modules/esm/resolve.js` it calls (`defaultResolve`, `moduleResolve`, `finalizeResolution`, `packageResolve`, `legacyMainResolve`) and what node's C++ does for them done natively: `GetPackageJSON`, `ParsePackageJSON`, `TraverseParent` and `GetPackageScopeConfig` from `src/node_modules.cc`, and `internalModuleStat` and `LegacyMainResolve` from `src/node_file.cc`. URLs are parsed and serialised by jsn's URL parser, as node's C++ uses ada, and paths and file URLs are converted by `node-url.zig`'s `fileURLToPath` and `pathToFileURL`. Files are read and checked through `platform.zig`. The rest of the resolution is in two files beside it: `node-esm-resolve.zig` has what `resolve.js` does with a package's `"exports"` and `"imports"` fields, and `node-cjs-resolve.zig` has the file resolution of node's CommonJS loader (`Module._resolveFilename` and what it calls in `lib/internal/modules/cjs/loader.js`), which node asks for the "Did you mean to import ...?" hint of an error. A computed `import()` uses all three, as [runtime-abi.md](runtime-abi.md#import) explains.
 
 ```mermaid
 flowchart TD
@@ -323,10 +323,8 @@ flowchart TD
 
 Departures, each noted in the code:
 
-- An `ERR_MODULE_NOT_FOUND` or `ERR_UNSUPPORTED_DIR_IMPORT` gets no "Did you mean to import ...?" hint. node finds it with its CommonJS loader's file resolution, which jsn does not have at run time, since every `require` is linked when the program is compiled.
 - `defaultResolve`'s format, which `findPackageJSON` never reads, is not worked out.
-- `legacyMainResolve`, reached only for an empty specifier, does not emit DEP0151's warning, as jsn leaves out what node deprecates.
-- Resolving a package's `"exports"`, reached only for an empty specifier when a `node_modules` directory above the base holds a package.json with `"exports"`, throws `ERR_NOT_IMPLEMENTED`.
+- `legacyMainResolve` does not emit DEP0151's warning, as jsn leaves out what node deprecates.
 - The real path is the system's `realpath`, not node's JavaScript `fs.realpathSync`, which gives the same path.
 - node aborts when a package's scope config is looked up for a file URL with a host on Linux and macOS; jsn throws the `ERR_INVALID_URL` node throws for other URLs it cannot turn into a path there.
 

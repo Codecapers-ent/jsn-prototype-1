@@ -932,7 +932,6 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
     const path_exports = [_]ExportInfo{
         export_record("default", 0),
         export_record("join", 21),
-        export_record("dirname", 38),
     };
     const commonjs_exports = [_]ExportInfo{
         export_record("registerRequires", 1),
@@ -966,12 +965,7 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
         export_record("validateObject", 20),
         export_record("validateFunction", 22),
         export_record("validateString", 31),
-        export_record("ERR_MISSING_ARGS", 32),
-        export_record("ERR_INVALID_ARG_TYPE", 33),
-        export_record("ERR_INVALID_MODULE_SPECIFIER", 34),
-        export_record("ERR_MODULE_NOT_FOUND", 35),
-        export_record("ERR_UNSUPPORTED_DIR_IMPORT", 36),
-        export_record("ERR_UNSUPPORTED_RESOLVE_REQUEST", 37),
+        export_record("codes", 32),
     };
     const process_exports = [_]ExportInfo{
         export_record("getSourceMapsSupport", 15),

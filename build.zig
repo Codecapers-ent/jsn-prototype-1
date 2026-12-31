@@ -72,6 +72,7 @@ pub fn build(b: *std.Build) void {
     });
     compiler.stack_size = 16 * 1024 * 1024;
     add_runtime_libraries(b, compiler.root_module, runtime_images);
+    add_url_syntax(b, compiler.root_module);
     discard_unused_sections(compiler);
     b.installArtifact(compiler);
 
@@ -99,6 +100,7 @@ pub fn build(b: *std.Build) void {
     });
     unit_tests.stack_size = 16 * 1024 * 1024;
     add_runtime_libraries(b, unit_tests.root_module, runtime_images);
+    add_url_syntax(b, unit_tests.root_module);
     b.installArtifact(unit_tests);
     // The runtime's own tests, built for the host from src/runtime/runtime.zig with the LLVM
     // backend, as `zig test -fllvm src/runtime/runtime.zig` does. scripts/test-unit.sh and
@@ -285,12 +287,11 @@ pub fn add_test_file_step(
         .target = target,
         .optimize = optimize,
     });
-    var seen = std.StringHashMap(void).init(b.allocator);
-    for (paths.items) |path| {
-        if (imports_runtime_libraries(b, &seen, path)) {
-            add_runtime_libraries(b, root_module, runtime_images);
-            break;
-        }
+    if (any_file_imports(b, paths.items, "runtime_libraries")) {
+        add_runtime_libraries(b, root_module, runtime_images);
+    }
+    if (any_file_imports(b, paths.items, "url_syntax")) {
+        add_url_syntax(b, root_module);
     }
     var name: []const u8 = "test-files-tests";
     if (paths.items.len == 1) {
@@ -314,16 +315,31 @@ pub fn add_test_file_step(
 }
 
 //
-// Returns whether the file `path` names, or a file it imports by a relative
-// path, imports the runtime libraries, for the test-file step: only then does
-// the test binary get them, so a build whose files do not import them does
-// not wait for the runtime images. Files seen are not read again, so import
-// cycles end.
+// Returns whether a file `paths` names, or a file one imports by a relative
+// path, imports the module `module_name`, for the test-file step: only then
+// does the test binary get it, so a build whose files do not import the
+// runtime libraries does not wait for the runtime images.
 //
-pub fn imports_runtime_libraries(
+pub fn any_file_imports(b: *std.Build, paths: []const []const u8, module_name: []const u8) bool {
+    var seen = std.StringHashMap(void).init(b.allocator);
+    const text = b.fmt("@import(\"{s}\")", .{module_name});
+    for (paths) |path| {
+        if (file_imports(b, &seen, path, text)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+//
+// Returns whether the file `path` names, or a file it imports by a relative
+// path, holds `text`. Files seen are not read again, so import cycles end.
+//
+pub fn file_imports(
     b: *std.Build,
     seen: *std.StringHashMap(void),
     path: []const u8,
+    text: []const u8,
 ) bool {
     if (seen.contains(path)) {
         return false;
@@ -339,7 +355,7 @@ pub fn imports_runtime_libraries(
     ) catch {
         return false;
     };
-    if (std.mem.indexOf(u8, source, "@import(\"runtime_libraries\")") != null) {
+    if (std.mem.indexOf(u8, source, text) != null) {
         return true;
     }
     var rest = source;
@@ -362,7 +378,7 @@ pub fn imports_runtime_libraries(
         const resolved = normalised_path(b, joined) orelse {
             continue;
         };
-        if (imports_runtime_libraries(b, seen, resolved)) {
+        if (file_imports(b, seen, resolved, text)) {
             return true;
         }
     }
@@ -416,6 +432,20 @@ pub fn add_runtime_libraries(
     libraries.addAnonymousImport("jsn-runtime-x86_64", .{ .root_source_file = runtime_images.x86_64 });
     libraries.addAnonymousImport("jsn-runtime-aarch64", .{ .root_source_file = runtime_images.aarch64 });
     module.addImport("runtime_libraries", libraries);
+}
+
+//
+// Gives `module`, the compiler's root module or a unit test binary's, the import
+// url_syntax: src/runtime/url-syntax.zig, the runtime's code for the text of
+// URLs, which the module resolver reads URL specifiers with. It is a module of
+// its own, so the compiler's tests do not run the runtime's.
+//
+pub fn add_url_syntax(b: *std.Build, module: *std.Build.Module) void {
+    module.addAnonymousImport("url_syntax", .{
+        .root_source_file = b.path("src/runtime/url-syntax.zig"),
+        .target = module.resolved_target,
+        .optimize = module.optimize,
+    });
 }
 
 //

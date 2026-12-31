@@ -75,6 +75,13 @@ pub const runtime_start_symbol = "jsn_runtime_start";
 pub const program_lookups_symbol = "jsn_keep_program_lookups";
 
 //
+// The runtime symbol that keeps the code that makes node's error for an import that names nothing
+// (jsn_keep_module_resolution in src/runtime/exports-elements.zig), which the linker keeps when a
+// module failed for one.
+//
+pub const module_resolution_symbol = "jsn_keep_module_resolution";
+
+//
 // The Node.js modules a plain CommonJS program loads, the loader and node:path, whose runtime
 // code looks no property up on a primitive and gives the console no format string, so a program
 // whose own modules are plain console output still goes without what program_lookups_symbol
@@ -185,6 +192,11 @@ pub const module_flag_failed_attributes: u64 = 1 << 6;
 pub const module_flag_conditions: u64 = 1 << 7;
 
 //
+// The ModuleInfo flag of a module that failed for the syntax error of a module it imports.
+//
+pub const module_flag_failed_import: u64 = 1 << 8;
+
+//
 // Why a module that only `import()` or `require` reaches cannot run, which decides the error the
 // runtime gives for it.
 //
@@ -228,9 +240,16 @@ pub const LinkFailure = struct {
     kind: FailureKind,
 
     //
+    // Whether the failure is that of a module it imports, whose own import, text or attributes are at
+    // fault.
+    //
+    is_import: bool = false,
+
+    //
     // The message of the error the runtime gives: the compile error, after the path, line and
     // column of the place it is in. For refused import attributes, the strings the runtime makes
-    // node's error from, as program-info.zig's FailedAttributes reads them.
+    // node's error from, as program-info.zig's FailedAttributes reads them. For an import that names
+    // nothing, what module-resolution.zig's throw_failed_resolution reads.
     //
     message: []const u8,
 
@@ -1157,6 +1176,11 @@ pub fn shake_for_program(
     for (modules) |module| {
         if (module.module_code.lowered.plain_console_output or is_plain_native_module(module.path)) continue;
         try root_runtime_symbol(gpa, pack, program_lookups_symbol, module.path, &roots, &report_roots);
+        break;
+    }
+    for (options.failures) |failure| {
+        if (failure.kind != .resolution) continue;
+        try root_runtime_symbol(gpa, pack, module_resolution_symbol, failure.path, &roots, &report_roots);
         break;
     }
     // The property names each module's string constants hold, which keep the built-in methods of
@@ -2391,7 +2415,8 @@ pub fn __write_program_failures(
         __write_program_words(info, record_offset, &.{
             0,
             0,
-            failure_flag(failure.kind) | condition_flag(failure.conditions),
+            failure_flag(failure.kind) | condition_flag(failure.conditions) |
+                (if (failure.is_import) module_flag_failed_import else 0),
             path_address,
             failure.path.len,
             requests_address,

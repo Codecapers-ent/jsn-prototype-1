@@ -352,15 +352,10 @@ test "evaluate_native_module fills module and util/types exports" {
         export_record("validateObject", 19),
         export_record("validateFunction", 21),
         export_record("validateString", 30),
-        export_record("ERR_MISSING_ARGS", 31),
-        export_record("ERR_INVALID_ARG_TYPE", 32),
-        export_record("ERR_INVALID_MODULE_SPECIFIER", 33),
-        export_record("ERR_MODULE_NOT_FOUND", 34),
-        export_record("ERR_UNSUPPORTED_DIR_IMPORT", 35),
-        export_record("ERR_UNSUPPORTED_RESOLVE_REQUEST", 36),
+        export_record("codes", 31),
     };
     const os_exports = [_]ExportInfo{export_record("tmpdir", 22)};
-    const path_exports = [_]ExportInfo{ export_record("join", 23), export_record("dirname", 37) };
+    const path_exports = [_]ExportInfo{export_record("join", 23)};
     const requested_commonjs = [_]u64{ 0, 4, 5, 6, 7 };
     const requested_types = [_]u64{2};
     var program: Program(8) = .{

@@ -46,19 +46,6 @@ test "private fields are defined once, read and written" {
     try testing.expectEqual(value_module.true_value, elements.jsn_private_in(rt, name, target));
 }
 
-test "normalize folds dot segments" {
-    var buffer: [64]u8 = undefined;
-    try testing.expectEqualStrings("/a/c.mjs", elements.normalize(&buffer, "/a/b/../c.mjs").?);
-    try testing.expectEqualStrings("a/c", elements.normalize(&buffer, "./a/./c").?);
-    try testing.expectEqualStrings("../x", elements.normalize(&buffer, "../x").?);
-}
-
-test "normalize folds a leading parent and refuses a path that does not fit" {
-    var buffer: [4]u8 = undefined;
-    try testing.expectEqualStrings("b", elements.normalize(&buffer, "a/../b").?);
-    try testing.expect(elements.normalize(&buffer, "abcdef") == null);
-}
-
 test "super property get and set use the home object's prototype" {
     var platform: platform_module.Platform = undefined;
     const rt = create_test_runtime(&platform);
@@ -188,15 +175,12 @@ test "import.source() of a computed specifier finds the module or rejects" {
     module_records.init_module_records(rt);
     defer module_records.deinit_module_records(rt);
 
-    const cases = [_]struct { []const u8, []const u8 }{
-        .{ "./lib/broken.js", message },
-        .{ "./lib/../lib/broken.js", message },
-    };
-    for (cases) |case| {
-        const rejected = elements.jsn_dynamic_import_source_specifier(
+    {
+        const rejected = elements.jsn_dynamic_import_source(
             rt,
+            1,
             0,
-            test_runtime.text(rt, case[0]),
+            test_runtime.text(rt, "./lib/broken.js"),
             value_module.undefined_value,
         );
         const state = promise.promise_of(rejected);
@@ -206,7 +190,7 @@ test "import.source() of a computed specifier finds the module or rejects" {
             rt,
             object.get_property(rt, state.result, define.key_of(rt, "message")),
         );
-        try test_runtime.expect_text(rt, reason_message, case[1]);
+        try test_runtime.expect_text(rt, reason_message, message);
     }
     const thrower = object.create_plain_object(rt);
     const to_string = test_runtime.lookup(rt, "Symbol.prototype.valueOf");
@@ -231,13 +215,10 @@ fn call_method(rt: *Runtime, target: Value, name: []const u8, arguments: []const
 
 //
 // Checks computed specifiers that name no module compiled into the program, against a folder
-// made on disk. find_unloadable finds a relative or absolute path that is there as a module jsn
-// did not compile and one that is not as missing, and a bare name in the node_modules folder of
-// the importer's folder or of any folder above it, by its package name, the first part of the name
-// or the first two for a scoped one. import() and import.source() then reject as node's resolver
+// made on disk. import() and import.source() reject as node's resolver
 // does: a path or package that is not there with node's ERR_MODULE_NOT_FOUND from
-// node:internal/errors, and a file that is there, which node would load, with jsn's EvalError,
-// since loading it would need code compiled at run time.
+// node:internal/errors, a URL node does not load with its own error, and a file that is there, which
+// node would load, with jsn's EvalError, since loading it would need code compiled at run time.
 //
 test "computed specifiers that name no compiled-in module reject as node's resolver does" {
     const module_records = @import("module-records.zig");
@@ -278,26 +259,11 @@ test "computed specifiers that name no compiled-in module reject as node's resol
     }
     const there_path = try std.fmt.bufPrint(&path_buffer, "{s}/app/src/there.js", .{root});
     _ = try call_method(rt, fs, "writeFileSync", &.{ test_runtime.text(rt, there_path), test_runtime.text(rt, "") });
+    const package_path = try std.fmt.bufPrint(&path_buffer, "{s}/app/node_modules/pkg/index.js", .{root});
+    _ = try call_method(rt, fs, "writeFileSync", &.{ test_runtime.text(rt, package_path), test_runtime.text(rt, "") });
 
     var referrer_buffer: [4096]u8 = undefined;
     const referrer = try std.fmt.bufPrint(&referrer_buffer, "{s}/app/src/main.js", .{root});
-    var buffer: [4096]u8 = undefined;
-    var expected_buffer: [4096]u8 = undefined;
-    const there = try std.fmt.bufPrint(&expected_buffer, "{s}/app/src/there.js", .{root});
-    try testing.expectEqualStrings(there, elements.find_unloadable(rt, &buffer, referrer, "./there.js").not_compiled_file);
-    // An absolute path is a specifier only where it starts with a slash. On Windows the folder
-    // starts with a drive letter, which node reads as a URL scheme, not as a path.
-    if (std.mem.startsWith(u8, there, "/")) {
-        try testing.expectEqualStrings(there, elements.find_unloadable(rt, &buffer, referrer, there).not_compiled_file);
-    }
-    const gone = try std.fmt.bufPrint(&expected_buffer, "{s}/app/lib/gone.js", .{root});
-    try testing.expectEqualStrings(gone, elements.find_unloadable(rt, &buffer, referrer, "../lib/gone.js").missing_file);
-    try testing.expectEqualStrings("pkg/deep/file.js", elements.find_unloadable(rt, &buffer, referrer, "pkg/deep/file.js").not_compiled_package);
-    try testing.expectEqualStrings("@scope/named/x.js", elements.find_unloadable(rt, &buffer, referrer, "@scope/named/x.js").not_compiled_package);
-    try testing.expectEqualStrings("@scope/other", elements.find_unloadable(rt, &buffer, referrer, "@scope/other/x.js").missing_package);
-    try testing.expectEqualStrings("no-such-package-anywhere", elements.find_unloadable(rt, &buffer, referrer, "no-such-package-anywhere/a").missing_package);
-    try testing.expectEqualStrings("lone", elements.find_unloadable(rt, &buffer, "main.js", "lone").missing_package);
-
     const main_index: u64 = if (errors_index == 0) 1 else 0;
     modules.program.modules[main_index].path_address = @intFromPtr(referrer.ptr);
     modules.program.modules[main_index].path_length = referrer.len;
@@ -305,10 +271,17 @@ test "computed specifiers that name no compiled-in module reject as node's resol
     const cases = [_]Case{
         .{ .specifier = "../lib/gone.js", .name = "Error", .code = "ERR_MODULE_NOT_FOUND", .start = "Cannot find module '" },
         .{ .specifier = "no-such-package-anywhere", .name = "Error", .code = "ERR_MODULE_NOT_FOUND", .start = "Cannot find package 'no-such-package-anywhere' imported from " },
-        .{ .specifier = "pkg", .name = "EvalError", .code = "", .start = "jsn cannot load a module at run time that it did not compile: 'pkg'" },
+        .{ .specifier = "pkg", .name = "EvalError", .code = "", .start = "jsn cannot load a module at run time that it did not compile: '" },
+        .{ .specifier = "node:no-such-module", .name = "Error", .code = "ERR_UNKNOWN_BUILTIN_MODULE", .start = "No such built-in module: node:no-such-module" },
+        .{ .specifier = "http://localhost/a.js", .name = "Error", .code = "ERR_UNSUPPORTED_ESM_URL_SCHEME", .start = "Only URLs with a scheme in: file and data are supported" },
+        .{ .specifier = "data:text/plain,1", .name = "RangeError", .code = "ERR_UNKNOWN_MODULE_FORMAT", .start = "Unknown module format: text/plain for URL data:text/plain,1" },
+        .{ .specifier = "./a%2fb.js", .name = "TypeError", .code = "ERR_INVALID_MODULE_SPECIFIER", .start = "Invalid module \"" },
     };
-    for (cases) |case| {
+    // A source phase import of a file that is there needs no code of it.
+    const source_case: Case = .{ .specifier = "pkg", .name = "SyntaxError", .code = "ERR_SOURCE_PHASE_NOT_DEFINED", .start = "Source phase import object is not defined for module 'file://" };
+    for (cases) |import_case| {
         for ([_]bool{ false, true }) |source_phase| {
+            const case = if (source_phase and std.mem.eql(u8, import_case.specifier, "pkg")) source_case else import_case;
             const specifier = test_runtime.text(rt, case.specifier);
             const rejected = if (source_phase)
                 elements.jsn_dynamic_import_source_specifier(rt, main_index, specifier, value_module.undefined_value)
@@ -338,23 +311,4 @@ test "computed specifiers that name no compiled-in module reject as node's resol
     try testing.expect(promise.run_jobs(rt) == null);
     const source_code = test_runtime.outcome_of(rt, object.get_property(rt, source_state.result, define.key_of(rt, "code")));
     try test_runtime.expect_text(rt, source_code, "ERR_SOURCE_PHASE_NOT_DEFINED");
-}
-
-//
-// Checks platform_path writes a slash-joined path with backslashes on Windows, as node's
-// fileURLToPath does, leaves it as it is elsewhere, and leaves a path longer than the buffer.
-//
-test "platform_path writes a path as node does for the platform" {
-    var platform: platform_module.Platform = undefined;
-    const rt = create_test_runtime(&platform);
-    defer _ = realm.destroy_runtime(rt);
-    var buffer: [32]u8 = undefined;
-    const os = rt.platform.os;
-    defer rt.platform.os = os;
-    rt.platform.os = .linux;
-    try testing.expectEqualStrings("/work/a.js", elements.platform_path(rt, &buffer, "/work/a.js"));
-    rt.platform.os = .windows;
-    try testing.expectEqualStrings("D:\\work\\lib\\a.js", elements.platform_path(rt, &buffer, "D:/work/lib/a.js"));
-    const long = "D:/" ++ "x" ** 40;
-    try testing.expectEqualStrings(long, elements.platform_path(rt, &buffer, long));
 }

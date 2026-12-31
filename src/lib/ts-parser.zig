@@ -268,6 +268,12 @@ pub const Parser = struct {
     previous_end: u32,
 
     //
+    // Where the source has the types the parser erased, by byte offsets, in the order they end, for a
+    // reader of the text without its types (__compile_find_export_names in compiler.zig).
+    //
+    erased_ranges: std.ArrayList(diagnostic_module.SourceRange) = .empty,
+
+    //
     // The byte offset in the source of the start of each line a token starts on, indexed by the
     // line less one, so source_offset can turn a node's location into a byte offset. Lines no
     // token starts on hold 0.
@@ -544,7 +550,20 @@ pub fn deinit_parser(gpa: Allocator, parser: *Parser) void {
     parser.labels.deinit(gpa);
     parser.line_starts.deinit(gpa);
     parser.elision.deinit(gpa);
+    parser.erased_ranges.deinit(gpa);
     parse_scopes.deinit_scope_state(gpa, &parser.scope_state);
+}
+
+//
+// Notes that the parser erased the source from the byte offset `start` to the end of the token
+// before the current one.
+//
+pub fn note_erased(gpa: Allocator, parser: *Parser, start: u32) ParseError!void {
+    assert(parser.previous_end >= start);
+    try parser.erased_ranges.append(gpa, .{
+        .start = start,
+        .end = parser.previous_end,
+    });
 }
 
 //

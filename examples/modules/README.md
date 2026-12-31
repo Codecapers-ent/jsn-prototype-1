@@ -1,6 +1,6 @@
 # Module examples
 
-JavaScript programs made of several modules that prove jsn compiles ECMAScript modules: every form of import and export, live bindings, cycles, the order modules run in, `import()`, `import.meta`, namespace objects, JSON modules and top-level await. Each program prints what it does with `console.log`, and the compiled executable must behave exactly like node running the same program.
+JavaScript programs made of several modules that prove jsn compiles ECMAScript modules: every form of import and export, live bindings, cycles, the order modules run in, `import()`, `import.meta`, modules named by URLs, namespace objects, JSON modules and top-level await. Each program prints what it does with `console.log`, and the compiled executable must behave exactly like node running the same program.
 
 ## Layout
 

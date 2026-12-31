@@ -130,7 +130,7 @@ test "resolve finds built-in modules and relative files" {
         .{ "lib/a.js", "..", .require, "." },
         .{ "lib/a.js", "./node:x", .import, "lib/node:x" },
         .{ "main.js", "./node:x", .require, "./node:x" },
-        .{ "node:path", "./a.js", .import, "a.js" },
+        .{ "node:path", "./a.js", .import, "data:unresolvable,./a.js" },
     };
     for (cases) |case| {
         try expect_resolved(gpa, case[0], case[1], case[2], case[3]);
@@ -224,7 +224,7 @@ test "resolve keeps internal modules and parent folders to what is allowed" {
     try expectEqualStrings("node:internal/commonjs", internal);
     const hidden = try resolver.resolve(gpa, file_system, "main.js", "node:internal/commonjs", .import, .{});
     defer gpa.free(hidden);
-    try expectEqualStrings("node_modules/node:internal/commonjs", hidden);
+    try expectEqualStrings("data:unresolvable,node:internal/commonjs", hidden);
 
     const above = try resolver.resolve(gpa, file_system, "main.js", "far", .import, .{ .parent_depth = 2 });
     defer gpa.free(above);

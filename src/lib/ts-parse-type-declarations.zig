@@ -43,11 +43,13 @@ pub fn parse_type_declaration(gpa: Allocator, parser: *Parser) ParseError!void {
     assert(parser.current.kind == .identifier);
 
     const node_count = parser.tree.nodes.items.len;
+    const start = parser.current.start;
     if (parser_module.is_keyword(parser, .interface)) {
         try parse_interface_declaration(gpa, parser);
     } else {
         try parse_type_alias_declaration(gpa, parser);
     }
+    try parser_module.note_erased(gpa, parser, start);
     assert(parser.tree.nodes.items.len == node_count);
 }
 
@@ -109,6 +111,7 @@ pub fn __parse_type_declaration_name(gpa: Allocator, parser: *Parser) ParseError
 pub fn parse_type_parameters(gpa: Allocator, parser: *Parser) ParseError!void {
     assert(parser.current.kind == .less);
 
+    const start = parser.current.start;
     try parser_module.advance(gpa, parser);
     try parse_type_parameter(gpa, parser);
     while (try parser_module.eat(gpa, parser, .comma)) {
@@ -118,7 +121,7 @@ pub fn parse_type_parameters(gpa: Allocator, parser: *Parser) ParseError!void {
         try parse_type_parameter(gpa, parser);
     }
     _ = try parser_module.expect(gpa, parser, .greater, "Expected `,` or `>` here.");
-    assert(parser.previous_end > 0);
+    try parser_module.note_erased(gpa, parser, start);
 }
 
 //
@@ -158,6 +161,7 @@ pub fn parse_type_parameter(gpa: Allocator, parser: *Parser) ParseError!void {
 pub fn parse_type_assertion_or_type_parameters(gpa: Allocator, parser: *Parser) ParseError!bool {
     assert(parser.current.kind == .less);
 
+    const start = parser.current.start;
     try parser_module.advance(gpa, parser);
     var is_type_parameters = false;
     while (true) {
@@ -183,7 +187,7 @@ pub fn parse_type_assertion_or_type_parameters(gpa: Allocator, parser: *Parser) 
         }
     }
     try parse_types.expect_greater(gpa, parser);
-    assert(parser.previous_end > 0);
+    try parser_module.note_erased(gpa, parser, start);
     return is_type_parameters;
 }
 

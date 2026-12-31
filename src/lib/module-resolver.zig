@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const url_syntax = @import("url_syntax");
 const node_modules = @import("node-modules.zig");
 
 const assert = std.debug.assert;
@@ -89,6 +90,12 @@ pub const ResolveOptions = struct {
     // only the built-in modules and the source the compiler writes around a CommonJS module may.
     //
     allows_internal: bool = false,
+
+    //
+    // The absolute path of the folder the paths are relative to, or null when it is not known, which
+    // leaves a relative specifier in a module at a relative path to be joined as a path.
+    //
+    base_directory: ?[]const u8 = null,
 };
 
 //
@@ -107,6 +114,13 @@ pub const require_conditions = [_][]const u8{ "node", "require", "module-sync", 
 //
 pub fn format_of_extension(path: []const u8) ?ModuleFormat {
     assert(path.len > 0);
+
+    if (is_url_path(path)) {
+        return switch (url_syntax.data_url.format_of(path)) {
+            .json => .json,
+            .module, .wasm, .unknown => .module,
+        };
+    }
 
     if (std.mem.endsWith(u8, path, ".mjs") or std.mem.endsWith(u8, path, ".mts")) {
         return .module;
@@ -127,6 +141,10 @@ pub fn format_of_extension(path: []const u8) ?ModuleFormat {
 //
 pub fn is_typescript_path(path: []const u8) bool {
     assert(path.len > 0);
+
+    if (is_url_path(path)) {
+        return false;
+    }
 
     for ([_][]const u8{ ".ts", ".mts", ".cts", ".tsx" }) |extension| {
         if (std.mem.endsWith(u8, path, extension)) {
@@ -252,6 +270,131 @@ pub fn read_package(
 //
 pub fn directory_of(gpa: Allocator, path: []const u8) Allocator.Error![]u8 {
     return gpa.dupe(u8, dirname(on_windows, path) orelse "");
+}
+
+//
+// The start of the path that stands for a specifier that is a URL the compiler loads nothing from,
+// such as one with another scheme, so the module is not found, and the program makes node's error
+// for it when it runs.
+//
+pub const unresolvable_prefix = "data:unresolvable,";
+
+//
+// Returns whether the module path `path` is a URL, whose text the module is compiled from, not the
+// path of a file.
+//
+pub fn is_url_path(path: []const u8) bool {
+    return url_syntax.data_url.is_data_url(path);
+}
+
+//
+// Returns the text of the module at the data: URL `path`, which the caller owns, or null when node's
+// loader makes no module of it.
+//
+pub fn url_module_text(gpa: Allocator, path: []const u8) Allocator.Error!?[]u8 {
+    return switch (url_syntax.data_url.format_of(path)) {
+        .module, .json => url_syntax.data_url.body_of(gpa, path),
+        .wasm, .unknown => null,
+    };
+}
+
+//
+// Returns the path of the module the URL `specifier` names in an import by the module at
+// `importer_path`, as moduleResolve and finalizeResolution do in lib/internal/modules/esm/resolve.js
+// of node v26.15.0: a specifier that starts with `/`, `./` or `../` is a URL relative to the importing
+// module's, and any other is one when it parses as one alone. A file: URL gives the path of its file,
+// a data: URL is its own path, and one node finds no file for gives unresolvable_prefix and the
+// specifier. Returns null for a specifier that is no URL, and for a relative one in a module whose own
+// URL is not known. The caller owns the result.
+//
+pub fn __resolve_url(
+    gpa: Allocator,
+    importer_path: []const u8,
+    specifier: []const u8,
+    base_directory: ?[]const u8,
+) Allocator.Error!?[]u8 {
+    var base: ?url_syntax.parser.Url = null;
+    defer if (base) |*url| url.deinit(gpa);
+    if (is_path_specifier(specifier)) {
+        const base_url = try __url_of_module(gpa, importer_path, base_directory) orelse return null;
+        defer gpa.free(base_url);
+        base = try url_syntax.parser.parse(gpa, base_url, null);
+    }
+    var url = try url_syntax.parser.parse(gpa, specifier, if (base) |*held| held else null) orelse {
+        return if (base == null) null else try std.mem.concat(gpa, u8, &.{ unresolvable_prefix, specifier });
+    };
+    defer url.deinit(gpa);
+    if (std.mem.eql(u8, url.scheme, "data")) {
+        return try url_syntax.parser.serialize(gpa, &url, false);
+    }
+    if (std.mem.eql(u8, url.scheme, "file")) {
+        if (try file_url_path(gpa, on_windows, &url)) |path| {
+            return path;
+        }
+    }
+    return try std.mem.concat(gpa, u8, &.{ unresolvable_prefix, specifier });
+}
+
+//
+// Returns the URL of the module at `importer_path`, which the caller owns, or null when its path is
+// relative to a folder that is not known.
+//
+pub fn __url_of_module(gpa: Allocator, importer_path: []const u8, base_directory: ?[]const u8) Allocator.Error!?[]u8 {
+    if (is_url_path(importer_path) or node_modules.is_builtin_path(importer_path)) {
+        return try gpa.dupe(u8, importer_path);
+    }
+    if (root_length(on_windows, importer_path) == 0 and base_directory == null) {
+        return null;
+    }
+    const path = try resolve_path(gpa, on_windows, base_directory orelse "", importer_path);
+    defer gpa.free(path);
+    var url: std.ArrayList(u8) = .empty;
+    errdefer url.deinit(gpa);
+    try url.appendSlice(gpa, if (std.mem.startsWith(u8, path, "//")) "file:" else if (path[0] == '/') "file://" else "file:///");
+    // What pathToFileURL escapes, since the URL parser gives these bytes another meaning.
+    for (path) |byte| {
+        switch (byte) {
+            '%', '\\', '\n', '\r', '\t', '?', '#' => try url.print(gpa, "%{X:0>2}", .{byte}),
+            else => try url.append(gpa, byte),
+        }
+    }
+    return try url.toOwnedSlice(gpa);
+}
+
+//
+// Returns the path of the file the file: URL `url` names, with `/` between folders, as fileURLToPath
+// gives it (lib/internal/url.js), or null when node finds no file for it: one with a server
+// elsewhere than on Windows, with an encoded `/` or `\` or a zero byte in it, or that ends with `/`.
+// The caller owns the result.
+//
+pub fn file_url_path(gpa: Allocator, windows: bool, url: *const url_syntax.parser.Url) Allocator.Error!?[]u8 {
+    const pathname = try url_syntax.parser.pathname_of(gpa, url);
+    defer gpa.free(pathname);
+    for ([_][]const u8{ "%2F", "%5C", "%00" }) |encoded| {
+        if (std.ascii.indexOfIgnoreCase(pathname, encoded) != null) {
+            return null;
+        }
+    }
+    if (std.mem.endsWith(u8, pathname, "/")) {
+        return null;
+    }
+    const path = try url_syntax.data_url.percent_decode(gpa, pathname);
+    const host = url.host orelse "";
+    if (!windows) {
+        if (host.len == 0) {
+            return path;
+        }
+        gpa.free(path);
+        return null;
+    }
+    defer gpa.free(path);
+    if (host.len > 0) {
+        return try std.mem.concat(gpa, u8, &.{ "//", host, path });
+    }
+    if (root_length(true, path[1..]) != 3) {
+        return null;
+    }
+    return try gpa.dupe(u8, path[1..]);
 }
 
 //
@@ -399,6 +542,28 @@ pub fn join(gpa: Allocator, directory: []const u8, name: []const u8) Allocator.E
 }
 
 //
+// Returns the path of the file `name`, a URL relative to that of the package in `package_directory`
+// that stays in the package, names: `new URL(name, packageJSONUrl)`. The caller owns the result.
+//
+pub fn __join_url(gpa: Allocator, package_directory: []const u8, name: []const u8) Allocator.Error![]u8 {
+    if (std.mem.indexOf(u8, name, "../") != null) {
+        return join(gpa, package_directory, name);
+    }
+    var base = (try url_syntax.parser.parse(gpa, "file:///", null)).?;
+    defer base.deinit(gpa);
+    if (try url_syntax.parser.parse(gpa, name, &base)) |parsed| {
+        var url = parsed;
+        defer url.deinit(gpa);
+        const pathname = try url_syntax.parser.pathname_of(gpa, &url);
+        defer gpa.free(pathname);
+        const path = try url_syntax.data_url.percent_decode(gpa, pathname);
+        defer gpa.free(path);
+        return join(gpa, package_directory, path[1..]);
+    }
+    return join(gpa, package_directory, name);
+}
+
+//
 // Returns whether `specifier` is a relative or absolute path: it starts with `./`, `../` or
 // `/`, or is `.` or `..`.
 //
@@ -438,6 +603,14 @@ pub fn resolve(
             return gpa.dupe(u8, internal_path);
         }
     }
+    if (kind == .import and (specifier.len == 0 or specifier[0] != '#')) {
+        if (try __resolve_url(gpa, importer_path, specifier, options.base_directory)) |path| {
+            return path;
+        }
+    }
+    if (is_url_path(importer_path)) {
+        return std.mem.concat(gpa, u8, &.{ unresolvable_prefix, specifier });
+    }
     const is_builtin_importer = node_modules.is_builtin_path(importer_path);
     const directory = if (is_builtin_importer) "" else dirname(on_windows, importer_path) orelse "";
     if (is_path_specifier(specifier) or specifier.len == 0 or
@@ -470,14 +643,14 @@ pub fn resolve(
 
 //
 // Returns `path`, which it takes, with `./` before it when it would otherwise start with
-// `node:`, so it is never read as a built-in module. The caller owns the result.
+// `node:` or `data:`, so it is never read as a built-in module or a URL. The caller owns the result.
 //
 pub fn protect_path(gpa: Allocator, path: []u8) Allocator.Error![]u8 {
     if (path.len == 0) {
         gpa.free(path);
         return gpa.dupe(u8, ".");
     }
-    if (!node_modules.is_builtin_path(path)) {
+    if (!node_modules.is_builtin_path(path) and !is_url_path(path)) {
         return path;
     }
     defer gpa.free(path);
@@ -706,7 +879,10 @@ pub fn __resolve_package_file(
     kind: RequestKind,
     package: std.json.Value,
 ) Allocator.Error!?[]u8 {
-    const path = try join(gpa, package_directory, subpath);
+    const path = if (kind == .require)
+        try join(gpa, package_directory, subpath)
+    else
+        try __join_url(gpa, package_directory, subpath);
     defer gpa.free(path);
     if (kind == .require) {
         return __load_as_file_or_directory(gpa, file_system, path);
@@ -920,7 +1096,7 @@ pub fn __target_outcome(
                 const resolved = try resolve(gpa, file_system, package_file, replaced, kind, options);
                 return .{ .path = resolved };
             }
-            return .{ .path = try join(gpa, package_directory, replaced) };
+            return .{ .path = try __join_url(gpa, package_directory, replaced) };
         },
         .array => |entries| {
             for (entries.items) |entry| {

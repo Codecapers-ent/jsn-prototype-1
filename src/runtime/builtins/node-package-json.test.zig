@@ -293,7 +293,7 @@ test "the path helpers walk paths as std::filesystem does" {
     try testing.expect(!node_package_json.has_encoded_separator("/a%20b"));
     try testing.expectEqualStrings("a", node_package_json.raw_key_of(" , \"a\"", 0, 6));
     try testing.expectEqualStrings("[1]", node_package_json.raw_value_of(": [1]", 0, 5));
-    const resolved = node_package_json.resolve_path(rt, &.{ "/a/b", "../c", "d" });
+    const resolved = try node_package_json.resolve_path(rt, &.{ "/a/b", "../c", "d" });
     defer node_package_json.allocator_of(rt).free(resolved);
     try testing.expectEqualStrings("/a/c/d", resolved);
 }
@@ -390,7 +390,9 @@ test "an empty specifier finds a nameless package's main entry as node's legacyM
     const bad = try expect_code(rt, function.call(rt, find, undefined_value, &.{ text(rt, ""), text(rt, base) }), "ERR_INVALID_PACKAGE_CONFIG");
     expected = try std.fmt.bufPrint(&expected_buffer, "Invalid package config {s}/badmain/node_modules//package.json while importing \"\" from {s}/badmain/t.mjs.", .{ root, root });
     try expect_text(rt, try get(rt, bad, "message"), expected);
-    // Resolving "exports" is not translated yet.
+    // An "exports" field names a file, which must be there.
     base = try std.fmt.bufPrint(&base_buffer, "file://{s}/exp/t.mjs", .{root});
-    _ = try expect_code(rt, function.call(rt, find, undefined_value, &.{ text(rt, ""), text(rt, base) }), "ERR_NOT_IMPLEMENTED");
+    const missing = try expect_code(rt, function.call(rt, find, undefined_value, &.{ text(rt, ""), text(rt, base) }), "ERR_MODULE_NOT_FOUND");
+    expected = try std.fmt.bufPrint(&expected_buffer, "Cannot find module '{s}/exp/node_modules//a.js' imported from {s}/exp/t.mjs", .{ root, root });
+    try expect_text(rt, try get(rt, missing, "message"), expected);
 }

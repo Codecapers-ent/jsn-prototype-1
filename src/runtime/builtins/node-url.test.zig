@@ -5,6 +5,7 @@
 //
 
 const std = @import("std");
+const define = @import("define.zig");
 const function = @import("../function.zig");
 const node_errors = @import("node-errors.zig");
 const node_shared = @import("node-shared.zig");
@@ -32,7 +33,7 @@ fn make_classes(rt: *Runtime) !Value {
     node_shared.state_set(rt, state, "objectUrls", node_shared.make_array(rt));
     node_shared.state_set(rt, state, "objectUrlCount", value_module.from_number(0));
     const errors_state = try node_errors.create_errors(rt);
-    for ([_][]const u8{ "ERR_INVALID_ARG_TYPE", "ERR_MISSING_ARGS" }) |name| {
+    for ([_][]const u8{ "ERR_INVALID_ARG_TYPE", "ERR_INVALID_ARG_VALUE", "ERR_MISSING_ARGS" }) |name| {
         const constructor = try node_shared.state_get(rt, errors_state, name);
         node_shared.state_set(rt, state, name, constructor);
     }
@@ -662,7 +663,7 @@ test "domain, file URL and format functions through node:url" {
         rt,
         path_to_file,
         undefined_value,
-        &.{mod_text(rt, "/tmp/a b.txt")},
+        &.{ mod_text(rt, "/tmp/a b.txt"), try path_options(rt, false) },
     );
     try mod_expect_text(rt, try mod_prop(rt, file_url, "href"), "file:///tmp/a%20b.txt");
     const file_to_path = try mod_prop(rt, url_module, "fileURLToPath");
@@ -931,4 +932,50 @@ test "URLPattern through node:url" {
     const empty = try function.construct(rt, pattern_class, &.{}, pattern_class);
     const any = mod_call(rt, empty, "test", &.{mod_text(rt, "https://e.com/anything")});
     try testing.expectEqual(value_module.true_value, any.value);
+}
+
+// The options object { windows } the path functions of node:url take.
+fn path_options(rt: *Runtime, windows: bool) !Value {
+    const options = object.create_plain_object(rt);
+    const held = if (windows) value_module.true_value else value_module.false_value;
+    try object.set_property(rt, options, define.key_of(rt, "windows"), held);
+    return options;
+}
+
+test "pathToFileURL escapes a path and reads a Windows network path as node does" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const url_module = modules.export_of("node:url", "default");
+    const path_to_file = try mod_prop(rt, url_module, "pathToFileURL");
+    const cases = [_]struct { []const u8, bool, []const u8 }{
+        .{ "/a#b?c%d", false, "file:///a%23b%3Fc%25d" },
+        .{ "/a[b]^c|d~e\\f\tg\nh", false, "file:///a%5Bb%5D%5Ec%7Cd%7Ee%5Cf%09g%0Ah" },
+        .{ "/a/../b//c/", false, "file:///b/c/" },
+        .{ "/%2e%2e/a", false, "file:///%252e%252e/a" },
+        .{ "C:\\x y\\", true, "file:///C:/x%20y/" },
+        .{ "C:/x/", true, "file:///C:/x/" },
+        .{ "\\\\server\\share\\a#b", true, "file://server/share/a%23b" },
+        .{ "\\\\localhost\\c", true, "file:///c" },
+        .{ "\\\\?\\UNC\\server\\a\\b", true, "file://server/a/b" },
+        .{ "\\\\?\\C:\\a", true, "file:///C:/a" },
+    };
+    for (cases) |case| {
+        const url = try function.call(rt, path_to_file, undefined_value, &.{ mod_text(rt, case[0]), try path_options(rt, case[1]) });
+        try mod_expect_text(rt, try mod_prop(rt, url, "href"), case[2]);
+    }
+    const failures = [_]struct { []const u8, []const u8 }{
+        .{ "\\\\server", "ERR_INVALID_ARG_VALUE" },
+        .{ "\\\\\\x", "ERR_INVALID_ARG_VALUE" },
+        .{ "\\\\a b\\c", "ERR_INVALID_URL" },
+        .{ "\\\\server:80\\c", "ERR_INVALID_URL" },
+    };
+    for (failures) |failure| {
+        const outcome = test_runtime.outcome_of(rt, function.call(rt, path_to_file, undefined_value, &.{ mod_text(rt, failure[0]), try path_options(rt, true) }));
+        try mod_expect_thrown(rt, outcome, "TypeError", failure[1]);
+    }
 }
