@@ -1035,7 +1035,7 @@ pub fn base_directory_of(io: std.Io, directory: std.Io.Dir, buffer: *[std.fs.max
         std.mem.replaceScalar(u8, path, '\\', '/');
         var typed: [std.fs.max_path_bytes]u8 = undefined;
         @memcpy(typed[0..path.len], path);
-        return follow_links(io, true, typed[0..path.len], buffer);
+        return follow_links(io, true, typed[0..path.len], null, buffer);
     }
     if (directory.realPath(io, buffer)) |length| {
         return buffer[0..length];
