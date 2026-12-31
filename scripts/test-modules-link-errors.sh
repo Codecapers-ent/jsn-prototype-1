@@ -55,8 +55,8 @@ for example in "${examples[@]}"; do
     head -n 20 "$work_directory/node.stdout" | sed 's/^/  /' >&2
     failed=1
   fi
-  if ! grep -qE 'SyntaxError|TypeError \[ERR_IMPORT_ATTRIBUTE_' "$work_directory/node.stderr"; then
-    echo "FAIL: $example: node did not report a SyntaxError or an import attribute error. Its standard error:" >&2
+  if ! grep -qE 'SyntaxError|TypeError \[ERR_(IMPORT_ATTRIBUTE_|UNKNOWN_FILE_EXTENSION)' "$work_directory/node.stderr"; then
+    echo "FAIL: $example: node did not report a SyntaxError, an import attribute error or an unknown file extension. Its standard error:" >&2
     head -n 20 "$work_directory/node.stderr" | sed 's/^/  /' >&2
     failed=1
   fi

@@ -12,7 +12,9 @@ Three entries resolve every name and are refused for their import attributes, as
 - `static-other-attribute.js` imports a module with attributes other than `type`.
 - `static-type-for-javascript.js` re-exports from a JavaScript module with the type `json`.
 
-node v26 runs each entry as an ES module from the folder. It finds the error when it links the modules, so it must exit with a code other than 0, print nothing on standard output, since no module runs, not even one that the entry imports, and print a `SyntaxError`, or a `TypeError` with an `ERR_IMPORT_ATTRIBUTE_` code, on standard error. jsn finds the same errors when it compiles the program, so the given compiler must exit with a code other than 0 and write no executable. The outputs of node and jsn are not compared byte for byte, since node reports the error when the program runs and jsn when it is compiled. No stored output is read, so the folder holds only the `.js` files.
+`static-unknown-extension.js` resolves its name and is refused for the extension of the file it imports, `.txt`, as [docs/module-formats.md](../docs/module-formats.md#deciding-a-files-format) explains.
+
+node v26 runs each entry as an ES module from the folder. It finds the error when it links the modules, so it must exit with a code other than 0, print nothing on standard output, since no module runs, not even one that the entry imports, and print a `SyntaxError`, or a `TypeError` with an `ERR_IMPORT_ATTRIBUTE_` or `ERR_UNKNOWN_FILE_EXTENSION` code, on standard error. jsn finds the same errors when it compiles the program, so the given compiler must exit with a code other than 0 and write no executable. The outputs of node and jsn are not compared byte for byte, since node reports the error when the program runs and jsn when it is compiled. No stored output is read, so the folder holds only the `.js` files.
 
 Only the `.js` files directly in the folder are entries. The modules in `lib/` are what the entries import: run alone, each either links, or fails for the same reason as the entry that imports it.
 

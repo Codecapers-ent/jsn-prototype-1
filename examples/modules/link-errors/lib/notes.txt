@@ -1,0 +1,2 @@
+// JavaScript in a file whose extension names no format, which node does not load.
+export const note = 1

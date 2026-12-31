@@ -201,6 +201,7 @@ test "import_meta_of gives dirname and filename for POSIX and Windows paths" {
     module_records.init_module_records(rt);
     defer module_records.deinit_module_records(rt);
 
+    module_records.table_of(rt).entry = 1;
     const cases = [_]struct { u64, []const u8, []const u8 }{
         .{ 0, "/work", "/work/main.js" },
         .{ 1, "C:\\app", "C:\\app\\main.js" },
@@ -212,6 +213,8 @@ test "import_meta_of gives dirname and filename for POSIX and Windows paths" {
         try test_runtime.expect_text(rt, dirname, case[1]);
         const filename = test_runtime.outcome_of(rt, object.get_property(rt, meta, define.key_of(rt, "filename")));
         try test_runtime.expect_text(rt, filename, case[2]);
+        const main = test_runtime.outcome_of(rt, object.get_property(rt, meta, define.key_of(rt, "main")));
+        try test_runtime.expect_value(main, value_module.from_boolean(case[0] == 1));
     }
     const builtin = module_records.import_meta_of(rt, 3);
     const missing = test_runtime.outcome_of(rt, object.get_property(rt, builtin, define.key_of(rt, "filename")));
@@ -416,7 +419,7 @@ test "has_async_graph, note_entry_evaluation and index_of_path read the modules"
     const rt = host.rt;
     const main_requests = [_]u64{1};
     const middle_requests = [_]u64{ 0, 2 };
-    const import_type = "json";
+    const import_type = "\x00json";
     var program: ThreeModules = .{
         .program = .{
             .module_count = 3,
@@ -436,8 +439,8 @@ test "has_async_graph, note_entry_evaluation and index_of_path read the modules"
     program.modules[0].requested_module_count = main_requests.len;
     program.modules[1].requested_modules_address = @intFromPtr(&middle_requests);
     program.modules[1].requested_module_count = middle_requests.len;
-    program.modules[1].import_type_address = @intFromPtr(import_type.ptr);
-    program.modules[1].import_type_length = import_type.len;
+    program.modules[1].instance_address = @intFromPtr(import_type.ptr);
+    program.modules[1].instance_length = import_type.len;
     rt.program = &program.program;
     module_records.init_module_records(rt);
     defer module_records.deinit_module_records(rt);

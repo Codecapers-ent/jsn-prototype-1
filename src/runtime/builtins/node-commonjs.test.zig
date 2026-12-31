@@ -16,6 +16,7 @@ const errors = @import("../errors.zig");
 const function = @import("../function.zig");
 const module_records = @import("../module-records.zig");
 const node_modules = @import("node-modules.zig");
+const package_json = @import("node-package-json.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
@@ -171,27 +172,6 @@ fn call_outcome(
 // the value when it returns.
 //
 fn outcome_of_void(rt: *Runtime, result: runtime_state.Thrown!void) test_runtime.Outcome {
-    if (result) |_| {
-        return .{
-            .value = undefined_value,
-        };
-    } else |_| {
-        const thrown = rt.pending_exception;
-        rt.pending_exception = undefined_value;
-        return .{
-            .thrown = thrown,
-        };
-    }
-}
-
-//
-// Turns the outcome of starting a for-of loop into an Outcome, with undefined as the
-// value when it starts.
-//
-fn outcome_of_for_of(
-    rt: *Runtime,
-    result: runtime_state.Thrown!node_commonjs.ForOf,
-) test_runtime.Outcome {
     if (result) |_| {
         return .{
             .value = undefined_value,
@@ -909,7 +889,7 @@ fn make_module(
     const module = try node_commonjs.construct_module(rt, state, text(rt, id), undefined_value);
     try set_property(rt, module, "filename", text(rt, filename));
     try set_property(rt, module, "path", text(rt, folder));
-    const paths = try node_commonjs.node_module_paths(rt, state, text(rt, folder));
+    const paths = try node_commonjs.node_module_paths(rt, text(rt, folder));
     try set_property(rt, module, "paths", paths);
     return module;
 }
@@ -1406,17 +1386,15 @@ test "invalid_arg_type names what was received" {
     );
 }
 
-test "update_children and slashes follow the JavaScript" {
+test "update_children follows the JavaScript" {
     //
     // A child is pushed onto a parent's children, twice without scanning and once
-    // with scanning, and nowhere for a missing parent or falsy children. Slashes
-    // converts backslashes only when the path separator is a backslash.
+    // with scanning, and nowhere for a missing parent or falsy children.
     //
     var fixture: Fixture = undefined;
     try fixture.init("/");
     defer fixture.deinit();
     const rt = fixture.rt;
-    const state = fixture.state;
     const parent = object.create_plain_object(rt);
     const children = node_shared.make_array(rt);
     try set_property(rt, parent, "children", children);
@@ -1441,55 +1419,46 @@ test "update_children and slashes follow the JavaScript" {
     try node_commonjs.update_children(rt, childless, child, false);
     const push_calls = try recorder_calls(rt, push_recorder);
     try testing.expectEqual(@as(u64, 1), array_module.length_of(push_calls));
-
-    try expect_text(rt, try node_commonjs.slashes(rt, state, text(rt, "a\\b")), "a\\b");
-    try expect_number(try node_commonjs.slashes(rt, state, number(3)), 3);
-    try set_property(rt, fixture.path, "sep", text(rt, "\\"));
-    try expect_text(rt, try node_commonjs.slashes(rt, state, text(rt, "a\\b\\c")), "a/b/c");
-    try expect_text(rt, try node_commonjs.slashes(rt, state, text(rt, "a/b")), "a/b");
 }
 
 test "node_module_paths lists the node_modules folders" {
     //
     // The folders run from the module's folder up to the root, skipping a folder
-    // named node_modules, with "/node_modules" once at the end; the root gives only
-    // "/node_modules", a relative folder is resolved first, and backslash separators
-    // are made slashes.
+    // named node_modules; the root gives only "/node_modules", a relative folder is
+    // resolved first, and Windows paths keep their drive and backslashes.
     //
     var fixture: Fixture = undefined;
     try fixture.init("/");
     defer fixture.deinit();
     const rt = fixture.rt;
-    const state = fixture.state;
+    const os = rt.platform.os;
+    defer rt.platform.os = os;
+    rt.platform.os = .linux;
 
     try expect_text_list(
         rt,
-        try node_commonjs.node_module_paths(rt, state, text(rt, "/")),
+        try node_commonjs.node_module_paths(rt, text(rt, "/")),
         &.{"/node_modules"},
     );
     try expect_text_list(
         rt,
-        try node_commonjs.node_module_paths(rt, state, text(rt, "/a/b")),
+        try node_commonjs.node_module_paths(rt, text(rt, "/a/b")),
         &.{ "/a/b/node_modules", "/a/node_modules", "/node_modules" },
     );
     try expect_text_list(
         rt,
-        try node_commonjs.node_module_paths(rt, state, text(rt, "/a/node_modules/b")),
+        try node_commonjs.node_module_paths(rt, text(rt, "/a/node_modules/b")),
         &.{ "/a/node_modules/b/node_modules", "/a/node_modules", "/node_modules" },
     );
     try expect_text_list(
         rt,
-        try node_commonjs.node_module_paths(rt, state, text(rt, "/node_modules")),
+        try node_commonjs.node_module_paths(rt, text(rt, "/node_modules")),
         &.{"/node_modules"},
     );
-    try expect_text_list(
-        rt,
-        try node_commonjs.node_module_paths(rt, state, text(rt, "a/b")),
-        &.{
-            "/work/a/b/node_modules", "/work/a/node_modules",
-            "/work/node_modules",     "/node_modules",
-        },
-    );
+    const relative = array_module.dense_elements_of(try node_commonjs.node_module_paths(rt, text(rt, "a/b")));
+    const first = try bytes_of(rt, relative[0]);
+    defer testing.allocator.free(first);
+    try testing.expect(first[0] == '/' and std.mem.endsWith(u8, first, "/a/b/node_modules"));
     const paths_function = try fixture.value("nodeModulePaths");
     const through_export = try call_value(rt, paths_function, undefined_value, &.{text(rt, "/x")});
     try expect_text_list(rt, through_export, &.{ "/x/node_modules", "/node_modules" });
@@ -1501,51 +1470,11 @@ test "node_module_paths lists the node_modules folders" {
     );
     try expect_text_list(rt, constructed, &.{ "/x/node_modules", "/node_modules" });
 
-    const paths = node_commonjs.make_value_array(
-        rt,
-        &.{ text(rt, "/a/node_modules"), text(rt, "/node_modules"), text(rt, "/node_modules") },
-    );
-    const filter = node_commonjs.make_paths_filter(rt, paths);
-    try expect_function(rt, filter, "", 2, false);
-    const prototype_value = try property(rt, filter, "prototype");
-    try testing.expectEqual(undefined_value, prototype_value);
-    try testing.expectEqual(
-        value_module.true_value,
-        try call_value(rt, filter, undefined_value, &.{ text(rt, "/a/node_modules"), number(0) }),
-    );
-    try testing.expectEqual(
-        value_module.false_value,
-        try call_value(rt, filter, undefined_value, &.{ text(rt, "/node_modules"), number(1) }),
-    );
-    try testing.expectEqual(
-        value_module.true_value,
-        try call_value(rt, filter, undefined_value, &.{ text(rt, "/node_modules"), number(2) }),
-    );
-    const filter_construct = test_runtime.outcome_of(
-        rt,
-        function.construct(rt, filter, &.{}, filter),
-    );
-    switch (filter_construct) {
-        .value => {
-            return error.TestExpectedThrow;
-        },
-        .thrown => |thrown| {
-            try expect_text(rt, try property(rt, thrown, "name"), "TypeError");
-        },
-    }
-
-    var windows: Fixture = undefined;
-    try windows.init("\\");
-    defer windows.deinit();
-    const windows_paths = try node_commonjs.node_module_paths(
-        windows.rt,
-        windows.state,
-        text(windows.rt, "/a/b"),
-    );
+    rt.platform.os = .windows;
     try expect_text_list(
-        windows.rt,
-        windows_paths,
-        &.{ "/a/b/node_modules", "/a/node_modules", "/node_modules" },
+        rt,
+        try node_commonjs.node_module_paths(rt, text(rt, "C:\\a\\node_modules\\b\\")),
+        &.{ "C:\\a\\node_modules\\b\\node_modules", "C:\\a\\node_modules", "C:\\node_modules" },
     );
 }
 
@@ -2311,6 +2240,7 @@ test "require.resolve and resolve.paths answer from the module" {
     var globals = [_]u64{};
     install_program(rt, &program.program, &globals);
     defer module_records.deinit_module_records(rt);
+    try use_resolver(rt);
 
     const parent = try make_module(rt, state, "/app/main.js", "/app/main.js", "/app");
     const table = make_table(
@@ -2337,7 +2267,7 @@ test "require.resolve and resolve.paths answer from the module" {
     );
     try expect_text(
         rt,
-        try node_commonjs.resolve_filename(rt, state, parent, text(rt, "./helper.js")),
+        try node_commonjs.resolve_filename(rt, state, parent, text(rt, "./helper.js"), undefined_value),
         "/app/helper.js",
     );
     const missing = call_outcome(
@@ -2410,9 +2340,6 @@ test "require.resolve and resolve.paths answer from the module" {
     try testing.expect(try node_commonjs.request_is_relative(rt, text(rt, "./x")));
     try testing.expect(try node_commonjs.request_is_relative(rt, text(rt, "..")));
     try testing.expect(!try node_commonjs.request_is_relative(rt, text(rt, "/x")));
-    try testing.expect(try node_commonjs.request_is_path(rt, text(rt, "/x")));
-    try testing.expect(try node_commonjs.request_is_path(rt, text(rt, ".")));
-    try testing.expect(!try node_commonjs.request_is_path(rt, text(rt, "package")));
 }
 
 test "require errors carry the require stack and codes" {
@@ -2427,6 +2354,23 @@ test "require errors carry the require stack and codes" {
     defer fixture.deinit();
     const rt = fixture.rt;
     const state = fixture.state;
+    var program: Program(1) = .{
+        .program = .{
+            .module_count = 1,
+            .globals_address = 0,
+            .globals_count = 0,
+            .relocations_address = 0,
+            .relocation_count = 0,
+            .linked_image_base = 0,
+        },
+        .modules = .{
+            module_info("/app/entry.js", &.{}, &.{}),
+        },
+    };
+    var globals = [_]u64{};
+    install_program(rt, &program.program, &globals);
+    defer module_records.deinit_module_records(rt);
+    try use_resolver(rt);
     const constructor = try fixture.value("Module");
     const grandparent = try node_commonjs.construct_module(
         rt,
@@ -2443,7 +2387,7 @@ test "require errors carry the require stack and codes" {
     );
     try set_property(rt, parent, "filename", text(rt, "/app/helper.js"));
     try set_property(rt, parent, "path", text(rt, "/app"));
-    const paths = try node_commonjs.node_module_paths(rt, state, text(rt, "/app"));
+    const paths = try node_commonjs.node_module_paths(rt, text(rt, "/app"));
     try set_property(rt, parent, "paths", paths);
 
     const stack = try node_commonjs.require_stack_of(rt, state, parent);
@@ -2606,11 +2550,31 @@ test "forget_module clears the registry, cache and children" {
     );
 }
 
-test "index_of_request uses the table and falls back to run time" {
+//
+// Gives the program's resolver its state, which it makes from node:internal/errors, so a test needs
+// no such module.
+//
+fn use_resolver(rt: *Runtime) !void {
+    const state = try package_json.make_resolver_state(rt, object.create_plain_object(rt));
+    module_records.table_of(rt).resolver_state = state;
+}
+
+//
+// Checks what a request names: the module `index`, or nothing for -1.
+//
+fn expect_resolved(found: node_commonjs.Resolved, index: f64) !void {
+    if (index < 0) {
+        try testing.expect(found == .nothing);
+        return;
+    }
+    try expect_number(found.module, index);
+}
+
+test "resolve_request uses the table and falls back to run time" {
     //
-    // A parent's require table answers the index when it can, a table answer of -2
-    // and a parent with no table fall back to resolving at run time, and a table
-    // answer of -1 stands.
+    // A parent's require table answers the index when it can, and a table with no
+    // module for the request, a parent with no table and a request with options are
+    // resolved at run time.
     //
     var fixture: Fixture = undefined;
     try fixture.init("/");
@@ -2635,14 +2599,16 @@ test "index_of_request uses the table and falls back to run time" {
     var globals = [_]u64{};
     install_program(rt, &program.program, &globals);
     defer module_records.deinit_module_records(rt);
+    try use_resolver(rt);
 
+    try use_resolver(rt);
     const parent = try make_module(rt, state, "/app/main.js", "/app/main.js", "/app");
-    try expect_number(
-        try node_commonjs.index_of_request(rt, state, parent, text(rt, "./helper.js")),
+    try expect_resolved(
+        try node_commonjs.resolve_request(rt, state, parent, text(rt, "./helper.js"), undefined_value),
         1,
     );
-    try expect_number(
-        try node_commonjs.index_of_request(rt, state, parent, text(rt, "path")),
+    try expect_resolved(
+        try node_commonjs.resolve_request(rt, state, parent, text(rt, "path"), undefined_value),
         2,
     );
     const table = make_table(
@@ -2650,17 +2616,22 @@ test "index_of_request uses the table and falls back to run time" {
         try table_entries(rt, &.{ "./mapped.js", "./missing.js" }, &.{ 1, -1 }),
     );
     try node_commonjs.define_table(rt, state, parent, table);
-    try expect_number(
-        try node_commonjs.index_of_request(rt, state, parent, text(rt, "./mapped.js")),
+    try expect_resolved(
+        try node_commonjs.resolve_request(rt, state, parent, text(rt, "./mapped.js"), undefined_value),
         1,
     );
-    try expect_number(
-        try node_commonjs.index_of_request(rt, state, parent, text(rt, "./missing.js")),
+    try expect_resolved(
+        try node_commonjs.resolve_request(rt, state, parent, text(rt, "./missing.js"), undefined_value),
         -1,
     );
-    try expect_number(
-        try node_commonjs.index_of_request(rt, state, parent, text(rt, "./helper.js")),
+    try expect_resolved(
+        try node_commonjs.resolve_request(rt, state, parent, text(rt, "./helper.js"), undefined_value),
         1,
+    );
+    const options = object.create_plain_object(rt);
+    try expect_resolved(
+        try node_commonjs.resolve_request(rt, state, parent, text(rt, "./mapped.js"), options),
+        -1,
     );
     try expect_text_list(
         rt,
@@ -2674,7 +2645,7 @@ test "resolve_at_run_time finds files the way require does" {
     // A specifier the compiler could not see resolves to a built-in module by name, a
     // relative or absolute path with .js, .json and index files tried, and a bare
     // specifier in the parent's node_modules folders; a node: name with no built-in
-    // module and a name no candidate matches give -1.
+    // module and a name no file matches give nothing.
     //
     var fixture: Fixture = undefined;
     try fixture.init("/");
@@ -2704,6 +2675,7 @@ test "resolve_at_run_time finds files the way require does" {
     var globals = [_]u64{};
     install_program(rt, &program.program, &globals);
     defer module_records.deinit_module_records(rt);
+    try use_resolver(rt);
     const parent = try make_module(rt, state, "/app/main.js", "/app/main.js", "/app");
 
     const cases = [_]struct {
@@ -2776,114 +2748,33 @@ test "resolve_at_run_time finds files the way require does" {
         },
     };
     for (cases) |case| {
-        const index = try node_commonjs.resolve_at_run_time(
+        const found = try node_commonjs.resolve_at_run_time(
             rt,
             state,
             parent,
             text(rt, case.request),
+            undefined_value,
         );
-        try expect_number(index, case.index);
+        try expect_resolved(found, case.index);
     }
-
-    const bases = try node_commonjs.resolve_bases(rt, state, parent, text(rt, "./helper"), true);
-    try expect_text_list(rt, bases, &.{"/app/helper"});
-    const bare_bases = try node_commonjs.resolve_bases(rt, state, parent, text(rt, "pkg"), false);
-    try expect_text_list(rt, bare_bases, &.{ "/app/node_modules/pkg", "/node_modules/pkg" });
-    const join_folder = node_commonjs.make_join_folder(rt, state, text(rt, "pkg"));
-    try expect_function(rt, join_folder, "", 1, false);
-    try expect_text(
-        rt,
-        try call_value(rt, join_folder, undefined_value, &.{text(rt, "/app/node_modules")}),
-        "/app/node_modules/pkg",
-    );
-    const candidates = try node_commonjs.candidate_files(rt, text(rt, "/app/helper"));
-    try expect_text_list(
-        rt,
-        candidates,
-        &.{
-            "/app/helper", "/app/helper.js", "/app/helper.json",
-            "/app/helper/index.js", "/app/helper/index.json",
-        },
-    );
-    try expect_number(
-        try node_commonjs.find_candidate_index(
-            rt,
-            node_commonjs.make_value_array(rt, &.{ text(rt, "/nope"), text(rt, "/app/helper") }),
-        ),
-        1,
-    );
-    try expect_number(
-        try node_commonjs.find_candidate_index(
-            rt,
-            node_commonjs.make_value_array(rt, &.{text(rt, "/nope")}),
-        ),
-        -1,
-    );
-    const found = try node_commonjs.find_in_base(rt, text(rt, "/app/data"));
-    try testing.expect(found != null);
-    try expect_number(found.?, 2);
-    const not_found = try node_commonjs.find_in_base(rt, text(rt, "/nope"));
-    try testing.expectEqual(@as(?Value, null), not_found);
 
     const pathless = object.create_plain_object(rt);
-    try set_property(rt, pathless, "path", null_value);
+    try set_property(rt, pathless, "filename", null_value);
     try set_property(rt, pathless, "paths", null_value);
-    try expect_number(
-        try node_commonjs.resolve_at_run_time(rt, state, pathless, text(rt, "./missing-xyz")),
+    try expect_resolved(
+        try node_commonjs.resolve_at_run_time(rt, state, pathless, text(rt, "./missing-xyz"), undefined_value),
         -1,
     );
-    try expect_number(
-        try node_commonjs.resolve_at_run_time(rt, state, pathless, text(rt, "missing-xyz")),
+    try expect_resolved(
+        try node_commonjs.resolve_at_run_time(rt, state, pathless, text(rt, "missing-xyz"), undefined_value),
         -1,
     );
-}
-
-test "for-of helpers step and close an iterator" {
-    //
-    // The for-of helpers step an array's iterator to its end, close it for a return
-    // and close it on a throw keeping the thrown value.
-    //
-    var fixture: Fixture = undefined;
-    try fixture.init("/");
-    defer fixture.deinit();
-    const rt = fixture.rt;
-    const list = node_commonjs.make_value_array(rt, &.{ number(1), number(2) });
-    var loop = try node_commonjs.for_of_start(rt, list);
-    const first = try node_commonjs.for_of_next(rt, &loop);
-    try testing.expect(first != null);
-    try expect_number(first.?, 1);
-    try node_commonjs.for_of_close(rt, &loop);
-    var second_loop = try node_commonjs.for_of_start(rt, list);
-    _ = try node_commonjs.for_of_next(rt, &second_loop);
-    const second = try node_commonjs.for_of_next(rt, &second_loop);
-    try testing.expect(second != null);
-    try expect_number(second.?, 2);
-    try testing.expectEqual(@as(?Value, null), try node_commonjs.for_of_next(rt, &second_loop));
-    try node_commonjs.for_of_close(rt, &second_loop);
-    var throw_loop = try node_commonjs.for_of_start(rt, list);
-    const thrown = text(rt, "thrown value");
-    _ = runtime_state.throw_value(rt, thrown) catch {};
-    node_commonjs.for_of_close_on_throw(rt, &throw_loop);
-    try testing.expectEqual(thrown, rt.pending_exception);
-    rt.pending_exception = undefined_value;
-    const not_iterable = outcome_of_for_of(
-        rt,
-        node_commonjs.for_of_start(rt, number(3)),
-    );
-    switch (not_iterable) {
-        .value => {
-            return error.TestExpectedThrow;
-        },
-        .thrown => |value| {
-            try expect_text(rt, try property(rt, value, "name"), "TypeError");
-        },
-    }
 }
 
 test "createRequire makes a require for a path or file URL" {
     //
-    // createRequire takes an absolute path, a folder path ending in a slash, a file
-    // URL string with escapes and a Windows file URL, and an object with an href,
+    // createRequire takes an absolute path, a folder path ending in a slash, and a file
+    // URL string, with escapes and with a query,
     // and the require it makes resolves from that file, with the table the file
     // registered through registerRequires when it has one.
     //
@@ -2911,6 +2802,7 @@ test "createRequire makes a require for a path or file URL" {
     var globals = [_]u64{};
     install_program(rt, &program.program, &globals);
     defer module_records.deinit_module_records(rt);
+    try use_resolver(rt);
     const path_namespace = object.create_plain_object(rt);
     try set_property(rt, path_namespace, "default", fixture.path);
     mark_evaluated(rt, 2, path_namespace);
@@ -2969,20 +2861,7 @@ test "createRequire makes a require for a path or file URL" {
         try call_value(rt, url_paths, undefined_value, &.{text(rt, "./helper.js")}),
         &.{"/app/with space"},
     );
-    const windows_require = try node_commonjs.create_require(
-        rt,
-        state,
-        text(rt, "file:///C:/app/main.mjs"),
-    );
-    const windows_paths = try property(rt, try property(rt, windows_require, "resolve"), "paths");
-    try expect_text_list(
-        rt,
-        try call_value(rt, windows_paths, undefined_value, &.{text(rt, "./helper.js")}),
-        &.{"C:/app"},
-    );
-    const href_object = object.create_plain_object(rt);
-    try set_property(rt, href_object, "href", text(rt, "file:///app/main.mjs"));
-    const href_require = try node_commonjs.create_require(rt, state, href_object);
+    const href_require = try node_commonjs.create_require(rt, state, text(rt, "file:///app/main.mjs?query"));
     try testing.expect(object.is_callable(href_require));
 
     const meta = object.create_plain_object(rt);
@@ -3036,76 +2915,57 @@ test "createRequire makes a require for a path or file URL" {
 
 test "createRequire rejects filenames that name no file" {
     //
-    // A filename that is not a string or an object with a string href throws
-    // ERR_INVALID_ARG_TYPE naming what was received, a relative path throws
-    // ERR_INVALID_ARG_VALUE showing the filename as JSON, and a file URL with a bad
-    // escape throws the URIError decodeURIComponent throws.
+    // A filename that is no file URL and no absolute path throws ERR_INVALID_ARG_VALUE with
+    // the filename, whatever is wrong with it.
     //
     var fixture: Fixture = undefined;
     try fixture.init("/");
     defer fixture.deinit();
     const rt = fixture.rt;
+    var program: Program(1) = .{
+        .program = .{
+            .module_count = 1,
+            .globals_address = 0,
+            .globals_count = 0,
+            .relocations_address = 0,
+            .relocation_count = 0,
+            .linked_image_base = 0,
+        },
+        .modules = .{
+            module_info("/app/entry.js", &.{}, &.{}),
+        },
+    };
+    var globals = [_]u64{};
+    install_program(rt, &program.program, &globals);
+    defer module_records.deinit_module_records(rt);
+    const make = make_recorder(rt, "ERR_INVALID_ARG_VALUE", 3, object.create_plain_object(rt));
+    const codes = object.create_plain_object(rt);
+    try set_property(rt, codes, "ERR_INVALID_ARG_VALUE", make);
+    module_records.table_of(rt).resolver_state = try package_json.make_resolver_state(rt, codes);
     const create_require = try fixture.value("createRequire");
-
-    const number_name = call_outcome(rt, create_require, undefined_value, &.{number(3)});
-    try expect_error(
-        rt,
-        number_name,
-        "TypeError",
-        "ERR_INVALID_ARG_TYPE",
-        "The \"filename\" argument must be a file URL object, file URL string, or " ++
-            "absolute path string. Received type number (3)",
-    );
-    const href_number = object.create_plain_object(rt);
-    try set_property(rt, href_number, "href", number(3));
-    const bad_href = call_outcome(rt, create_require, undefined_value, &.{href_number});
-    switch (bad_href) {
-        .value => {
-            return error.TestExpectedThrow;
-        },
-        .thrown => |thrown| {
-            try expect_text(rt, try property(rt, thrown, "code"), "ERR_INVALID_ARG_TYPE");
-            try expect_text(
-                rt,
-                try property(rt, thrown, "message"),
-                "The \"filename\" argument must be a file URL object, file URL string, or " ++
-                    "absolute path string. Received an instance of Object",
-            );
-        },
+    const href_only = object.create_plain_object(rt);
+    try set_property(rt, href_only, "href", text(rt, "file:///app/main.mjs"));
+    const filenames = [_]Value{
+        number(3),
+        href_only,
+        text(rt, "relative/main.mjs"),
+        text(rt, "http://host/main.mjs"),
+        text(rt, "file:///app/%E0%A4%A"),
+        text(rt, "file:///app%2Fmain.mjs"),
+    };
+    for (filenames, 1..) |filename, count| {
+        switch (call_outcome(rt, create_require, undefined_value, &.{filename})) {
+            .value => return error.TestExpectedThrow,
+            .thrown => {},
+        }
+        const calls = try recorder_calls(rt, make);
+        try testing.expectEqual(count, array_module.length_of(calls));
+        const list = try property(rt, array_module.dense_elements_of(calls)[count - 1], "arguments");
+        const arguments = array_module.dense_elements_of(list);
+        try expect_text(rt, arguments[0], "filename");
+        try testing.expectEqual(filename, arguments[1]);
+        try expect_text(rt, arguments[2], "must be a file URL object, file URL string, or absolute path string");
     }
-    const relative = call_outcome(
-        rt,
-        create_require,
-        undefined_value,
-        &.{text(rt, "relative/main.mjs")},
-    );
-    try expect_error(
-        rt,
-        relative,
-        "TypeError",
-        "ERR_INVALID_ARG_VALUE",
-        "The argument 'filename' must be a file URL object, file URL string, or " ++
-            "absolute path string. Received \"relative/main.mjs\"",
-    );
-    const invalid_error = try node_commonjs.invalid_filename_error(rt, text(rt, "relative.js"));
-    try expect_text(rt, try property(rt, invalid_error, "code"), "ERR_INVALID_ARG_VALUE");
-    const bad_escape = call_outcome(
-        rt,
-        create_require,
-        undefined_value,
-        &.{text(rt, "file:///app/%E0%A4%A")},
-    );
-    switch (bad_escape) {
-        .value => {
-            return error.TestExpectedThrow;
-        },
-        .thrown => |thrown| {
-            try expect_text(rt, try property(rt, thrown, "name"), "URIError");
-        },
-    }
-    try testing.expect(try node_commonjs.is_windows_file_path(rt, text(rt, "/C:/app/main.mjs")));
-    try testing.expect(!try node_commonjs.is_windows_file_path(rt, text(rt, "/app/main.mjs")));
-    try testing.expect(!try node_commonjs.is_windows_file_path(rt, text(rt, "C:/app/main.mjs")));
 }
 
 test "native bridge helpers answer module indexes and paths" {
@@ -3222,18 +3082,6 @@ test "native bridge helpers answer module indexes and paths" {
             "instead. To see where the top-level await comes from, use " ++
             "--experimental-print-required-tla.",
     );
-
-    const directory = try node_commonjs.cwd_value(rt);
-    try testing.expect(value_module.is_string(directory));
-    try testing.expect(string.length_of(directory) > 0);
-    const directory_bytes = try bytes_of(rt, directory);
-    defer testing.allocator.free(directory_bytes);
-    //
-    // The directory is absolute: a leading slash, or a drive letter and a colon on Windows.
-    //
-    const is_drive = directory_bytes.len > 2 and std.ascii.isAlphabetic(directory_bytes[0]) and
-        directory_bytes[1] == ':';
-    try testing.expect(directory_bytes[0] == '/' or is_drive);
 }
 
 test "require reads the module require method at call time" {

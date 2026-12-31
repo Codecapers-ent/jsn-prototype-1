@@ -2079,7 +2079,7 @@ const test_failures = [_]linker.LinkFailure{
         .kind = .attributes,
         .message = "\x0b\x00\x00\x00/value.json",
         .loaded_modules = &.{0},
-        .import_type = "css",
+        .instance = "css",
     },
 };
 
@@ -2132,13 +2132,13 @@ test "link_program writes a record for each module that cannot run" {
                 try testing.expectEqual(@as(u64, loaded), std.mem.readInt(u64, entry, .little));
             }
             try testing.expectEqual(@as(u64, 0), words[9]);
-            const import_type = failure.import_type orelse "";
-            try testing.expectEqual(@as(u64, import_type.len), words[13]);
-            if (failure.import_type == null) {
+            const instance = failure.instance orelse "";
+            try testing.expectEqual(@as(u64, instance.len), words[13]);
+            if (failure.instance == null) {
                 try testing.expectEqual(@as(u64, 0), words[12]);
             } else {
                 const type_offset = words[12] - layout.base;
-                try testing.expectEqualStrings(import_type, bytes[type_offset..][0..import_type.len]);
+                try testing.expectEqualStrings(instance, bytes[type_offset..][0..instance.len]);
             }
             const message_offset = words[10] - layout.base;
             try testing.expectEqual(@as(u64, failure.message.len), words[11]);

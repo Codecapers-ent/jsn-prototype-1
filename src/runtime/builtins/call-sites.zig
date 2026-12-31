@@ -418,7 +418,7 @@ pub fn file_name_of(rt: *Runtime, info: *const FunctionInfo) Value {
     const gpa = runtime_state.system_allocator(rt);
     var url: std.ArrayList(u8) = .empty;
     defer url.deinit(gpa);
-    module_records.append_file_url(rt, &url, path);
+    module_records.append_module_url(rt, &url, module);
     return string.string_from_wtf8(rt, url.items);
 }
 

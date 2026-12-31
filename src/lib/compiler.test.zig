@@ -1906,7 +1906,7 @@ test "__compile_load_file_on_import records refused attributes and import types"
     try expectEqualStrings("\x04\x00\x00\x00mode\x04\x00\x00\x00fast", imports[0].refusal.?.attributes);
     try expectEqualStrings("node:internal/errors", imports[1].path);
     try expect(imports[1].is_dynamic);
-    try expectEqualStrings("a.ts\x00json", imports[2].path);
+    try expectEqualStrings("a.ts\x00\x00json", imports[2].path);
     try expect(imports[2].refusal == null);
     try expectEqualStrings("a.ts", compiler.__compile_key_path(imports[2].path));
     try std.testing.checkAllAllocationFailures(gpa, attributed_import_example, .{});
@@ -3240,8 +3240,8 @@ test "import attributes node refuses fail the import of the module that has them
     for (files) |file| {
         if (std.mem.eql(u8, file.path, "types.ts")) {
             typed_count += 1;
-            if (file.import_type) |import_type| {
-                try expectEqualStrings("a", import_type);
+            if (file.instance) |instance| {
+                try expectEqualStrings("\x00a", instance);
             }
         }
     }
@@ -3315,7 +3315,7 @@ test "a CommonJS TypeScript file is one module with a namespace for each type" {
         try expect(files[plain].module_code.?.lowered.is_commonjs);
         var typed_count: usize = 0;
         for (files) |file| {
-            if (file.import_type == null) {
+            if (file.instance == null) {
                 continue;
             }
             typed_count += 1;
@@ -3324,6 +3324,111 @@ test "a CommonJS TypeScript file is one module with a namespace for each type" {
             try expectEqual(plain, file.imports.items[0].file_index);
         }
         try expectEqual(expected_count, typed_count);
+    }
+}
+
+//
+// Checks a file is a module for each query and fragment an import names it by, that a CommonJS file
+// among them holds its code once, and that `require` reads neither, and that an import of a file with
+// an extension node knows no format for is refused, though `require` takes one.
+//
+test "a file is a module for each query and fragment" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
+    const gpa = std.testing.allocator;
+    var test_load: TestLoad = .empty;
+    defer free_test_load(gpa, &test_load);
+    try load_node_files(gpa, &test_load, "/w/main.mjs", &.{
+        .{
+            .path = "/w/main.mjs",
+            .source = "import \"./a.mjs\"\nimport \"./a.mjs?b#c\"\nimport \"./a.mjs?b#c\"\nimport \"./c.cjs#d\"\n" ++
+                "import \"./t.ts?e\" with { type: \"f\" }\nimport \"./n.txt\"\nimport \"./gone.txt\"\n",
+        },
+        .{
+            .path = "/w/a.mjs",
+            .source = "export default 1\n",
+        },
+        .{
+            .path = "/w/c.cjs",
+            .source = "require('./n.txt')\n",
+        },
+        .{
+            .path = "/w/t.ts",
+            .source = "export default 1\n",
+        },
+        .{
+            .path = "/w/n.txt",
+            .source = "module.exports = 1\n",
+        },
+    });
+    const indexes = &test_load.load_state.file_indexes;
+    for ([_][]const u8{ "/w/a.mjs", "/w/a.mjs\x00?b#c", "/w/t.ts\x00?e\x00f", "/w/c.cjs", "/w/n.txt", "/w/gone.txt" }) |key| {
+        try expect(indexes.contains(key));
+    }
+    const files = test_load.load_state.files.items;
+    const alias = files[indexes.get("/w/c.cjs\x00#d").?];
+    try expect(!alias.module_code.?.lowered.is_commonjs);
+    try expectEqual(indexes.get("/w/c.cjs").?, alias.imports.items[0].file_index);
+    const refused = files[indexes.get(module_resolver.unknown_extension_prefix ++ "/w/n.txt").?];
+    try expectEqual(compiler.FileOutcome.not_found, refused.outcome);
+    try expectEqualStrings(compiler.unknown_extension_message, compiler.__compile_not_found_message(refused.path));
+    try expectEqualStrings(compiler.file_not_found_message, compiler.__compile_not_found_message("/w/gone.txt"));
+}
+
+//
+// Checks a program that may resolve a name as it runs holds the package.json files that its modules
+// are found through, as modules only the entry may load, and that another program holds none.
+//
+test "a program that resolves names holds the package.json files of its modules" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
+    const gpa = std.testing.allocator;
+    const literal = "require('dep')\n";
+    for ([_][]const u8{ literal, literal ++ "require.resolve('dep')\n" }, [_]bool{ false, true }) |source, resolves_names| {
+        var test_load: TestLoad = .empty;
+        defer free_test_load(gpa, &test_load);
+        try load_node_files(gpa, &test_load, "/w/main.cjs", &.{
+            .{
+                .path = "/w/main.cjs",
+                .source = source,
+            },
+            .{
+                .path = "/w/package.json",
+                .source = "{}",
+            },
+            .{
+                .path = "/w/node_modules/dep/package.json",
+                .source = "{ \"main\": \"dist/a.js\" }",
+            },
+            .{
+                .path = "/w/node_modules/dep/dist/package.json",
+                .source = "{ \"type\": \"commonjs\" }",
+            },
+            .{
+                .path = "/w/node_modules/dep/dist/a.js",
+                .source = "exports.a = 1\n",
+            },
+        });
+        const files = test_load.load_state.files.items;
+        try expectEqual(resolves_names, files[0].module_code.?.lowered.resolves_names);
+        for ([_][]const u8{
+            "/w/package.json",
+            "/w/node_modules/dep/package.json",
+            "/w/node_modules/dep/dist/package.json",
+        }) |path| {
+            const file_index = test_load.load_state.file_indexes.get(path) orelse {
+                try expect(!resolves_names);
+                continue;
+            };
+            try expect(resolves_names);
+            var is_imported = false;
+            for (files[0].imports.items) |import| {
+                is_imported = is_imported or (import.file_index == file_index and import.is_dynamic);
+            }
+            try expect(is_imported);
+        }
     }
 }
 

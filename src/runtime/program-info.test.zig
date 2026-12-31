@@ -145,11 +145,16 @@ test "path_of and requested_modules_of read the module's slices" {
 test "import_type_of and FailedAttributes read import attributes" {
     var module = empty_module();
     try testing.expect(program_info.import_type_of(&module) == null);
-    const import_type = "json";
-    module.import_type_address = @intFromPtr(import_type.ptr);
-    module.import_type_length = import_type.len;
-    try testing.expectEqualStrings(import_type, program_info.import_type_of(&module).?);
-    module.import_type_length = 0;
+    try testing.expectEqualStrings("", program_info.url_suffix_of(&module));
+    const import_type = "?a#b\x00json";
+    module.instance_address = @intFromPtr(import_type.ptr);
+    module.instance_length = import_type.len;
+    try testing.expectEqualStrings("json", program_info.import_type_of(&module).?);
+    try testing.expectEqualStrings("?a#b", program_info.url_suffix_of(&module));
+    module.instance_length = "?a#b".len;
+    try testing.expect(program_info.import_type_of(&module) == null);
+    try testing.expectEqualStrings("?a#b", program_info.url_suffix_of(&module));
+    module.instance_length += 1;
     try testing.expectEqualStrings("", program_info.import_type_of(&module).?);
 
     var strings: program_info.FailedAttributes = .{ .rest = "\x02\x00\x00\x00/a\x00\x00\x00\x00\x01\x00\x00\x00b" };

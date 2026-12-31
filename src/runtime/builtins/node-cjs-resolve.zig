@@ -75,6 +75,13 @@ pub fn keep(resolver: *const Resolver, text: []u8) []const u8 {
 }
 
 //
+// Returns the text of the string `value`, which the arena holds.
+//
+pub fn keep_value(resolver: *const Resolver, value: Value) []const u8 {
+    return keep(resolver, package_json.utf8_of(resolver.rt, value));
+}
+
+//
 // path.resolve(...parts).
 //
 pub fn resolve_path(resolver: *const Resolver, parts: []const []const u8) Thrown![]const u8 {

@@ -452,8 +452,10 @@ pub fn find_import(rt: *Runtime, gpa: std.mem.Allocator, referrer: u64, specifie
     var bytes: errors.MessageText = .empty;
     defer bytes.deinit(runtime_state.system_allocator(rt));
     errors.append_string(rt, &bytes, specifier);
-    const referrer_path = program_info.path_of(module_records.info_of(rt, referrer));
-    return module_resolution.find_import(rt, gpa, referrer_path, bytes.items);
+    var parent_url: std.ArrayList(u8) = .empty;
+    defer parent_url.deinit(runtime_state.system_allocator(rt));
+    module_records.append_module_url(rt, &parent_url, module_records.info_of(rt, referrer));
+    return module_resolution.find_import(rt, gpa, parent_url.items, bytes.items);
 }
 
 //
@@ -472,9 +474,9 @@ pub fn dynamic_import_source_specifier(rt: *Runtime, referrer: u64, specifier: V
     };
     switch (found) {
         .module => |index| return module_records.dynamic_import_source(rt, index),
-        .not_compiled => |name| {
+        .not_compiled => |missing| {
             var jobs = module_records.import_settle_jobs;
-            throw_source_not_compiled(rt, name, &jobs) catch {
+            throw_source_not_compiled(rt, missing, &jobs) catch {
                 const result = promise.create_intrinsic_promise(rt);
                 module_records.settle_import_later(rt, result, promise.take_exception(rt), true, jobs);
                 return result;
@@ -503,16 +505,16 @@ pub fn dynamic_import_specifier(rt: *Runtime, referrer: u64, specifier: Value, o
     };
     switch (found) {
         .module => |index| return module_records.dynamic_import_with(rt, index, attributes),
-        .not_compiled => |name| {
-            throw_not_compiled(rt, name) catch {};
+        .not_compiled => |missing| {
+            throw_not_compiled(rt, missing) catch {};
             return module_records.failed_import(rt, promise.take_exception(rt));
         },
     }
 }
 
 //
-// Throws why a source phase import of the module `name`, the path of a file or a URL that node would
-// load and the program does not hold, fails, as node's loader does without running the module: for
+// Throws why a source phase import of the module `missing`, which node would load and the program does
+// not hold, fails, as node's loader does without running the module: for
 // JSON ERR_IMPORT_ATTRIBUTE_MISSING (a source phase import takes no attributes), and for JavaScript
 // node's ERR_SOURCE_PHASE_NOT_DEFINED SyntaxError, since a JavaScript module has no source object. A
 // file that cannot be read as either would need jsn to compile it while the program runs, so it
@@ -520,8 +522,9 @@ pub fn dynamic_import_specifier(rt: *Runtime, referrer: u64, specifier: Value, o
 // import() rejects, and gets one more for the SyntaxError, which node throws once the module's job
 // has loaded.
 //
-pub fn throw_source_not_compiled(rt: *Runtime, name: []const u8, jobs: *u32) Thrown!noreturn {
-    const url = import_attributes.url_of_path(rt, name);
+pub fn throw_source_not_compiled(rt: *Runtime, missing: module_resolution.NotCompiled, jobs: *u32) Thrown!noreturn {
+    const name = missing.path;
+    const url = try string.concat(rt, import_attributes.url_of_path(rt, name), string.string_from_wtf8(rt, missing.url_suffix));
     if (import_attributes.valid_type_of_path(name) == .json) {
         return import_attributes.throw_coded(rt, "ERR_IMPORT_ATTRIBUTE_MISSING", &.{
             url,
@@ -532,7 +535,7 @@ pub fn throw_source_not_compiled(rt: *Runtime, name: []const u8, jobs: *u32) Thr
     const is_javascript = std.mem.endsWith(u8, name, ".js") or std.mem.endsWith(u8, name, ".mjs") or
         std.mem.endsWith(u8, name, ".cjs") or (data_url.is_data_url(name) and data_url.format_of(name) == .module);
     if (!is_javascript) {
-        return throw_not_compiled(rt, name);
+        return throw_not_compiled(rt, missing);
     }
     var message: errors.MessageText = .empty;
     defer message.deinit(runtime_state.system_allocator(rt));
@@ -548,11 +551,12 @@ pub fn throw_source_not_compiled(rt: *Runtime, name: []const u8, jobs: *u32) Thr
 //
 // Throws jsn's EvalError for a module node would load that was not compiled into the program.
 //
-pub fn throw_not_compiled(rt: *Runtime, name: []const u8) Thrown {
+pub fn throw_not_compiled(rt: *Runtime, missing: module_resolution.NotCompiled) Thrown {
     var message: errors.MessageText = .empty;
     defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "jsn cannot load a module at run time that it did not compile: '");
-    errors.append_text(rt, &message, name);
+    errors.append_text(rt, &message, missing.path);
+    errors.append_text(rt, &message, missing.url_suffix);
     errors.append_text(rt, &message, "'. Import it with a string literal so jsn compiles it into the program.");
     return errors.throw_built(rt, .eval_error, &message);
 }

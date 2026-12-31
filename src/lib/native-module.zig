@@ -112,8 +112,9 @@ pub fn lower_native_module(
 //
 // Builds the lowered module that gives the exports of the module at `path`, its default export and
 // every other name, and has no code of its own, into `lowered`, which the caller frees with
-// lower_module.free_lowered_module. It is what node gives a CommonJS TypeScript module for each
-// `type` import attribute: a namespace of its own around the one module.exports.
+// lower_module.free_lowered_module. It is what node gives a CommonJS module for each query and
+// fragment, and a TypeScript one for each `type` import attribute, that it is imported with: a
+// namespace of its own around the one module.exports.
 //
 pub fn lower_alias_module(gpa: Allocator, path: []const u8, lowered: *LoweredModule) Allocator.Error!void {
     try lower_native_module(gpa, .{

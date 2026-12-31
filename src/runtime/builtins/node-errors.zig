@@ -2168,7 +2168,7 @@ pub fn lazy_require(rt: *Runtime, path: []const u8, name: []const u8) Thrown!Val
             }
         }
     }
-    return exports_elements.throw_not_compiled(rt, path);
+    return exports_elements.throw_not_compiled(rt, .{ .path = path });
 }
 
 //

@@ -23,12 +23,8 @@ These are not faults, so they are left out: what jsn leaves out on purpose, whic
 
 ## Compiler and modules
 
-- **A `type` worked out as the program runs:** for a TypeScript module that no import names under that type, `import()` gives an `EvalError`, where node loads it. [import-attributes.md](docs/import-attributes.md#departures-from-node)
-- **A query or fragment in a specifier:** `./a.js?1` and `./a.js?2` are one module, where node has a module for each URL, with its own `import.meta.url`. [module-formats.md](docs/module-formats.md#what-jsn-cannot-do)
-- **A static import of a file with an unknown extension:** `import "./notes.txt"` compiles the file as JavaScript, where node gives `ERR_UNKNOWN_FILE_EXTENSION`. A computed `import()` gives node's error. [module-formats.md](docs/module-formats.md#deciding-a-files-format)
-- **`import.meta.resolve`:** a package name throws, where node resolves it through `node_modules`. [module-formats.md](docs/module-formats.md#what-jsn-cannot-do)
-- **`require.resolve`:** its `paths` option is not supported. [module-formats.md](docs/module-formats.md#what-jsn-cannot-do)
-- **Computed `require`:** it reads no `package.json`, so it misses a compiled module that is reached through a package's `"exports"` or `"main"`. [module-formats.md](docs/module-formats.md#import-and-computed-specifiers)
+- **A `type` or a query worked out as the program runs:** `import()` of a module of the program under a query, a fragment or, for a TypeScript module, a `type` that no import names gives an `EvalError`, where node runs the module again. [import-attributes.md](docs/import-attributes.md#departures-from-node), [module-formats.md](docs/module-formats.md#what-jsn-cannot-do)
+- **Global module folders:** `NODE_PATH`, `~/.node_modules`, `~/.node_libraries` and node's own `lib/node` folder are not looked in, by the compiler or by a `require` worked out as the program runs, and `require.resolve.paths` does not list them. [module-formats.md](docs/module-formats.md#what-jsn-cannot-do)
 - **Deeply nested code:** nothing limits the depth or checks the stack, so the compiler can run out of stack and crash. [front-end.md](docs/front-end.md#limits)
 - **`x += 1` in a strict function inside `with`:** when reading `x` deletes it, jsn always throws, where node does not throw if the strict function itself holds the statement. [strict-mode.md](docs/strict-mode.md#the-with-statement)
 

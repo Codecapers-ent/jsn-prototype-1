@@ -35,6 +35,8 @@ A URL instance holds no own properties. Its parts live in a state object in a We
 
 ## Domains
 
+`fileURLToPath` and `fileURLToPathBuffer` share `path_of_file_url`, a port of `getPathFromURLPosix`, `getPathFromURLWin32` and the two that give a Buffer in node's `lib/internal/url.js`. The string refuses an encoded separator and decodes as `decodeURIComponent` does, so an escape that is not UTF-8 throws a `URIError`; the Buffer keeps the bytes of every escape. Its third kind, `native`, is node's C++ `url::FileURLToPath`, which the package.json reader uses.
+
 Domain to ASCII runs the UTS #46 processing node runs with hyphens unchecked and STD3 rules off: the full stop variants become dots, ignored code points drop out, the rest is compatibility-normalised, composed and lowercased, and each label with a non-ASCII code point is punycode-encoded behind `xn--`. Empty labels and labels of underscores stand, as node's do. The mapping is not the whole of UTS #46: a code point whose mapping is more than normalisation and case folding, such as a ligature node folds to two letters in a hostname pattern, can give a different label here. Domain to Unicode decodes each `xn--` label whose decoding encodes back to itself and leaves the rest as they stand.
 
 ## What is left out

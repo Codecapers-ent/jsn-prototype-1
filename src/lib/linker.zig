@@ -260,9 +260,10 @@ pub const LinkFailure = struct {
     loaded_modules: []const u32 = &.{},
 
     //
-    // The `type` import attribute that names this instance of a TypeScript module, or null.
+    // What tells this instance of the module from the others of its file, as program-info.zig's
+    // ModuleInfo describes it, or null for the one without any.
     //
-    import_type: ?[]const u8 = null,
+    instance: ?[]const u8 = null,
 
     //
     // The conditions of the static imports on the way to the failure, as program-info.zig's
@@ -815,9 +816,10 @@ pub const LinkModule = struct {
     request_modules: []const u32,
 
     //
-    // The `type` import attribute that names this instance of a TypeScript module, or null.
+    // What tells this instance of the module from the others of its file, as program-info.zig's
+    // ModuleInfo describes it, or null for the one without any.
     //
-    import_type: ?[]const u8 = null,
+    instance: ?[]const u8 = null,
 
     //
     // The conditions of the module's static imports, as program-info.zig's LoadConditions reads
@@ -1183,6 +1185,11 @@ pub fn shake_for_program(
         try root_runtime_symbol(gpa, pack, module_resolution_symbol, failure.path, &roots, &report_roots);
         break;
     }
+    for (modules) |module| {
+        if (!module.module_code.lowered.resolves_names) continue;
+        try root_runtime_symbol(gpa, pack, module_resolution_symbol, module.path, &roots, &report_roots);
+        break;
+    }
     // The property names each module's string constants hold, which keep the built-in methods of
     // those names, or every name for a module that names properties by keys worked out as it
     // runs or names a method that looks up keys it is given.
@@ -1528,7 +1535,7 @@ pub fn plan_layout(
         .failure_count = options.failures.len,
     };
     for (options.failures) |failure| {
-        layout.failure_type_count += @intFromBool(failure.import_type != null);
+        layout.failure_type_count += @intFromBool(failure.instance != null);
     }
     for (modules) |module| {
         layout.condition_count += @intFromBool(module.conditions.len > 0);
@@ -1656,7 +1663,7 @@ pub fn __plan_layout_data(
             runtime_relocation_count;
         for (modules) |module| {
             count += module.module_code.data_relocations.len;
-            count += @intFromBool(module.import_type != null);
+            count += @intFromBool(module.instance != null);
         }
         layout.relocation_count = count + layout.failure_type_count + layout.condition_count;
     }
@@ -1704,7 +1711,7 @@ pub fn linker_rodata_size(modules: []const LinkModule, link: *const ModuleLink) 
         }
     }
     for (modules) |module| {
-        size += module.path.len + import_type_size(module.import_type) + conditions_size(module.conditions);
+        size += module.path.len + instance_size(module.instance) + conditions_size(module.conditions);
     }
     for (link.exports) |entry| {
         size += entry.name.len;
@@ -1713,10 +1720,10 @@ pub fn linker_rodata_size(modules: []const LinkModule, link: *const ModuleLink) 
 }
 
 //
-// Returns the bytes `import_type` takes in the read-only data.
+// Returns the bytes `instance` takes in the read-only data.
 //
-pub fn import_type_size(import_type: ?[]const u8) u64 {
-    const text = import_type orelse return 0;
+pub fn instance_size(instance: ?[]const u8) u64 {
+    const text = instance orelse return 0;
     return text.len;
 }
 
@@ -1797,7 +1804,7 @@ pub fn failures_rodata_size(failures: []const LinkFailure) u64 {
     for (failures) |failure| {
         assert(failure.path.len > 0);
         size += failure.loaded_modules.len * 8 + failure.path.len + failure.message.len +
-            import_type_size(failure.import_type) + conditions_size(failure.conditions);
+            instance_size(failure.instance) + conditions_size(failure.conditions);
     }
     return size;
 }
@@ -2279,7 +2286,7 @@ pub fn __write_program_program_info(writer: *LinkWriter, linker_rodata: []u8) vo
         rodata_cursor += module.path.len;
         const record_offset = program_info_size + index * module_info_size;
         std.mem.writeInt(u64, info[record_offset + 24 ..][0..8], path_address, .little);
-        __write_program_import_type(writer, linker_rodata, &rodata_cursor, record_offset, module.import_type);
+        __write_program_instance(writer, linker_rodata, &rodata_cursor, record_offset, module.instance);
         if (module.conditions.len > 0) {
             const message_address = base + layout.rodata_offset + rodata_cursor;
             __write_program_conditions(linker_rodata, &rodata_cursor, module.conditions);
@@ -2433,7 +2440,7 @@ pub fn __write_program_failures(
             __write_program_table_entry(writer, info_address + record_offset + field);
         }
         requests_address += failure.loaded_modules.len * 8;
-        __write_program_import_type(writer, linker_rodata, rodata_cursor, record_offset, failure.import_type);
+        __write_program_instance(writer, linker_rodata, rodata_cursor, record_offset, failure.instance);
     }
 }
 
@@ -2458,18 +2465,18 @@ pub fn __write_program_conditions(linker_rodata: []u8, rodata_cursor: *u64, cond
 }
 
 //
-// Writes `import_type`, the `type` import attribute that names an instance of a TypeScript module,
-// into `linker_rodata` from `rodata_cursor`, which it moves past it, and its address and length
-// into the ModuleInfo record at `record_offset`. Writes nothing for a module without one.
+// Writes `instance`, what tells an instance of a module from the others of its file, into
+// `linker_rodata` from `rodata_cursor`, which it moves past it, and its address and length into the
+// ModuleInfo record at `record_offset`. Writes nothing for a module without one.
 //
-pub fn __write_program_import_type(
+pub fn __write_program_instance(
     writer: *LinkWriter,
     linker_rodata: []u8,
     rodata_cursor: *u64,
     record_offset: u64,
-    import_type: ?[]const u8,
+    instance: ?[]const u8,
 ) void {
-    const text = import_type orelse return;
+    const text = instance orelse return;
     const layout = writer.layout;
     const info = writer.linker_data[layout.program_info_offset..];
     @memcpy(linker_rodata[rodata_cursor.*..][0..text.len], text);

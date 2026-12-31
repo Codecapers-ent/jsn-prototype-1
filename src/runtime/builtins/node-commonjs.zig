@@ -21,20 +21,20 @@ const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
-const iteration = @import("../iteration.zig");
 const import_attributes = @import("../import-attributes.zig");
 const module_namespace = @import("../module-namespace.zig");
 const module_records = @import("../module-records.zig");
+const module_resolution = @import("../module-resolution.zig");
+const node_cjs_resolve = @import("node-cjs-resolve.zig");
 const node_modules = @import("node-modules.zig");
+const node_path = @import("node-path.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const operators = @import("../operators.zig");
-const platform_module = @import("../platform.zig");
 const program_info = @import("../program-info.zig");
 const promise = @import("../promise.zig");
 const property_table = @import("../property-table.zig");
-const regexp_builtins = @import("regexp.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
 const value_module = @import("../value.zig");
@@ -75,18 +75,6 @@ pub const builtin_module_names = [_][]const u8{
 //
 pub const scheme_only_module_names = [_][]const u8{
     "node:sea", "node:sqlite", "node:test", "node:test/reporters",
-};
-
-//
-// One for-of loop in progress: the iterator record iteration.zig made for it, which
-// stepping and closing act on. A loop that returns early closes it, as for-of does,
-// and a loop that throws closes it without replacing the thrown value.
-//
-pub const ForOf = struct {
-    //
-    // The iterator record of the loop, holding the iterator and its next method.
-    //
-    record: Value,
 };
 
 //
@@ -735,112 +723,28 @@ pub fn update_children(rt: *Runtime, parent: Value, child: Value, scan: bool) Th
 }
 
 //
-// Returns `file` with every separator a "/", when the node:path object's sep is a
-// backslash, as the compiler writes the paths of the modules it compiles in on every
-// platform, so a path that node:path builds with a backslash on Windows still finds
-// them. With any other separator the file comes back as it is.
+// Returns node's Module._nodeModulePaths for `from`: the node_modules folders a module in the folder
+// `from` looks in, from the folder itself up to the root, but for a folder named node_modules.
 //
-pub fn slashes(rt: *Runtime, state: Value, file: Value) Thrown!Value {
-    assert(value_module.is_object(state));
-    assert(file != value_module.empty_value);
-    const path = try path_of_state(rt, state);
-    const separator = try read_property(rt, path, "sep");
-    if (!operators.strictly_equal(rt, separator, node_shared.text_value(rt, "\\"))) {
-        return file;
-    }
-    const arguments = [_]Value{
-        node_shared.text_value(rt, "\\"),
-        node_shared.text_value(rt, "/"),
-    };
-    return call_method(rt, file, "replaceAll", &arguments);
-}
-
-//
-// The filter callback nodeModulePaths gives the array's filter method: it keeps a
-// folder unless the folder is "/node_modules" in a place other than the last, reading
-// the paths length from the held object at each call as the arrow function read the
-// paths variable. It is an arrow function, so it has no prototype and cannot be
-// constructed.
-//
-pub fn node_module_paths_filter_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const held = node_shared.state_of(call);
-    const paths = try state_value(rt, held, "paths");
-    const folder = argument(call, 0);
-    const index = argument(call, 1);
-    assert(paths != undefined_value);
-    if (!operators.strictly_equal(rt, folder, node_shared.text_value(rt, "/node_modules"))) {
-        return value_module.true_value;
-    }
-    const length = try read_property(rt, paths, "length");
-    const last = try operators.numeric(rt, .subtract, length, number_value(1));
-    if (operators.strictly_equal(rt, index, last)) {
-        return value_module.true_value;
-    }
-    return value_module.false_value;
-}
-
-//
-// Makes the filter callback for `paths`, holding the paths in its held object, as the
-// arrow function in nodeModulePaths closed over the paths variable.
-//
-pub fn make_paths_filter(rt: *Runtime, paths: Value) Value {
-    assert(value_module.is_object(paths));
-    const held = node_shared.make_state(rt);
-    set_state_value(rt, held, "paths", paths);
-    const made = define.create_function(
-        rt,
-        node_module_paths_filter_body,
-        node_shared.text_value(rt, ""),
-        2,
-    );
-    define.slots_of(made)[0] = held;
-    assert(object.is_callable(made));
-    assert(!object.is_constructor(made));
-    return made;
-}
-
-//
-// Returns node's Module._nodeModulePaths for `from`: the node_modules folders a module
-// in `from` looks in, from the folder itself up to the root, skipping a folder already
-// named node_modules, with "/node_modules" last and only once. The folder is resolved
-// and its separators made slashes first.
-//
-pub fn node_module_paths(rt: *Runtime, state: Value, from: Value) Thrown!Value {
-    assert(value_module.is_object(state));
+pub fn node_module_paths(rt: *Runtime, from: Value) Thrown!Value {
     assert(from != value_module.empty_value);
-    const resolve_method = try read_path_method(rt, state, "resolve");
-    const path = try path_of_state(rt, state);
-    const resolved = try function.call(rt, resolve_method, path, &.{from});
-    const folder = try slashes(rt, state, resolved);
-    if (operators.strictly_equal(rt, folder, node_shared.text_value(rt, "/"))) {
-        return make_value_array(rt, &.{node_shared.text_value(rt, "/node_modules")});
-    }
+    var arena: std.heap.ArenaAllocator = .init(runtime_state.system_allocator(rt));
+    defer arena.deinit();
+    const resolver: node_cjs_resolve.Resolver = .{
+        .rt = rt,
+        .state = undefined_value,
+        .arena = arena.allocator(),
+        .conditions = &.{},
+    };
+    const folder = if (rt.platform.os == .windows)
+        try node_path.resolve_win32(rt, &.{from})
+    else
+        try node_path.resolve_posix(rt, &.{from});
     const paths = node_shared.make_array(rt);
-    const parts = try call_method(rt, folder, "split", &.{node_shared.text_value(rt, "/")});
-    const length = try read_property(rt, parts, "length");
-    const count = try conversions.to_length(rt, length);
-    assert(count >= 0);
-    var index: u64 = @intFromFloat(count);
-    while (index > 0) : (index -= 1) {
-        const part = try read_key(rt, parts, number_value(@floatFromInt(index - 1)));
-        if (operators.strictly_equal(rt, part, node_shared.text_value(rt, "node_modules"))) {
-            continue;
-        }
-        const sliced = try call_method(
-            rt,
-            parts,
-            "slice",
-            &.{ number_value(0), number_value(@floatFromInt(index)) },
-        );
-        const prefix = try call_method(rt, sliced, "join", &.{node_shared.text_value(rt, "/")});
-        const entry = try operators.add(rt, prefix, node_shared.text_value(rt, "/node_modules"));
-        _ = try call_method(rt, paths, "push", &.{entry});
+    for (node_cjs_resolve.node_module_paths(&resolver, node_cjs_resolve.keep_value(&resolver, folder))) |path| {
+        array_module.append(rt, paths, string.string_from_wtf8(rt, path));
     }
-    _ = try call_method(rt, paths, "push", &.{node_shared.text_value(rt, "/node_modules")});
-    const filter = make_paths_filter(rt, paths);
-    const filtered = try call_method(rt, paths, "filter", &.{filter});
-    assert(filtered != value_module.empty_value);
-    return filtered;
+    return paths;
 }
 
 //
@@ -848,8 +752,7 @@ pub fn node_module_paths(rt: *Runtime, state: Value, from: Value) Thrown!Value {
 //
 pub fn node_module_paths_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
-    const result = try node_module_paths(rt, state, argument(call, 0));
+    const result = try node_module_paths(rt, argument(call, 0));
     assert(result != undefined_value);
     return node_shared.finish_construct(made, result);
 }
@@ -1107,9 +1010,10 @@ pub fn module_index_of_path(rt: *Runtime, path: Value) Thrown!Value {
     if (index == module_records.missing_module) {
         return number_value(-1);
     }
-    // A TypeScript ES module is a module for each `type` import attribute, and `require` gives none.
+    // An ES module is a module for each URL and, in TypeScript, each `type` import attribute, and
+    // `require` gives none.
     const info = module_records.info_of(rt, index);
-    if (program_info.import_type_of(info) != null and info.flags & program_info.module_flag_commonjs == 0) {
+    if (program_info.instance_of(info) != null and info.flags & program_info.module_flag_commonjs == 0) {
         return number_value(-1);
     }
     return number_value(@floatFromInt(index));
@@ -1206,25 +1110,6 @@ pub fn require_facade_value(rt: *Runtime, index: Value) Thrown!Value {
 }
 
 //
-// Returns the absolute path of the current directory, as the native cwd gave it and
-// process.cwd gives it, throwing node's error for that when the system cannot give
-// it, such as when the directory was removed.
-//
-pub fn cwd_value(rt: *Runtime) Thrown!Value {
-    var buffer: [4096]u8 = undefined;
-    const path = platform_module.current_directory(&rt.platform, &buffer) orelse {
-        var message: errors.MessageText = .empty;
-        defer message.deinit(runtime_state.system_allocator(rt));
-        errors.append_text(rt, &message, "ENOENT: no such file or directory, uv_cwd");
-        return errors.throw_built(rt, .@"error", &message);
-    };
-    assert(path.len > 0);
-    const made = string.string_from_wtf8(rt, path);
-    assert(value_module.is_string(made));
-    return made;
-}
-
-//
 // Makes the `module` object of CommonJS module `index`, whose parent is the module
 // requiring it, the innermost module on the require stack, and puts it in the registry
 // and the cache. The entry module's id is "." and every other module's id is its
@@ -1252,7 +1137,7 @@ pub fn create_module(rt: *Runtime, state: Value, index: Value, table: Value) Thr
     const directory = try function.call(rt, dirname_method, path, &.{filename});
     try assign_property(rt, module, "path", directory);
     const module_path = try read_property(rt, module, "path");
-    const paths = try node_module_paths(rt, state, module_path);
+    const paths = try node_module_paths(rt, module_path);
     try assign_property(rt, module, "paths", paths);
     try define_table(rt, state, module, table);
     _ = try call_collection(rt, state, "registry", "set", &.{ index, module });
@@ -1449,8 +1334,8 @@ pub fn require_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 
 //
 // require.resolve(request, options): the filename `request` names for the module this
-// require was made for, throwing node's ERR_INVALID_ARG_TYPE for a request that is
-// not a string. The options are not read, as the JavaScript module did not read them.
+// require was made for, looked for in the folders of the option `paths` when it is given, throwing
+// node's ERR_INVALID_ARG_TYPE for a request that is not a string.
 //
 pub fn resolve_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const made = try node_shared.begin_construct(rt, call);
@@ -1462,7 +1347,7 @@ pub fn resolve_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         const error_value = try invalid_arg_type(rt, "request", "of type string", request);
         return runtime_state.throw_value(rt, error_value);
     }
-    const result = try resolve_filename(rt, state, module, request);
+    const result = try resolve_filename(rt, state, module, request, argument(call, 1));
     assert(result != value_module.empty_value);
     return node_shared.finish_construct(made, result);
 }
@@ -1533,290 +1418,86 @@ pub fn request_is_relative(rt: *Runtime, request: Value) Thrown!bool {
 }
 
 //
-// Returns whether `request` is a path request, starting with "./", "../" or "/" or
-// equal to "." or "..", testing them in the order resolveAtRunTime tested them and
-// stopping at the first match.
+// What a request names.
 //
-pub fn request_is_path(rt: *Runtime, request: Value) Thrown!bool {
-    assert(value_module.is_string(request));
-    const prefixes = [_][]const u8{ "./", "../", "/" };
-    for (prefixes) |prefix| {
-        const matched = try call_method(
-            rt,
-            request,
-            "startsWith",
-            &.{node_shared.text_value(rt, prefix)},
-        );
-        if (is_truthy(matched)) {
-            return true;
-        }
-    }
-    if (operators.strictly_equal(rt, request, node_shared.text_value(rt, "."))) {
-        return true;
-    }
-    if (operators.strictly_equal(rt, request, node_shared.text_value(rt, ".."))) {
-        return true;
-    }
-    return false;
-}
+pub const Resolved = union(enum) {
+    //
+    // The index of a module compiled into the program, a number.
+    //
+    module: Value,
+
+    //
+    // The path of a file node finds that the program does not hold, a string.
+    //
+    file: Value,
+
+    //
+    // Nothing: node throws its MODULE_NOT_FOUND error.
+    //
+    nothing,
+};
 
 //
-// Returns the index of the module `request` names for `parent`, or -1: the parent's
-// require table answers first when it has one, and a table answer of -2, or no table,
-// falls to resolving among the modules compiled into the program at run time.
+// Returns what `request` names for `parent`: the parent's require table answers first when it has
+// one, and for a request it holds no module for, and for one with the `options` of require.resolve,
+// resolve_at_run_time does.
 //
-pub fn index_of_request(rt: *Runtime, state: Value, parent: Value, request: Value) Thrown!Value {
+pub fn resolve_request(rt: *Runtime, state: Value, parent: Value, request: Value, options: Value) Thrown!Resolved {
     assert(value_module.is_object(state));
     assert(parent != value_module.empty_value);
     const table_key = try state_value(rt, state, "tableKey");
     const table = try read_key(rt, parent, table_key);
-    var index = number_value(-2);
-    if (is_truthy(table)) {
-        index = try function.call(rt, table, undefined_value, &.{request});
-    }
-    if (operators.strictly_equal(rt, index, number_value(-2))) {
-        index = try resolve_at_run_time(rt, state, parent, request);
-    }
-    assert(index != value_module.empty_value);
-    return index;
-}
-
-//
-// The map callback resolving a bare specifier at run time gives the paths array's map
-// method: it joins the folder it is given with the request the held object keeps and
-// makes the separators slashes, as the arrow function in resolveAtRunTime did. It is
-// an arrow function, so it has no prototype and cannot be constructed.
-//
-pub fn join_folder_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const held = node_shared.state_of(call);
-    const state = try loader_state_of_held(rt, held);
-    const request = try state_value(rt, held, "request");
-    const folder = argument(call, 0);
-    assert(request != undefined_value);
-    const join_method = try read_path_method(rt, state, "join");
-    const path = try path_of_state(rt, state);
-    const joined = try function.call(rt, join_method, path, &.{ folder, request });
-    return slashes(rt, state, joined);
-}
-
-//
-// Makes the map callback for `request`, holding the loader state and the request in
-// its held object, as the arrow function in resolveAtRunTime closed over them.
-//
-pub fn make_join_folder(rt: *Runtime, state: Value, request: Value) Value {
-    assert(value_module.is_object(state));
-    assert(value_module.is_string(request));
-    const held = node_shared.make_state(rt);
-    set_state_value(rt, held, "moduleState", state);
-    set_state_value(rt, held, "request", request);
-    const made = define.create_function(rt, join_folder_body, node_shared.text_value(rt, ""), 1);
-    define.slots_of(made)[0] = held;
-    assert(object.is_callable(made));
-    assert(!object.is_constructor(made));
-    return made;
-}
-
-//
-// Returns the folders a request that is not a built-in module is looked for in, as
-// bases for the candidate files: the resolved request itself in an array for a path
-// request, and the request joined onto each of the parent's paths, or the paths of
-// the current directory when the parent has none, for a bare specifier.
-//
-pub fn resolve_bases(
-    rt: *Runtime,
-    state: Value,
-    parent: Value,
-    request: Value,
-    is_path: bool,
-) Thrown!Value {
-    assert(value_module.is_object(state));
-    assert(parent != value_module.empty_value);
-    if (is_path) {
-        const resolve_method = try read_path_method(rt, state, "resolve");
-        var base = try read_property(rt, parent, "path");
-        if (value_module.is_nullish(base)) {
-            base = try cwd_value(rt);
-        }
-        const path = try path_of_state(rt, state);
-        const resolved = try function.call(rt, resolve_method, path, &.{ base, request });
-        const slashed = try slashes(rt, state, resolved);
-        return make_value_array(rt, &.{slashed});
-    }
-    var paths = try read_property(rt, parent, "paths");
-    if (value_module.is_nullish(paths)) {
-        const directory = try cwd_value(rt);
-        paths = try node_module_paths(rt, state, directory);
-    }
-    const join_folder = make_join_folder(rt, state, request);
-    const bases = try call_method(rt, paths, "map", &.{join_folder});
-    assert(bases != value_module.empty_value);
-    return bases;
-}
-
-//
-// Starts a for-of loop over `iterable`, as the JavaScript loop read its
-// Symbol.iterator method and called it, and returns the loop to step and close.
-//
-pub fn for_of_start(rt: *Runtime, iterable: Value) Thrown!ForOf {
-    assert(iterable != value_module.empty_value);
-    const record = try iteration.get_iterator(rt, iterable, false);
-    assert(value_module.is_object(record));
-    return ForOf{
-        .record = record,
-    };
-}
-
-//
-// Returns the next value of the for-of loop `loop`, or null when the iterator is
-// done, as one turn of the JavaScript loop stepped it.
-//
-pub fn for_of_next(rt: *Runtime, loop: *ForOf) Thrown!?Value {
-    assert(value_module.is_object(loop.record));
-    const stepped = try iteration.step(rt, loop.record);
-    if (stepped == value_module.empty_value) {
-        return null;
-    }
-    assert(stepped != value_module.exception_value);
-    return stepped;
-}
-
-//
-// Closes the for-of loop `loop` for a return from inside it, calling the iterator's
-// return method as for-of does, and throws what closing throws. A loop whose iterator
-// is done closes without a call.
-//
-pub fn for_of_close(rt: *Runtime, loop: *ForOf) Thrown!void {
-    assert(value_module.is_object(loop.record));
-    try iteration.close_iterator(rt, loop.record);
-}
-
-//
-// Closes the for-of loop `loop` for a throw from inside it, calling the iterator's
-// return method and keeping the thrown value pending, as for-of does.
-//
-pub fn for_of_close_on_throw(rt: *Runtime, loop: *ForOf) void {
-    assert(value_module.is_object(loop.record));
-    iteration.close_on_throw(rt, loop.record);
-}
-
-//
-// Makes the candidate files require looks for at `base`, as the array literal in
-// resolveAtRunTime made them: the base itself, with .js and .json added, and the
-// index.js and index.json inside it.
-//
-pub fn candidate_files(rt: *Runtime, base: Value) Thrown!Value {
-    assert(base != value_module.empty_value);
-    const with_js = try operators.add(rt, base, node_shared.text_value(rt, ".js"));
-    const with_json = try operators.add(rt, base, node_shared.text_value(rt, ".json"));
-    const index_js = try operators.add(rt, base, node_shared.text_value(rt, "/index.js"));
-    const index_json = try operators.add(rt, base, node_shared.text_value(rt, "/index.json"));
-    const made = make_value_array(rt, &.{ base, with_js, with_json, index_js, index_json });
-    assert(array_module.length_of(made) == 5);
-    return made;
-}
-
-//
-// Finds a module among the candidate files of each base in `bases`, in order, and
-// returns its index, or -1 when no candidate names a module compiled into the
-// program, stepping the bases and candidates as the for-of loops in resolveAtRunTime
-// stepped them and closing their iterators as those loops closed them.
-//
-pub fn find_candidate_index(rt: *Runtime, bases: Value) Thrown!Value {
-    assert(bases != value_module.empty_value);
-    var outer = try for_of_start(rt, bases);
-    while (true) {
-        const base = for_of_next(rt, &outer) catch |err| {
-            for_of_close_on_throw(rt, &outer);
-            return err;
-        };
-        if (base == null) {
-            break;
-        }
-        const found = find_in_base(rt, base.?) catch |err| {
-            for_of_close_on_throw(rt, &outer);
-            return err;
-        };
-        if (found) |index| {
-            for_of_close(rt, &outer) catch |err| {
-                return err;
-            };
-            return index;
-        }
-    }
-    return number_value(-1);
-}
-
-//
-// Finds a module among the candidate files at `base` and returns its index, or null
-// when no candidate names a module compiled into the program, closing the candidate
-// iterator as a return from inside its for-of loop closed it.
-//
-pub fn find_in_base(rt: *Runtime, base: Value) Thrown!?Value {
-    assert(base != value_module.empty_value);
-    const candidates = try candidate_files(rt, base);
-    var inner = try for_of_start(rt, candidates);
-    while (true) {
-        const candidate = for_of_next(rt, &inner) catch |err| {
-            for_of_close_on_throw(rt, &inner);
-            return err;
-        };
-        if (candidate == null) {
-            break;
-        }
-        const index = module_index_of_path(rt, candidate.?) catch |err| {
-            for_of_close_on_throw(rt, &inner);
-            return err;
-        };
+    if (is_truthy(table) and options == undefined_value) {
+        const index = try function.call(rt, table, undefined_value, &.{request});
         if (try operators.compare(rt, .greater_equal, index, number_value(0))) {
-            try for_of_close(rt, &inner);
-            return index;
+            return .{ .module = index };
         }
     }
-    return null;
+    return resolve_at_run_time(rt, state, parent, request, options);
 }
 
 //
-// Finds a module for a specifier the compiler could not see: a built-in module by its
-// node: name, and otherwise among the modules compiled into the program, the way
-// require looks for a file. Returns the module index, or -1.
+// Finds what a request the compiler could not see names: a built-in module by its node: name, and
+// otherwise the file node's resolver finds (find_required in module-resolution.zig). A program with
+// no such request holds no resolver.
 //
-pub fn resolve_at_run_time(
-    rt: *Runtime,
-    state: Value,
-    parent: Value,
-    request: Value,
-) Thrown!Value {
+pub fn resolve_at_run_time(rt: *Runtime, state: Value, parent: Value, request: Value, options: Value) Thrown!Resolved {
     assert(value_module.is_object(state));
     assert(value_module.is_string(request));
     const builtin = try is_builtin_value(rt, state, request);
-    if (is_truthy(builtin)) {
-        var bare = request;
-        const prefixed = try call_method(
-            rt,
-            request,
-            "startsWith",
-            &.{node_shared.text_value(rt, "node:")},
-        );
-        if (is_truthy(prefixed)) {
-            bare = try call_method(rt, request, "slice", &.{number_value(5)});
-        }
-        const name = try operators.add(rt, node_shared.text_value(rt, "node:"), bare);
-        return module_index_of_path(rt, name);
-    }
-    const scheme = try call_method(
+    const prefixed = try call_method(
         rt,
         request,
         "startsWith",
         &.{node_shared.text_value(rt, "node:")},
     );
-    if (is_truthy(scheme)) {
-        return number_value(-1);
+    if (is_truthy(builtin)) {
+        var name = request;
+        if (!is_truthy(prefixed)) {
+            name = try operators.add(rt, node_shared.text_value(rt, "node:"), request);
+        }
+        const index = try module_index_of_path(rt, name);
+        if (try operators.compare(rt, .less, index, number_value(0))) {
+            return .nothing;
+        }
+        return .{ .module = index };
     }
-    const is_path = try request_is_path(rt, request);
-    const bases = try resolve_bases(rt, state, parent, request, is_path);
-    const index = try find_candidate_index(rt, bases);
-    assert(index != value_module.empty_value);
-    return index;
+    const functions = module_records.resolution_functions() orelse return .nothing;
+    if (is_truthy(prefixed)) {
+        return .nothing;
+    }
+    var arena: std.heap.ArenaAllocator = .init(runtime_state.system_allocator(rt));
+    defer arena.deinit();
+    const found = try functions.find_required(rt, arena.allocator(), &.{
+        .request = request,
+        .filename = try read_property(rt, parent, "filename"),
+        .paths = try read_property(rt, parent, "paths"),
+        .options = options,
+    }) orelse return .nothing;
+    return switch (found) {
+        .module => |index| .{ .module = number_value(@floatFromInt(index)) },
+        .not_compiled => |missing| .{ .file = string.string_from_wtf8(rt, missing.path) },
+    };
 }
 
 //
@@ -1873,23 +1554,26 @@ pub fn not_found_error(
 }
 
 //
-// Returns the filename `request` names for `parent`, the request itself for a
-// built-in module, throwing the MODULE_NOT_FOUND error when it names no module
-// compiled into the program.
+// Returns the filename `request` names for `parent` with the `options` of require.resolve, the
+// request itself for a built-in module, throwing the MODULE_NOT_FOUND error when it names no file.
 //
 pub fn resolve_filename(
     rt: *Runtime,
     state: Value,
     parent: Value,
     request: Value,
+    options: Value,
 ) Thrown!Value {
     assert(value_module.is_object(state));
     assert(value_module.is_string(request));
-    const index = try index_of_request(rt, state, parent, request);
-    if (try operators.compare(rt, .less, index, number_value(0))) {
-        const error_value = try not_found_error(rt, state, parent, request);
-        return runtime_state.throw_value(rt, error_value);
-    }
+    const index = switch (try resolve_request(rt, state, parent, request, options)) {
+        .module => |index| index,
+        .file => |path| return path,
+        .nothing => {
+            const error_value = try not_found_error(rt, state, parent, request);
+            return runtime_state.throw_value(rt, error_value);
+        },
+    };
     const filename = try module_path_value(rt, index);
     const builtin = try call_method(
         rt,
@@ -1974,15 +1658,23 @@ pub fn require_from_inner(rt: *Runtime, state: Value, index: Value) Thrown!Requi
 // CommonJS module, the default export of a built-in module, the value of a JSON
 // module, the module.exports of an ES module that exports one and its require facade
 // otherwise, from the cache when the module has run before and by evaluating it
-// otherwise. A request naming no module throws MODULE_NOT_FOUND, and a node: request
-// naming no built-in module throws ERR_UNKNOWN_BUILTIN_MODULE. A module whose code
+// otherwise. A request naming no module throws MODULE_NOT_FOUND, a node: request
+// naming no built-in module throws ERR_UNKNOWN_BUILTIN_MODULE, and one naming a file the program
+// does not hold throws the EvalError of an import() of one. A module whose code
 // throws is forgotten, so requiring it again runs it again.
 //
 pub fn require_from(rt: *Runtime, state: Value, parent: Value, request: Value) Thrown!Value {
     assert(value_module.is_object(state));
     assert(value_module.is_string(request));
-    const index = try index_of_request(rt, state, parent, request);
-    if (try operators.compare(rt, .less, index, number_value(0))) {
+    const resolved = try resolve_request(rt, state, parent, request, undefined_value);
+    if (resolved == .file) {
+        const gpa = runtime_state.system_allocator(rt);
+        var path: errors.MessageText = .empty;
+        defer path.deinit(gpa);
+        errors.append_string(rt, &path, resolved.file);
+        return module_records.resolution_functions().?.throw_not_compiled(rt, .{ .path = path.items });
+    }
+    if (resolved == .nothing) {
         const scheme = try call_method(
             rt,
             request,
@@ -2003,6 +1695,7 @@ pub fn require_from(rt: *Runtime, state: Value, parent: Value, request: Value) T
         const error_value = try not_found_error(rt, state, parent, request);
         return runtime_state.throw_value(rt, error_value);
     }
+    const index = resolved.module;
     const cached = try call_collection(rt, state, "registry", "get", &.{index});
     if (is_truthy(cached)) {
         try update_children(rt, parent, cached, true);
@@ -2046,7 +1739,7 @@ pub fn require_from(rt: *Runtime, state: Value, parent: Value, request: Value) T
     const directory = try function.call(rt, dirname_method, path, &.{filename});
     try assign_property(rt, module, "path", directory);
     const module_path = try read_property(rt, module, "path");
-    const paths = try node_module_paths(rt, state, module_path);
+    const paths = try node_module_paths(rt, module_path);
     try assign_property(rt, module, "paths", paths);
     const json = try call_method(rt, filename, "endsWith", &.{node_shared.text_value(rt, ".json")});
     if (is_truthy(json)) {
@@ -2078,101 +1771,22 @@ pub fn require_from(rt: *Runtime, state: Value, parent: Value, request: Value) T
 }
 
 //
-// Returns whether `file` is a Windows file URL path, a slash, a drive letter, a colon
-// and a slash, by testing it with the regular expression the JavaScript module tested
-// it with, made afresh as a regular expression literal makes one.
-//
-pub fn is_windows_file_path(rt: *Runtime, file: Value) Thrown!bool {
-    assert(file != value_module.empty_value);
-    const prototype = runtime_state.intrinsic(rt, .regexp_prototype);
-    const pattern = node_shared.text_value(rt, "^\\/[A-Za-z]:\\/");
-    const flags = node_shared.text_value(rt, "");
-    const expression = try regexp_builtins.create_regexp(rt, prototype, pattern, flags);
-    const tested = try call_method(rt, expression, "test", &.{file});
-    assert(tested != value_module.empty_value);
-    return is_truthy(tested);
-}
-
-//
-// Makes node's ERR_INVALID_ARG_VALUE TypeError for a createRequire filename that is
-// neither a file URL nor an absolute path, showing the filename as JSON.stringify
-// shows it, reading the TypeError constructor before stringifying as the JavaScript
-// module read it, and returns the error without throwing it.
-//
-pub fn invalid_filename_error(rt: *Runtime, filename: Value) Thrown!Value {
-    assert(filename != value_module.empty_value);
-    const constructor = try node_shared.read_global(rt, "TypeError");
-    const json = try node_shared.read_global(rt, "JSON");
-    const stringify = try read_property(rt, json, "stringify");
-    const shown = try function.call(rt, stringify, json, &.{filename});
-    var message = node_shared.text_value(
-        rt,
-        "The argument 'filename' must be a file URL object, file URL string, or " ++
-            "absolute path string. Received ",
-    );
-    message = try join_text(rt, message, try template_text(rt, shown));
-    const made = try function.construct(rt, constructor, &.{message}, constructor);
-    try assign_property(rt, made, "code", node_shared.text_value(rt, "ERR_INVALID_ARG_VALUE"));
-    assert(made != undefined_value);
-    return made;
-}
-
-//
-// node:module's createRequire: makes a require for the module at `filename`, a path
-// or a file: URL, which finds the modules compiled into the program, with the require
-// table the ES module at that file registered when it has one. A filename that is
-// neither a file URL object, a file URL string nor an absolute path string throws
-// node's ERR_INVALID_ARG_TYPE or ERR_INVALID_ARG_VALUE.
+// node:module's createRequire: makes a require for the module at `filename`, a path or a file: URL,
+// as created_require_path in module-resolution.zig reads it, with the require table the ES module at
+// that file registered when it has one. A program with this function holds the resolver.
 //
 pub fn create_require(rt: *Runtime, state: Value, filename: Value) Thrown!Value {
     assert(value_module.is_object(state));
     assert(filename != value_module.empty_value);
-    var file = filename;
-    if (node_shared.has_object_type(file)) {
-        const href = try read_property(rt, file, "href");
-        if (value_module.is_string(href)) {
-            file = try read_property(rt, file, "href");
-        }
-    }
-    if (!value_module.is_string(file)) {
-        const expected = "a file URL object, file URL string, or absolute path string";
-        const error_value = try invalid_arg_type(rt, "filename", expected, filename);
-        return runtime_state.throw_value(rt, error_value);
-    }
-    const file_url = try call_method(
-        rt,
-        file,
-        "startsWith",
-        &.{node_shared.text_value(rt, "file://")},
-    );
-    if (is_truthy(file_url)) {
-        const decode = try node_shared.read_global(rt, "decodeURIComponent");
-        const rest = try call_method(rt, file, "slice", &.{number_value(7)});
-        file = try function.call(rt, decode, undefined_value, &.{rest});
-        if (try is_windows_file_path(rt, file)) {
-            file = try call_method(rt, file, "slice", &.{number_value(1)});
-        }
-    } else {
-        const is_absolute_method = try read_path_method(rt, state, "isAbsolute");
-        const path = try path_of_state(rt, state);
-        const absolute = try function.call(rt, is_absolute_method, path, &.{file});
-        if (!is_truthy(absolute)) {
-            const error_value = try invalid_filename_error(rt, filename);
-            return runtime_state.throw_value(rt, error_value);
-        }
-    }
-    file = try slashes(rt, state, file);
-    const trailing = try call_method(rt, file, "endsWith", &.{node_shared.text_value(rt, "/")});
-    var directory = file;
-    if (!is_truthy(trailing)) {
-        const dirname_method = try read_path_method(rt, state, "dirname");
-        const path = try path_of_state(rt, state);
-        directory = try function.call(rt, dirname_method, path, &.{file});
-    }
+    std.mem.doNotOptimizeAway(&module_resolution.kept_functions);
+    const file = try module_records.resolution_functions().?.created_require_path(rt, filename);
     const module = try construct_module(rt, state, file, undefined_value);
     try assign_property(rt, module, "filename", file);
+    const dirname_method = try read_path_method(rt, state, "dirname");
+    const path = try path_of_state(rt, state);
+    const directory = try function.call(rt, dirname_method, path, &.{file});
     try assign_property(rt, module, "path", directory);
-    const paths = try node_module_paths(rt, state, directory);
+    const paths = try node_module_paths(rt, directory);
     try assign_property(rt, module, "paths", paths);
     const index = try module_index_of_path(rt, file);
     const table = try call_collection(rt, state, "esmTables", "get", &.{index});

@@ -264,7 +264,7 @@ pub fn new_url(rt: *Runtime, input: []const u8, base: ?[]const u8) Thrown![]u8 {
 pub fn file_url_to_path(rt: *Runtime, state: Value, href: []const u8) Thrown![]u8 {
     var url = try node_url.file_url_argument(rt, state, text_value(rt, href), "path");
     defer url.deinit(allocator_of(rt));
-    return node_url.path_of_file_url(rt, &url, is_windows(rt));
+    return node_url.path_of_file_url(rt, &url, is_windows(rt), .text, null);
 }
 
 //
@@ -274,7 +274,7 @@ pub fn file_url_to_path(rt: *Runtime, state: Value, href: []const u8) Thrown![]u
 pub fn file_url_value_to_path(rt: *Runtime, state: Value, value: Value) Thrown![]u8 {
     var url = try node_url.file_url_argument(rt, state, value, "path");
     defer url.deinit(allocator_of(rt));
-    return node_url.path_of_file_url(rt, &url, is_windows(rt));
+    return node_url.path_of_file_url(rt, &url, is_windows(rt), .text, value);
 }
 
 //
@@ -781,7 +781,7 @@ pub fn native_file_url_to_path(rt: *Runtime, url: *const parser.Url) ?[]u8 {
     if (!std.mem.eql(u8, url.scheme, "file")) {
         return null;
     }
-    const path = node_url.path_of_file_url(rt, url, is_windows(rt)) catch {
+    const path = node_url.path_of_file_url(rt, url, is_windows(rt), .native, null) catch {
         _ = take_exception(rt);
         return null;
     };

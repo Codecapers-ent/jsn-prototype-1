@@ -102,6 +102,11 @@ pub const Analysis = struct {
     import_meta_location: ?SourceLocation,
 
     //
+    // What resolves_names gives for the module.
+    //
+    resolves_names: bool = false,
+
+    //
     // Nothing found yet.
     //
     pub const empty: Analysis = .{
@@ -206,6 +211,7 @@ pub fn analyse_tree(gpa: Allocator, tree: *const Tree, analysis: *Analysis) Allo
     assert(analysis.export_names.items.len == 0);
     assert(analysis.require_specifiers.items.len == 0);
 
+    analysis.resolves_names = resolves_names(tree, true);
     for (tree.nodes.items) |node| {
         switch (node.data) {
             .call_expression => |call| {
@@ -221,6 +227,74 @@ pub fn analyse_tree(gpa: Allocator, tree: *const Tree, analysis: *Analysis) Allo
             else => {},
         }
     }
+}
+
+//
+// Returns whether the module with the tree `tree`, as its file has it, or as check_source has it for a
+// CommonJS module, may ask for a module by a name the compiler cannot read, or for the path of a module
+// by any name, so the program needs node's resolver and the package.json files of its modules when it
+// runs: an `import()` of no string literal, `import.meta.resolve`, a `createRequire` or
+// `findPackageJSON`, and in a CommonJS module any use of `require` but `require("...")`, `require.main`
+// and `require.cache`, and any of `module` that could reach its `require`. A use it does not know
+// counts, such as `import.meta` given to a function, so a program never lacks the resolver, only now and
+// then holds it for nothing.
+//
+pub fn resolves_names(tree: *const Tree, is_commonjs: bool) bool {
+    // Each name counts up, and each use that asks for nothing takes one off.
+    var unknown_metas: isize = 0;
+    // The parameters `require` and `module` of check_prefix are the first two of a CommonJS module.
+    var unknown_names: isize = -2;
+    for (tree.nodes.items) |node| {
+        switch (node.data) {
+            .identifier, .string_literal => |text| {
+                const name = syntax_tree.string_bytes(tree, text);
+                if (std.mem.eql(u8, name, "createRequire") or std.mem.eql(u8, name, "findPackageJSON")) {
+                    return true;
+                }
+                unknown_names += @intFromBool(node.data == .identifier and __is_one_of(name, &.{ "require", "module" }));
+            },
+            .meta_property => |meta| unknown_metas += @intFromBool(__is_identifier(tree, meta.meta, "import")),
+            .import_expression => |import| {
+                if (syntax_tree.node_at(tree, import.source).data != .string_literal) {
+                    return true;
+                }
+            },
+            .call_expression => |call| {
+                const arguments = syntax_tree.node_list_items(tree, call.arguments);
+                unknown_names -= @intFromBool(arguments.len > 0 and __is_identifier(tree, call.callee, "require") and
+                    syntax_tree.node_at(tree, arguments[0]).data == .string_literal);
+            },
+            .unary_expression => |unary| {
+                unknown_names -= @intFromBool(unary.operator == .@"typeof" and
+                    (__is_identifier(tree, unary.argument, "require") or __is_identifier(tree, unary.argument, "module")));
+            },
+            .member_expression => |member| {
+                const name = __member_name(tree, member) orelse continue;
+                const object = syntax_tree.node_at(tree, member.object);
+                if (object.data == .meta_property) {
+                    unknown_metas -= @intFromBool(__is_one_of(name, &.{ "url", "filename", "dirname", "main" }));
+                } else if (__is_identifier(tree, member.object, "require")) {
+                    unknown_names -= @intFromBool(__is_one_of(name, &.{ "main", "cache" }));
+                } else if (__is_identifier(tree, member.object, "module")) {
+                    unknown_names -= @intFromBool(!__is_one_of(name, &.{ "require", "constructor", "children" }));
+                }
+            },
+            else => {},
+        }
+    }
+    return unknown_metas > 0 or (is_commonjs and unknown_names > 0);
+}
+
+//
+// Returns whether `name` is one of `names`.
+//
+pub fn __is_one_of(name: []const u8, names: []const []const u8) bool {
+    for (names) |other| {
+        if (std.mem.eql(u8, name, other)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 //

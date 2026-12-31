@@ -19,3 +19,5 @@ console.log(`each module has its own: ${import.meta !== deepMeta}`)
 import.meta.custom = "a property added at run time"
 console.log(`it can take new properties: ${import.meta.custom}`)
 console.log(`url is a string: ${typeof deepMeta.url === "string"}`)
+console.log(`its properties: ${Object.keys(deepMeta)}`)
+console.log(`main in the entry module and in an import: ${import.meta.main}, ${deepMeta.main}`)

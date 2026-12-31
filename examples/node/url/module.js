@@ -30,3 +30,16 @@ try {
 } catch (error) {
   console.log(error.code, error.message)
 }
+
+// Escapes that are not UTF-8 are malformed to fileURLToPath, and bytes to fileURLToPathBuffer. An
+// error about the path has the URL object as its input.
+const windows = { windows: true }
+for (const [name, options] of [["file:///a/%E0%A4%A", { windows: false }], ["file:///C:/%zz", windows], ["file:///a", windows], ["file://h/a%5cb", windows]]) {
+  try {
+    console.log(fileURLToPath(name, options))
+  } catch (error) {
+    console.log(error.name, error.code, error.message, error.input instanceof URL, Object.keys(error))
+  }
+}
+console.log(url.fileURLToPathBuffer("file:///C:/%E9%zz", windows).toString("latin1"))
+console.log(fileURLToPath("file://xn--mnchen-3ya.de/a%20b", windows))

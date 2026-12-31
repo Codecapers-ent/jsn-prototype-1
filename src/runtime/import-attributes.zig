@@ -220,7 +220,11 @@ pub fn valid_type_of_path(path: []const u8) ValidType {
 // a built-in module.
 //
 pub fn url_of(rt: *Runtime, index: u64) Value {
-    return url_of_path(rt, program_info.path_of(module_records.info_of(rt, index)));
+    const gpa = runtime_state.system_allocator(rt);
+    var url: std.ArrayList(u8) = .empty;
+    defer url.deinit(gpa);
+    module_records.append_module_url(rt, &url, module_records.info_of(rt, index));
+    return string.string_from_wtf8(rt, url.items);
 }
 
 //
@@ -278,14 +282,14 @@ pub fn throw_coded(rt: *Runtime, code: []const u8, arguments: []const Value) Thr
 // handleInvalidType.
 //
 pub fn validate_attributes(rt: *Runtime, index: u64, attributes: Value) Thrown!void {
-    return validate_attributes_of_path(rt, program_info.path_of(module_records.info_of(rt, index)), attributes);
+    return validate_attributes_of_path(rt, program_info.path_of(module_records.info_of(rt, index)), url_of(rt, index), attributes);
 }
 
 //
-// validate_attributes for the module at `path`, which may not be in the program.
+// validate_attributes for the module at `path`, which may not be in the program, and whose URL is
+// `url`.
 //
-pub fn validate_attributes_of_path(rt: *Runtime, path: []const u8, attributes: Value) Thrown!void {
-    const url = url_of_path(rt, path);
+pub fn validate_attributes_of_path(rt: *Runtime, path: []const u8, url: Value, attributes: Value) Thrown!void {
     var position: usize = 0;
     while (position < array.length_of(attributes)) : (position += 2) {
         const items = array.dense_elements_of(attributes);
@@ -345,7 +349,7 @@ pub fn throw_failed_attributes(rt: *Runtime, message: []const u8) Thrown {
     while (strings.next()) |text| {
         array.append(rt, attributes, string.string_from_wtf8(rt, text));
     }
-    try validate_attributes_of_path(rt, path, attributes);
+    try validate_attributes_of_path(rt, path, url_of_path(rt, path), attributes);
     unreachable;
 }
 
@@ -373,7 +377,9 @@ pub fn instance_of(rt: *Runtime, index: u64, attributes: Value) Thrown!u64 {
     }
     var untyped: ?u64 = null;
     for (program_info.modules_of(rt.program.?), 0..) |*other, position| {
-        if (!std.mem.eql(u8, program_info.path_of(other), path)) {
+        if (!std.mem.eql(u8, program_info.path_of(other), path) or
+            !std.mem.eql(u8, program_info.url_suffix_of(other), program_info.url_suffix_of(module)))
+        {
             continue;
         }
         const import_type = program_info.import_type_of(other) orelse {
@@ -523,8 +529,8 @@ pub fn mark_job(rt: *Runtime, index: u64, phase: Phase) bool {
 //
 // Makes the jobs of the modules that module `index` requests, in order, and returns false at the
 // first that cannot be loaded or whose import attributes node refuses. The namespace of a CommonJS
-// TypeScript module under a type requests the module itself, which node's CommonJS loader loads
-// without a job.
+// module under a query, a fragment or a type requests the module itself, which node's CommonJS
+// loader loads without a job.
 //
 pub fn mark_requests(rt: *Runtime, index: u64) bool {
     const module = module_records.info_of(rt, index);
@@ -535,7 +541,8 @@ pub fn mark_requests(rt: *Runtime, index: u64) bool {
             return false;
         }
         const other = module_records.info_of(rt, required);
-        if (program_info.import_type_of(module) != null and program_info.import_type_of(other) == null and
+        if (program_info.instance_of(module) != null and program_info.instance_of(other) == null and
+            other.flags & program_info.module_flag_commonjs != 0 and
             std.mem.eql(u8, program_info.path_of(module), program_info.path_of(other)))
         {
             continue;
@@ -548,11 +555,13 @@ pub fn mark_requests(rt: *Runtime, index: u64) bool {
 }
 
 //
-// Makes the jobs node's ES module loader has for a program whose entry module is `entry`: the
+// Notes that the program's entry module is `entry`, which import.meta.main tells, and makes the jobs
+// node's ES module loader has for such a program: the
 // entry module's and those of the modules it imports, when it is an ES module. node runs a
 // CommonJS entry module with its CommonJS loader, which makes no job.
 //
 pub fn mark_entry(rt: *Runtime, entry: u64) void {
+    module_records.table_of(rt).entry = entry;
     if (module_records.info_of(rt, entry).flags & program_info.module_flag_commonjs != 0) {
         return;
     }

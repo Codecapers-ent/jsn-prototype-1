@@ -164,6 +164,26 @@ pub fn forgiving_base64(gpa: Allocator, data: []const u8) Allocator.Error!?[]u8 
     return try output.toOwnedSlice(gpa);
 }
 
+//
+// Returns the extension of the file at `path` when node's loader knows no format for it, which
+// getFileProtocolModuleFormat throws ERR_UNKNOWN_FILE_EXTENSION for, or null (get_format.js in
+// lib/internal/modules/esm). `.jsx` and `.tsx`, which
+// jsn compiles and node does not load, count as known.
+//
+pub fn unknown_extension(path: []const u8) ?[]const u8 {
+    const last = std.mem.lastIndexOfAny(u8, path, "/\\.") orelse return null;
+    if (path[last] != '.' or last == 0 or path[last - 1] == '/' or path[last - 1] == '\\') {
+        return null;
+    }
+    const extension = path[last..];
+    for ([_][]const u8{ ".js", ".mjs", ".cjs", ".json", ".wasm", ".node", ".ts", ".mts", ".cts", ".jsx", ".tsx" }) |known| {
+        if (std.mem.eql(u8, extension, known)) {
+            return null;
+        }
+    }
+    return extension;
+}
+
 test {
     _ = @import("data-url.test.zig");
 }

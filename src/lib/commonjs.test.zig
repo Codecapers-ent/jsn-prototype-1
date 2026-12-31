@@ -421,3 +421,47 @@ test "worker_specifiers finds the workers a module starts" {
     try commonjs.worker_specifiers(gpa, &parsed.tree, &specifiers);
     try expect_strings(&.{ "./a.js", "./b.js", "../c.js" }, specifiers.items);
 }
+
+//
+// Checks resolves_names finds each use that needs node's resolver when the program runs, and none in
+// what the compiler can read.
+//
+test "resolves_names finds what may name a module as the program runs" {
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { []const u8, bool, bool }{
+        // The source, whether it is CommonJS, and whether it resolves names.
+        .{ "require('./a')", true, false },
+        .{ "exports.a = module.exports; module.id; require.main === module.main; require.cache", true, false },
+        .{ "typeof require === 'function' && typeof module === 'object'", true, false },
+        .{ "require(name)", true, true },
+        .{ "require('./a', require)", true, true },
+        .{ "require.resolve('./a')", true, true },
+        .{ "const r = require; r('a')", true, true },
+        .{ "module.require('a')", true, true },
+        .{ "f(module)", true, true },
+        .{ "require('module').createRequire('/a')", true, true },
+        .{ "require('module')['createRequire']('/a')", true, true },
+        .{ "import('./a')", true, false },
+        .{ "import(`./a`)", true, true },
+        .{ "import('./a').then(a => a.b)", false, false },
+        .{ "import(name)", false, true },
+        .{ "import.meta.url + import.meta.dirname + import.meta.filename + import.meta.main", false, false },
+        .{ "import.meta.resolve('a')", false, true },
+        .{ "f(import.meta)", false, true },
+        .{ "import.meta[name]", false, true },
+        .{ "require(name); module.require", false, false },
+        .{ "import { findPackageJSON as find } from 'node:module'", false, true },
+        .{ "new.target", true, false },
+    };
+    for (cases) |case| {
+        const source = if (case[1]) try commonjs.check_source(gpa, case[0]) else try gpa.dupe(u8, case[0]);
+        defer gpa.free(source);
+        var parsed: fixture.ParsedModule = undefined;
+        try fixture.parse_source(gpa, source, &parsed);
+        defer fixture.deinit_parsed(gpa, &parsed);
+        expectEqual(case[2], commonjs.resolves_names(&parsed.tree, case[1])) catch |err| {
+            std.debug.print("in {s}\n", .{case[0]});
+            return err;
+        };
+    }
+}

@@ -2416,9 +2416,16 @@ pub fn normalize_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const windows = is_windows_call(call);
     const given = argument(call, 0);
     try validate_string(rt, given, "path");
-    assert(value_module.is_string(given));
+    return normalize_value(rt, given, windows);
+}
+
+//
+// Normalizes the string `path`, with the root rules of the win32 half when `windows` is set.
+//
+pub fn normalize_value(rt: *Runtime, path: Value, windows: bool) Thrown!Value {
+    assert(value_module.is_string(path));
     const gpa = runtime_state.system_allocator(rt);
-    const units = try units_of_value(rt, given);
+    const units = try units_of_value(rt, path);
     defer gpa.free(units);
     var normalized: []u16 = undefined;
     if (windows) {

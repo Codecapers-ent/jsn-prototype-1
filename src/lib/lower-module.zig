@@ -381,6 +381,12 @@ pub const LoweredModule = struct {
     // the runtime knows node would run it with its CommonJS loader, not its ES module loader.
     //
     is_commonjs: bool = false,
+
+    //
+    // Whether the module's code may ask for a module, or the path of one, by a name the compiler
+    // cannot read (commonjs.zig's resolves_names), so the program needs node's resolver when it runs.
+    //
+    resolves_names: bool = false,
 };
 
 //

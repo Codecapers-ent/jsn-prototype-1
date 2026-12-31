@@ -216,16 +216,17 @@ pub const ModuleInfo = extern struct {
     failure_message_length: u64 = 0,
 
     //
-    // For a TypeScript module imported with a `type` import attribute, the address of the
-    // attribute's value, WTF-8 bytes: node runs such a module once for each type, so the program
-    // holds a module for each. Zero for any other module.
+    // The address of what tells this module from the others of the same file, WTF-8 bytes. node has a
+    // module for each URL, and for each `type` import attribute a TypeScript file is imported with,
+    // so the program holds a module for each: the query and fragment of its URL, then, for a module
+    // with a type, a zero byte, which no URL holds, and the type. Zero for the module with neither.
     //
-    import_type_address: u64 = 0,
+    instance_address: u64 = 0,
 
     //
-    // The byte length of the `type` attribute's value.
+    // The byte length of that text.
     //
-    import_type_length: u64 = 0,
+    instance_length: u64 = 0,
 };
 
 //
@@ -415,15 +416,34 @@ pub fn __failure_text_of(module: *const ModuleInfo) []const u8 {
 }
 
 //
+// Returns the text that tells `module` from the others of the same file, or null for the one with
+// no query, fragment or `type` import attribute.
+//
+pub fn instance_of(module: *const ModuleInfo) ?[]const u8 {
+    if (module.instance_address == 0) {
+        return null;
+    }
+    const bytes: [*]const u8 = @ptrFromInt(module.instance_address);
+    return bytes[0..module.instance_length];
+}
+
+//
 // Returns the `type` import attribute that names this instance of a TypeScript module, or null
 // for a module imported without one.
 //
 pub fn import_type_of(module: *const ModuleInfo) ?[]const u8 {
-    if (module.import_type_address == 0) {
-        return null;
-    }
-    const bytes: [*]const u8 = @ptrFromInt(module.import_type_address);
-    return bytes[0..module.import_type_length];
+    const instance = instance_of(module) orelse return null;
+    const end = std.mem.indexOfScalar(u8, instance, 0) orelse return null;
+    return instance[end + 1 ..];
+}
+
+//
+// Returns the query and the fragment of the module's URL, each with the `?` or `#` before it, or ""
+// for a URL with neither.
+//
+pub fn url_suffix_of(module: *const ModuleInfo) []const u8 {
+    const instance = instance_of(module) orelse return "";
+    return instance[0 .. std.mem.indexOfScalar(u8, instance, 0) orelse instance.len];
 }
 
 //

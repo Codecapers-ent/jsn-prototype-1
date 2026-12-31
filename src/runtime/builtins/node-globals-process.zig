@@ -2982,7 +2982,7 @@ pub fn validated_path_bytes(
         const allocator = node_url.allocator_of(rt);
         var url = try node_url.file_url_argument(rt, state, value, "path");
         defer url.deinit(allocator);
-        const converted = try node_url.path_of_file_url(rt, &url, rt.platform.os == .windows);
+        const converted = try node_url.path_of_file_url(rt, &url, rt.platform.os == .windows, .text, value);
         defer allocator.free(converted);
         path = node_url.value_of_utf8(rt, converted);
     }

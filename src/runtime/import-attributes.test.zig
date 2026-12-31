@@ -377,13 +377,13 @@ test "validate_attributes throws node's import attribute errors" {
 
     // instance_of finds a TypeScript file's module for a type, and throws for a type the program
     // was not compiled with, after node's own checks of the attributes.
-    const css_type = "css";
+    const css_type = "\x00css";
     const css_index: u64 = if (errors_index == 6) 7 else 6;
     const css_module = &modules.program.modules[css_index];
     css_module.path_address = @intFromPtr(typed_path.ptr);
     css_module.path_length = typed_path.len;
-    css_module.import_type_address = @intFromPtr(css_type.ptr);
-    css_module.import_type_length = css_type.len;
+    css_module.instance_address = @intFromPtr(css_type.ptr);
+    css_module.instance_length = css_type.len;
     css_module.flags = 0;
     modules.program.modules[typed_index].flags = 0;
     try testing.expectEqual(css_index, try import_attributes.instance_of(rt, typed_index, css));

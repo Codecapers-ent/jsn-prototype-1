@@ -153,6 +153,11 @@ pub const ModuleTable = struct {
     refused_import: ?[]const u8 = null,
 
     //
+    // The program's entry module, or missing_module before the program starts it.
+    //
+    entry: u64 = missing_module,
+
+    //
     // The state module-resolution.zig resolves specifiers with, or undefined before the first.
     //
     resolver_state: Value = undefined_value,
@@ -162,7 +167,7 @@ pub const ModuleTable = struct {
 // module-resolution.zig's functions, for failure_reason, in a section whose references keep nothing
 // in the runtime package, so the slot is null in a program with no import() and no module that
 // failed for an import that names nothing (jsn_keep_module_resolution, which the linker keeps for
-// one). A var, so the compiler cannot read the value it starts with in its place.
+// one). Read it through resolution_functions.
 //
 pub var resolution: ?*const module_resolution.Functions linksection(resolution_section) = &module_resolution.kept_functions;
 
@@ -174,6 +179,16 @@ const resolution_section = if (builtin.os.tag == .freestanding) ".data.rel.ro.js
     .coff => ".data",
     else => ".data",
 };
+
+//
+// Returns the functions of module-resolution.zig, or null in a program that holds none of them. The
+// slot is read through a volatile pointer, so the optimizer cannot put the value it starts with in its
+// place.
+//
+pub fn resolution_functions() ?*const module_resolution.Functions {
+    const slot: *const volatile ?*const module_resolution.Functions = &resolution;
+    return slot.*;
+}
 
 //
 // Returns the module table of the runtime.
@@ -315,10 +330,7 @@ pub fn failure_reason(rt: *Runtime, index: u64) Value {
         import_attributes.throw_failed_attributes(rt, message) catch return promise.take_exception(rt);
     }
     if (module.flags & program_info.module_flag_failed_resolution != 0) {
-        // Read through a volatile pointer, so the optimizer cannot put the value the slot starts
-        // with in its place.
-        const slot: *const volatile ?*const module_resolution.Functions = &resolution;
-        slot.*.?.throw_failed_resolution(rt, message) catch return promise.take_exception(rt);
+        resolution_functions().?.throw_failed_resolution(rt, message) catch return promise.take_exception(rt);
     }
     return errors.create_error(rt, .syntax_error, message);
 }
@@ -653,7 +665,7 @@ pub fn append_unsettled_top_level_awaits(rt: *Runtime, text: *inspect.Text) void
         var warning: inspect.Text = .empty;
         defer warning.deinit(gpa);
         inspect.append_bytes(rt, &warning, "Warning: Detected unsettled top-level await at ");
-        append_file_url(rt, &warning, program_info.path_of(info_of(rt, index)));
+        append_module_url(rt, &warning, info_of(rt, index));
         inspect.append_string_units(rt, &warning, record_of(rt, index).await_location);
         // node ends the warning with a blank line and two more line feeds.
         inspect.append_bytes(rt, &warning, "\n\n\n\n");
@@ -949,14 +961,7 @@ pub fn dynamic_import_source(rt: *Runtime, imported: u64) Thrown!Value {
     message.appendSlice(gpa, "Source phase import object is not defined for module '") catch {
         runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
     };
-    const path = program_info.path_of(module);
-    if (std.mem.startsWith(u8, path, "node:")) {
-        message.appendSlice(gpa, path) catch {
-            runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-        };
-    } else {
-        append_file_url(rt, &message, path);
-    }
+    append_module_url(rt, &message, module);
     message.append(gpa, '\'') catch {
         runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
     };
@@ -1000,8 +1005,8 @@ pub fn __dynamic_import_rejected(rt: *Runtime, callee: Value, this: Value, argum
 //
 // Returns the index of the module compiled from the file at `path`, or missing_module: the module
 // whose path it is, or, when no module has it, the one whose file the symbolic links in it lead to,
-// since a module's path is that of its real file, as in node. A TypeScript file's module without a
-// `type` import attribute comes before those with one.
+// since a module's path is that of its real file, as in node. The module with no query, fragment or
+// `type` import attribute comes before the others of its file.
 //
 pub fn index_of_path(rt: *Runtime, path: []const u8) u64 {
     const found = __index_of_exact_path(rt, path);
@@ -1029,19 +1034,40 @@ pub fn __index_of_exact_path(rt: *Runtime, name: []const u8) u64 {
         path = buffer[0..name.len];
         _ = std.mem.replace(u8, name, "\\", "/", buffer[0..name.len]);
     }
-    var typed: u64 = missing_module;
+    var instance: u64 = missing_module;
     for (program_info.modules_of(rt.program.?), 0..) |*module, index| {
         if (!std.mem.eql(u8, program_info.path_of(module), path)) {
             continue;
         }
-        if (program_info.import_type_of(module) == null) {
+        if (program_info.instance_of(module) == null) {
             return index;
         }
-        if (typed == missing_module) {
-            typed = index;
+        if (instance == missing_module) {
+            instance = index;
         }
     }
-    return typed;
+    return instance;
+}
+
+//
+// Returns the index of the module compiled for the URL of the file at `path` with `url_suffix`, its
+// query and fragment, or missing_module. A CommonJS file runs once whatever URL names it, so it is the
+// module of every URL that the program holds none for.
+//
+pub fn index_of_url(rt: *Runtime, path: []const u8, url_suffix: []const u8) u64 {
+    const first = index_of_path(rt, path);
+    if (first == missing_module) {
+        return missing_module;
+    }
+    const module_path = program_info.path_of(info_of(rt, first));
+    for (program_info.modules_of(rt.program.?), 0..) |*module, index| {
+        if (std.mem.eql(u8, program_info.path_of(module), module_path) and
+            std.mem.eql(u8, program_info.url_suffix_of(module), url_suffix))
+        {
+            return index;
+        }
+    }
+    return if (info_of(rt, first).flags & program_info.module_flag_commonjs != 0) first else missing_module;
 }
 
 //
@@ -1102,7 +1128,8 @@ pub fn __add_windows_file_names(rt: *Runtime, meta: Value, path: []const u8) voi
 }
 
 //
-// Returns module `index`'s import.meta object: null prototype, `url` the file URL of its path.
+// Returns module `index`'s import.meta object: null prototype, `main` whether it is the entry module
+// and `url` its URL, with the properties in node's order.
 //
 pub fn import_meta_of(rt: *Runtime, index: u64) Value {
     const record = record_of(rt, index);
@@ -1121,144 +1148,38 @@ pub fn import_meta_of(rt: *Runtime, index: u64) Value {
         object.add_property(rt, meta, define.key_of(rt, "dirname"), string.string_from_wtf8(rt, directory), undefined_value, property_table.attribute.default_data);
         object.add_property(rt, meta, define.key_of(rt, "filename"), string.string_from_wtf8(rt, path), undefined_value, property_table.attribute.default_data);
     }
+    const is_main = value_module.from_boolean(table_of(rt).entry == index);
+    object.add_property(rt, meta, define.key_of(rt, "main"), is_main, undefined_value, property_table.attribute.default_data);
     var url: std.ArrayList(u8) = .empty;
     defer url.deinit(gpa);
-    append_file_url(rt, &url, path);
+    append_module_url(rt, &url, info_of(rt, index));
     const url_value = string.string_from_wtf8(rt, url.items);
-    const resolve_key = define.key_of(rt, "resolve");
-    const resolve = define.create_function(rt, import_meta_resolve, resolve_key, 1);
-    define.slots_of(resolve)[0] = url_value;
-    object.add_property(rt, meta, resolve_key, resolve, undefined_value, property_table.attribute.default_data);
+    // A program whose code cannot reach import.meta.resolve holds none of what it needs
+    // (commonjs.zig's resolves_names).
+    if (resolution_functions()) |functions| {
+        const resolve = functions.make_import_meta_resolve(rt, url_value);
+        object.add_property(rt, meta, define.key_of(rt, "resolve"), resolve, undefined_value, property_table.attribute.default_data);
+    }
     object.add_property(rt, meta, runtime_state.name_value(rt, .url), url_value, undefined_value, property_table.attribute.default_data);
     record.import_meta = meta;
     return meta;
 }
 
 //
-// import.meta.resolve(specifier): the URL a specifier names, as node resolves it, against the
-// module's URL, which the function's first slot holds. A relative or absolute path is resolved
-// against it, with `.` and `..` segments removed and the characters a URL path cannot hold
-// percent-escaped. A specifier with a URL scheme, such as `node:fs` or `file:///a.js`, is its
-// own URL. A bare specifier names a package, and jsn has none, so it throws as node does for a
-// package it cannot find.
+// Appends the URL of `module`: its path for a built-in module, and otherwise the URL of its file with
+// the query and the fragment it was imported with.
 //
-pub fn import_meta_resolve(rt: *Runtime, call: *const define.NativeCall) Thrown!Value {
-    const base = define.slots_of(call.callee)[0];
-    const specifier = try conversions.to_string(rt, define.argument(call, 0));
+pub fn append_module_url(rt: *Runtime, url: *std.ArrayList(u8), module: *const program_info.ModuleInfo) void {
+    const path = program_info.path_of(module);
     const gpa = runtime_state.system_allocator(rt);
-    var text: std.ArrayList(u8) = .empty;
-    defer text.deinit(gpa);
-    string.append_utf8(rt, &text, gpa, specifier, false) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-    const path = text.items;
-    const relative = std.mem.startsWith(u8, path, "./") or std.mem.startsWith(u8, path, "../") or
-        std.mem.eql(u8, path, ".") or std.mem.eql(u8, path, "..");
-    if (!relative and !std.mem.startsWith(u8, path, "/")) {
-        if (has_url_scheme(path)) {
-            return specifier;
-        }
-        var message: errors.MessageText = .empty;
-        defer message.deinit(runtime_state.system_allocator(rt));
-        errors.append_text(rt, &message, "Cannot find package '");
-        errors.append_string(rt, &message, specifier);
-        errors.append_text(rt, &message, "' imported from ");
-        errors.append_string(rt, &message, base);
-        return errors.throw_built(rt, .@"error", &message);
+    if (std.mem.startsWith(u8, path, "node:")) {
+        url.appendSlice(gpa, path) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+        return;
     }
-    var url: std.ArrayList(u8) = .empty;
-    defer url.deinit(gpa);
-    string.append_utf8(rt, &url, gpa, base, false) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-    const prefix = "file://";
-    var joined: std.ArrayList(u8) = .empty;
-    defer joined.deinit(gpa);
-    if (path[0] == '/') {
-        append_url_path(rt, &joined, path);
-    } else {
-        const directory_end = std.mem.lastIndexOfScalar(u8, url.items, '/').? + 1;
-        joined.appendSlice(gpa, url.items[prefix.len..directory_end]) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-        append_url_path(rt, &joined, path);
-    }
-    var resolved: std.ArrayList(u8) = .empty;
-    defer resolved.deinit(gpa);
-    resolved.appendSlice(gpa, prefix) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-    remove_dot_segments(rt, &resolved, joined.items);
-    return string.string_from_wtf8(rt, resolved.items);
-}
-
-//
-// Whether a specifier starts with a URL scheme of two or more letters, digits, `+`, `-` or `.`,
-// the first a letter, and a colon. One letter is a Windows drive, not a scheme.
-//
-pub fn has_url_scheme(text: []const u8) bool {
-    const colon = std.mem.indexOfScalar(u8, text, ':') orelse return false;
-    if (colon < 2 or !std.ascii.isAlphabetic(text[0])) {
-        return false;
-    }
-    for (text[1..colon]) |byte| {
-        if (!std.ascii.isAlphanumeric(byte) and byte != '+' and byte != '-' and byte != '.') {
-            return false;
-        }
-    }
-    return true;
-}
-
-//
-// Appends a path to a URL path, percent-escaping the bytes the URL path set escapes: controls,
-// space, `"`, `<`, `>`, a backtick, `{`, `}` and every byte above 0x7E. A `?` or `#` and what
-// follows are kept as they are.
-//
-pub fn append_url_path(rt: *Runtime, url: *std.ArrayList(u8), path: []const u8) void {
-    const gpa = runtime_state.system_allocator(rt);
-    const escaped = " \"<>`{}";
-    var in_path = true;
-    for (path) |byte| {
-        if (byte == '?' or byte == '#') {
-            in_path = false;
-        }
-        var buffer: [3]u8 = undefined;
-        buffer[0] = byte;
-        var piece: []const u8 = buffer[0..1];
-        if (in_path and (byte < 0x20 or byte > 0x7E or std.mem.indexOfScalar(u8, escaped, byte) != null)) {
-            piece = std.fmt.bufPrint(&buffer, "%{X:0>2}", .{byte}) catch unreachable;
-        }
-        url.appendSlice(gpa, piece) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-    }
-}
-
-//
-// Appends a URL path that starts with `/`, with its `.` and `..` segments removed as the URL
-// parser removes them. A query or fragment after the path is kept as it is.
-//
-pub fn remove_dot_segments(rt: *Runtime, output: *std.ArrayList(u8), path: []const u8) void {
-    const gpa = runtime_state.system_allocator(rt);
-    const path_end = std.mem.indexOfAny(u8, path, "?#") orelse path.len;
-    var segments: std.ArrayList([]const u8) = .empty;
-    defer segments.deinit(gpa);
-    var pieces = std.mem.splitScalar(u8, path[1..path_end], '/');
-    while (pieces.next()) |segment| {
-        const last = pieces.peek() == null;
-        if (std.mem.eql(u8, segment, ".") or std.ascii.eqlIgnoreCase(segment, "%2e")) {
-            if (last) {
-                segments.append(gpa, "") catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-            }
-        } else if (std.mem.eql(u8, segment, "..") or std.ascii.eqlIgnoreCase(segment, ".%2e") or
-            std.ascii.eqlIgnoreCase(segment, "%2e.") or std.ascii.eqlIgnoreCase(segment, "%2e%2e"))
-        {
-            _ = segments.pop();
-            if (last) {
-                segments.append(gpa, "") catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-            }
-        } else {
-            segments.append(gpa, segment) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-        }
-    }
-    for (segments.items) |segment| {
-        output.append(gpa, '/') catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-        output.appendSlice(gpa, segment) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-    }
-    if (segments.items.len == 0) {
-        output.append(gpa, '/') catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-    }
-    output.appendSlice(gpa, path[path_end..]) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    append_file_url(rt, url, path);
+    url.appendSlice(gpa, program_info.url_suffix_of(module)) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
 }
 
 //

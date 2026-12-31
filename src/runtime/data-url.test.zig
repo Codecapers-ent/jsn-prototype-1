@@ -6,6 +6,8 @@
 const std = @import("std");
 const data_url = @import("data-url.zig");
 
+const testing = std.testing;
+
 test "format_of gives the format of a MIME type" {
     for ([_]struct { []const u8, data_url.Format }{
         .{ "data:text/javascript,1", .module },
@@ -45,6 +47,30 @@ test "body_of gives the bytes of a data: URL" {
             try std.testing.expectEqualStrings(expected, body.?);
         } else {
             try std.testing.expect(body == null);
+        }
+    }
+}
+
+test "unknown_extension finds the extension node's loader refuses" {
+    const cases = [_]struct { []const u8, ?[]const u8 }{
+        .{ "/work/a.js", null },
+        .{ "/work/a.mts", null },
+        .{ "/work/a.tsx", null },
+        .{ "/work/data.json", null },
+        .{ "/work/readme.txt", ".txt" },
+        .{ "C:\\work\\readme.md", ".md" },
+        .{ "/work/a.b/plain", null },
+        .{ "/work/.hidden", null },
+        .{ "/work/.hidden.css", ".css" },
+        .{ "/work/a.", "." },
+        .{ "plain", null },
+    };
+    for (cases) |case| {
+        const found = data_url.unknown_extension(case[0]);
+        if (case[1]) |extension| {
+            try testing.expectEqualStrings(extension, found.?);
+        } else {
+            try testing.expectEqual(null, found);
         }
     }
 }

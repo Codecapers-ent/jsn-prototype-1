@@ -1,0 +1,5 @@
+{
+  "name": "computed-requires",
+  "exports": { "./own": "./own.cjs" },
+  "imports": { "#inside": "./own.cjs", "#lib/*": "./lib/*.cjs", "#toolbox": { "require": "toolbox", "default": null } }
+}

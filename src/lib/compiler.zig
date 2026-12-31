@@ -679,7 +679,7 @@ pub fn __compile_link(
             .path = try __compile_link_path(gpa, options.base_directory, file.path, &absolute_paths),
             .module_code = module_code,
             .request_modules = request_modules.items[request_start..][0..request_count],
-            .import_type = file.import_type,
+            .instance = file.instance,
             .conditions = try __compile_module_conditions(gpa, files, file, positions, options.base_directory),
         };
         condition_count += 1;
@@ -724,7 +724,7 @@ pub fn __compile_link(
             .is_import = load_failure.error_file_index != load_failure.file_index,
             .message = message,
             .loaded_modules = loaded_modules,
-            .import_type = file.import_type,
+            .instance = file.instance,
             .conditions = try __compile_encode_conditions(gpa, files, conditions.items, positions, options.base_directory),
         };
         failure_count += 1;
@@ -880,9 +880,10 @@ pub fn __compile_link_request(
 }
 
 //
-// Returns the path of the file `specifier` names when the module at `importer_path` asks for it
-// the way `kind` says, as module_resolver.resolve works it out, reading the files with the
-// settings' file opener. A module the compiler wrote around CommonJS code (`allows_internal`) and
+// Returns the key of the module `specifier` names when the module at `importer_path` asks for it
+// the way `kind` says, before __compile_module_key adds a type to it: the path of the file
+// module_resolver.resolve finds, reading the files with the settings' file opener, and, after a zero
+// byte, which no path holds, the query and the fragment of the URL of an import that has either. A module the compiler wrote around CommonJS code (`allows_internal`) and
 // a built-in module may name the internal built-in modules. The caller owns the result.
 //
 pub fn __compile_resolve_request(
@@ -895,9 +896,12 @@ pub fn __compile_resolve_request(
 ) Allocator.Error![]u8 {
     assert(importer_path.len > 0);
 
-    const path = try module_resolver.resolve(
+    var url_suffix: std.ArrayList(u8) = .empty;
+    defer url_suffix.deinit(gpa);
+    const file_system = __compile_file_system(&worker_settings.file_opener);
+    const found = try module_resolver.resolve(
         gpa,
-        __compile_file_system(&worker_settings.file_opener),
+        file_system,
         importer_path,
         specifier,
         kind,
@@ -905,9 +909,27 @@ pub fn __compile_resolve_request(
             .parent_depth = worker_settings.parent_depth,
             .allows_internal = allows_internal or node_modules.is_builtin_path(importer_path),
             .base_directory = worker_settings.base_directory,
+            .url_suffix = &url_suffix,
         },
     );
-    return __compile_real_path(gpa, worker_settings, path);
+    const path = try __compile_real_path(gpa, worker_settings, found);
+    if (kind == .require or node_modules.is_builtin_path(path) or module_resolver.is_url_path(path)) {
+        return path;
+    }
+    if (module_resolver.has_unknown_extension(path)) {
+        errdefer gpa.free(path);
+        // A file that is not there is not found, whatever its extension.
+        if (try file_system.is_file(file_system.context, gpa, path)) {
+            const refused = try std.mem.concat(gpa, u8, &.{ module_resolver.unknown_extension_prefix, path });
+            gpa.free(path);
+            return refused;
+        }
+    }
+    if (url_suffix.items.len == 0) {
+        return path;
+    }
+    defer gpa.free(path);
+    return std.mem.concat(gpa, u8, &.{ path, "\x00", url_suffix.items });
 }
 
 //
@@ -1219,8 +1241,9 @@ pub const LoadResult = struct {
     request_paths: std.ArrayList([]u8) = .empty,
 
     //
-    // Whether the module only gives the exports of the CommonJS TypeScript module at its path, for
-    // the `type` attribute it is imported with, as native-module.zig's lower_alias_module makes it.
+    // Whether the module only gives the exports of the CommonJS module at its path, for the query,
+    // the fragment or the `type` attribute it is imported with, as native-module.zig's
+    // lower_alias_module makes it.
     //
     is_alias: bool = false,
 };
@@ -1240,10 +1263,10 @@ pub const LoadJob = struct {
     path: []const u8,
 
     //
-    // The `type` import attribute that names this instance of a TypeScript module, or null. The
-    // calling thread owns it as it does the path.
+    // What tells this instance of the module from the others of its file, or null, as LoadedFile's
+    // `instance` holds it. The calling thread owns it as it does the path.
     //
-    import_type: ?[]const u8 = null,
+    instance: ?[]const u8 = null,
 };
 
 //
@@ -1321,10 +1344,11 @@ pub const LoadedFile = struct {
     path: []const u8,
 
     //
-    // The `type` import attribute that names this instance of a TypeScript module, the end of the
-    // key, or null.
+    // What tells this instance of the module from the others of its file, the key after its first
+    // zero byte, or null: the query and the fragment it is imported with, then, for a TypeScript
+    // module imported with a `type` attribute, a zero byte and the type.
     //
-    import_type: ?[]const u8,
+    instance: ?[]const u8,
 
     //
     // What loading the file gave.
@@ -1770,7 +1794,7 @@ pub fn __compile_load_file_lower(
     }
     const file_opener = worker_settings.file_opener;
     const format = try __compile_module_format(gpa, worker_settings, load_job.path);
-    if (format == .commonjs and load_job.import_type != null) {
+    if (format == .commonjs and load_job.instance != null) {
         return __compile_lower_alias(gpa, load_result, load_job.path, lowered);
     }
     const reader = open_module(file_opener, gpa, load_job.path, buffer) catch |err| {
@@ -1924,7 +1948,11 @@ pub fn __compile_lower_module_tree(
     lowered: *lower_module.LoweredModule,
     is_wrapped: *bool,
 ) Allocator.Error!bool {
+    const resolves_names = commonjs.resolves_names(tree, false);
     if (try __compile_lower_with_requires(gpa, load_result, path, worker_settings, tree, lowered, is_wrapped)) |is_parsed| {
+        if (is_parsed) {
+            lowered.resolves_names = resolves_names;
+        }
         return is_parsed;
     }
     var source: []u8 = &.{};
@@ -1933,6 +1961,7 @@ pub fn __compile_lower_module_tree(
         source = try __compile_load_file_read_source(gpa, worker_settings.file_opener, path, "");
     }
     try lower_module.lower_module(gpa, tree, items, source, lowered);
+    lowered.resolves_names = resolves_names;
     return true;
 }
 
@@ -2140,6 +2169,7 @@ pub fn __compile_lower_wrapped(
     );
     if (is_lowered) {
         lowered.is_commonjs = true;
+        lowered.resolves_names = analysis.resolves_names;
     }
     return is_lowered;
 }
@@ -2486,7 +2516,7 @@ pub fn __compile_lower_detected(
         return false;
     }
     __compile_free_imports(gpa, load_result);
-    if (load_job.import_type != null) {
+    if (load_job.instance != null) {
         return __compile_lower_alias(gpa, load_result, path, lowered);
     }
     is_wrapped.* = true;
@@ -2494,10 +2524,10 @@ pub fn __compile_lower_detected(
 }
 
 //
-// Lowers the CommonJS TypeScript module at `path`, imported with a `type` attribute, into
-// `lowered`: node's CommonJS loader runs such a module once, whichever type asks for it, and each
-// type has a namespace around its exports, so this is a module that imports the one without a type
-// and gives its exports.
+// Lowers the CommonJS module at `path`, imported with a query, a fragment or a `type` attribute,
+// into `lowered`: node's CommonJS loader runs such a module once, whichever URL or type asks for it,
+// and each has a namespace around its exports, so this is a module that imports the one with none of
+// them and gives its exports.
 //
 pub fn __compile_lower_alias(
     gpa: Allocator,
@@ -2949,17 +2979,17 @@ pub fn __compile_load_file_requests(
         });
     }
     try __compile_load_global_modules(gpa, load_result, importer_path, lowered.global_modules);
-    if (lowered.uses_dynamic_import) {
+    if (lowered.uses_dynamic_import or lowered.resolves_names) {
         try __compile_load_import_errors(gpa, load_result);
     }
 }
 
 //
 // Adds node:internal/errors to the imports of `load_result`, a module whose code holds an
-// `import()` or `import.source()` call, as a dynamic import, so the module is compiled into the
-// program. The runtime's import attribute checks make their errors with its classes, as node's
-// loader makes ERR_IMPORT_ATTRIBUTE_MISSING and the others with lib/internal/errors.js. The
-// program runs the module only when such a check fails.
+// `import()` or `import.source()` call or may resolve a name as it runs, as a dynamic import, so the
+// module is compiled into the program. The runtime's import attribute checks and its resolver make
+// their errors with its classes, as node's loader makes ERR_IMPORT_ATTRIBUTE_MISSING and the others
+// with lib/internal/errors.js. The program runs the module only when one of them needs it.
 //
 pub fn __compile_load_import_errors(gpa: Allocator, load_result: *LoadResult) Allocator.Error!void {
     try load_result.imports.ensureUnusedCapacity(gpa, 1);
@@ -3095,10 +3125,11 @@ pub fn __compile_takes_any_type(path: []const u8) bool {
 }
 
 //
-// Returns the key the module at `path`, which it takes, has in the program when it is imported
-// with `attributes`, as node's loader keys its cache by the URL and the `type` attribute: the path
-// alone, or, for a TypeScript file imported with a type, the path, a zero byte, which no path
-// holds, and the type. The caller owns the result.
+// Returns the key the module has in the program that `path`, which it takes and which
+// __compile_resolve_request gave, names when it is imported with `attributes`, as node's loader keys
+// its cache by the URL and the `type` attribute: `path` itself, or, for a TypeScript file imported
+// with a type, the path, a zero byte, the query and the fragment, another zero byte and the type. The
+// caller owns the result.
 //
 pub fn __compile_module_key(
     gpa: Allocator,
@@ -3106,11 +3137,13 @@ pub fn __compile_module_key(
     attributes: []const syntax_tree.RequestAttribute,
 ) Allocator.Error![]u8 {
     const import_type = syntax_tree.type_attribute(attributes) orelse return path;
-    if (!__compile_takes_any_type(path)) {
+    const file_path = __compile_key_path(path);
+    if (!__compile_takes_any_type(file_path)) {
         return path;
     }
     defer gpa.free(path);
-    return std.mem.concat(gpa, u8, &.{ path, "\x00", import_type });
+    const no_suffix: []const u8 = if (file_path.len == path.len) "\x00" else "";
+    return std.mem.concat(gpa, u8, &.{ path, no_suffix, "\x00", import_type });
 }
 
 //
@@ -3222,6 +3255,9 @@ pub fn __compile_load_files(
             job_count += 1;
         }
         if (job_count == 0) {
+            if (!out_of_memory and try __compile_queue_package_files(gpa, load_state, worker_settings)) {
+                continue;
+            }
             break;
         }
         if (worker_count == 0) {
@@ -3248,6 +3284,67 @@ pub fn __compile_load_files(
 }
 
 //
+// Adds to the queue the package.json files of the modules loaded, as JSON modules that only the entry
+// module may load, when the program may resolve a name as it runs, since node's resolver reads them
+// and the program may run where the files are not. Returns whether it added any. A package.json that
+// is no JSON, or that no module's path leads to, is read from the disk when the program runs.
+//
+pub fn __compile_queue_package_files(
+    gpa: Allocator,
+    load_state: *LoadState,
+    worker_settings: *const WorkerSettings,
+) Allocator.Error!bool {
+    var paths: std.ArrayList([]u8) = .empty;
+    defer {
+        for (paths.items) |path| {
+            gpa.free(path);
+        }
+        paths.deinit(gpa);
+    }
+    var resolves_names = false;
+    for (load_state.files.items) |file| {
+        const module_code = file.module_code orelse continue;
+        resolves_names = resolves_names or module_code.lowered.resolves_names;
+    }
+    if (!resolves_names) {
+        return false;
+    }
+    const file_system = __compile_file_system(&worker_settings.file_opener);
+    for (load_state.files.items) |file| {
+        if (node_modules.is_builtin_path(file.path) or module_resolver.is_url_path(file.path)) {
+            continue;
+        }
+        try module_resolver.find_package_files(gpa, file_system, file.path, .{
+            .parent_depth = worker_settings.parent_depth,
+        }, &paths);
+    }
+    // The workers finish in any order, and the program's modules are in the order of its imports.
+    std.sort.heap([]u8, paths.items, {}, __compile_path_less);
+    const file_count = load_state.files.items.len;
+    for (paths.items) |path| {
+        if (load_state.file_indexes.contains(path)) {
+            continue;
+        }
+        const entry = load_state.files.items[0];
+        try entry.imports.ensureUnusedCapacity(gpa, 1);
+        const file_index = try __compile_queue_file(gpa, load_state, path);
+        entry.imports.appendAssumeCapacity(.{
+            .file_index = file_index,
+            .location = .{ .line = 1, .column = 1 },
+            .is_dynamic = true,
+        });
+    }
+    return load_state.files.items.len > file_count;
+}
+
+//
+// Returns whether the path `left` sorts before `right`.
+//
+pub fn __compile_path_less(_: void, left: []u8, right: []u8) bool {
+    return std.mem.lessThan(u8, left, right);
+}
+
+//
 // Takes the next file waiting in `load_state` and returns the job that tells a worker to load it.
 //
 pub fn __compile_next_job(load_state: *LoadState) LoadJob {
@@ -3259,7 +3356,7 @@ pub fn __compile_next_job(load_state: *LoadState) LoadJob {
     return .{
         .file_index = file_index,
         .path = file.path,
-        .import_type = file.import_type,
+        .instance = file.instance,
     };
 }
 
@@ -3334,7 +3431,7 @@ pub fn __compile_queue_file(
     file.* = .{
         .key = owned_key,
         .path = file_path,
-        .import_type = if (file_path.len == owned_key.len) null else owned_key[file_path.len + 1 ..],
+        .instance = if (file_path.len == owned_key.len) null else owned_key[file_path.len + 1 ..],
         .outcome = .waiting,
         .diagnostic = undefined,
         .imports = .empty,
@@ -3352,6 +3449,20 @@ pub fn __compile_queue_file(
 //
 pub const file_not_found_message = "No file exists at this module path. Check the path " ++
     "against the files beside this module.";
+
+//
+// The message for an import of a file whose extension node's loader knows no format for.
+//
+pub const unknown_extension_message = "Node.js knows no module format for this file's extension. " ++
+    "Import a .js, .mjs, .cjs, .json, .ts, .mts or .cts file.";
+
+//
+// Returns the message for an import that names `path`, which there is no module at.
+//
+pub fn __compile_not_found_message(path: []const u8) []const u8 {
+    const is_unknown = std.mem.startsWith(u8, path, module_resolver.unknown_extension_prefix);
+    return if (is_unknown) unknown_extension_message else file_not_found_message;
+}
 
 //
 // The message for an import of a file that cannot be opened or read.
@@ -3532,7 +3643,7 @@ pub fn __compile_first_load_error(
             const imported_file = files[import.file_index];
             var message: ?[]const u8 = null;
             if (imported_file.outcome == .not_found) {
-                message = file_not_found_message;
+                message = __compile_not_found_message(imported_file.path);
             }
             if (imported_file.outcome == .unreadable) {
                 message = file_unreadable_message;
@@ -3654,7 +3765,7 @@ pub fn __compile_walk_load(
         const target = import.file_index;
         const imported_file = files[target];
         const missing_message: ?[]const u8 = switch (imported_file.outcome) {
-            .not_found => file_not_found_message,
+            .not_found => __compile_not_found_message(files[target].path),
             .unreadable => file_unreadable_message,
             else => null,
         };

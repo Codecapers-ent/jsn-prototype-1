@@ -96,6 +96,12 @@ pub const ResolveOptions = struct {
     // leaves a relative specifier in a module at a relative path to be joined as a path.
     //
     base_directory: ?[]const u8 = null,
+
+    //
+    // Where the query and the fragment of the URL an import resolves to go, or null when nothing
+    // reads them.
+    //
+    url_suffix: ?*std.ArrayList(u8) = null,
 };
 
 //
@@ -247,6 +253,46 @@ pub fn find_package_scope(
 }
 
 //
+// Adds to `found` the path of each package.json node's resolver may read to find the file at `path`:
+// the nearest one, and for a file in a package, those of every folder up to its node_modules folder,
+// since a package.json with only a "type" can stand between the file and the package's own. `found`
+// owns the paths.
+//
+pub fn find_package_files(
+    gpa: Allocator,
+    file_system: FileSystem,
+    path: []const u8,
+    options: ResolveOptions,
+    found: *std.ArrayList([]u8),
+) Allocator.Error!void {
+    assert(path.len > 0);
+
+    const is_in_package = std.mem.startsWith(u8, path, "node_modules/") or
+        std.mem.indexOf(u8, path, "/node_modules/") != null;
+    var directory = try directory_of(gpa, path);
+    defer gpa.free(directory);
+    while (!std.mem.eql(u8, std.fs.path.basenamePosix(directory), "node_modules")) {
+        try found.ensureUnusedCapacity(gpa, 1);
+        const package_path = try join(gpa, directory, "package.json");
+        const is_file = file_system.is_file(file_system.context, gpa, package_path) catch |err| {
+            gpa.free(package_path);
+            return err;
+        };
+        if (is_file) {
+            found.appendAssumeCapacity(package_path);
+            if (!is_in_package) {
+                return;
+            }
+        } else {
+            gpa.free(package_path);
+        }
+        const parent = try parent_directory(gpa, directory, options) orelse return;
+        gpa.free(directory);
+        directory = parent;
+    }
+}
+
+//
 // Reads and parses the package.json in `directory`. Returns null when there is none or it is not
 // valid JSON.
 //
@@ -280,6 +326,19 @@ pub fn directory_of(gpa: Allocator, path: []const u8) Allocator.Error![]u8 {
 pub const unresolvable_prefix = "data:unresolvable,";
 
 //
+// The start of the path that stands for an import of the file at the rest of it, whose extension
+// node's loader knows no format for, so it is not loaded either.
+//
+pub const unknown_extension_prefix = "data:unknown-extension,";
+
+//
+// Returns whether node's loader knows no format for the extension of the file at `path`.
+//
+pub fn has_unknown_extension(path: []const u8) bool {
+    return url_syntax.data_url.unknown_extension(path) != null;
+}
+
+//
 // Returns whether the module path `path` is a URL, whose text the module is compiled from, not the
 // path of a file.
 //
@@ -311,12 +370,12 @@ pub fn __resolve_url(
     gpa: Allocator,
     importer_path: []const u8,
     specifier: []const u8,
-    base_directory: ?[]const u8,
+    options: ResolveOptions,
 ) Allocator.Error!?[]u8 {
     var base: ?url_syntax.parser.Url = null;
     defer if (base) |*url| url.deinit(gpa);
     if (is_path_specifier(specifier)) {
-        const base_url = try __url_of_module(gpa, importer_path, base_directory) orelse return null;
+        const base_url = try __url_of_module(gpa, importer_path, options.base_directory) orelse return null;
         defer gpa.free(base_url);
         base = try url_syntax.parser.parse(gpa, base_url, null);
     }
@@ -329,10 +388,29 @@ pub fn __resolve_url(
     }
     if (std.mem.eql(u8, url.scheme, "file")) {
         if (try file_url_path(gpa, on_windows, &url)) |path| {
+            errdefer gpa.free(path);
+            try __keep_url_suffix(gpa, &url, options);
             return path;
         }
     }
     return try std.mem.concat(gpa, u8, &.{ unresolvable_prefix, specifier });
+}
+
+//
+// Gives the query and the fragment of `url`, each with the `?` or `#` before it, to
+// `options.url_suffix`, in place of what it holds. finalizeResolution copies them to the URL of the
+// real file, where an empty one is none.
+//
+pub fn __keep_url_suffix(gpa: Allocator, url: *const url_syntax.parser.Url, options: ResolveOptions) Allocator.Error!void {
+    const suffix = options.url_suffix orelse return;
+    suffix.clearRetainingCapacity();
+    for ([_]?[]const u8{ url.query, url.fragment }, [_][]const u8{ "?", "#" }) |part, mark| {
+        const text = part orelse continue;
+        if (text.len > 0) {
+            try suffix.appendSlice(gpa, mark);
+            try suffix.appendSlice(gpa, text);
+        }
+    }
 }
 
 //
@@ -545,7 +623,7 @@ pub fn join(gpa: Allocator, directory: []const u8, name: []const u8) Allocator.E
 // Returns the path of the file `name`, a URL relative to that of the package in `package_directory`
 // that stays in the package, names: `new URL(name, packageJSONUrl)`. The caller owns the result.
 //
-pub fn __join_url(gpa: Allocator, package_directory: []const u8, name: []const u8) Allocator.Error![]u8 {
+pub fn __join_url(gpa: Allocator, package_directory: []const u8, name: []const u8, options: ResolveOptions) Allocator.Error![]u8 {
     if (std.mem.indexOf(u8, name, "../") != null) {
         return join(gpa, package_directory, name);
     }
@@ -558,6 +636,7 @@ pub fn __join_url(gpa: Allocator, package_directory: []const u8, name: []const u
         defer gpa.free(pathname);
         const path = try url_syntax.data_url.percent_decode(gpa, pathname);
         defer gpa.free(path);
+        try __keep_url_suffix(gpa, &url, options);
         return join(gpa, package_directory, path[1..]);
     }
     return join(gpa, package_directory, name);
@@ -604,7 +683,7 @@ pub fn resolve(
         }
     }
     if (kind == .import and (specifier.len == 0 or specifier[0] != '#')) {
-        if (try __resolve_url(gpa, importer_path, specifier, options.base_directory)) |path| {
+        if (try __resolve_url(gpa, importer_path, specifier, options)) |path| {
             return path;
         }
     }
@@ -859,10 +938,10 @@ pub fn __resolve_in_package(
                 return .{ .path = found };
             }
         }
-        const found = try __resolve_package_file(gpa, file_system, package_directory, subpath, kind, parsed.value);
+        const found = try __resolve_package_file(gpa, file_system, package_directory, subpath, kind, parsed.value, options);
         return .{ .path = found };
     }
-    const found = try __resolve_package_file(gpa, file_system, package_directory, subpath, kind, .null) orelse return null;
+    const found = try __resolve_package_file(gpa, file_system, package_directory, subpath, kind, .null, options) orelse return null;
     return .{ .path = found };
 }
 
@@ -878,11 +957,12 @@ pub fn __resolve_package_file(
     subpath: []const u8,
     kind: RequestKind,
     package: std.json.Value,
+    options: ResolveOptions,
 ) Allocator.Error!?[]u8 {
     const path = if (kind == .require)
         try join(gpa, package_directory, subpath)
     else
-        try __join_url(gpa, package_directory, subpath);
+        try __join_url(gpa, package_directory, subpath, options);
     defer gpa.free(path);
     if (kind == .require) {
         return __load_as_file_or_directory(gpa, file_system, path);
@@ -1096,7 +1176,7 @@ pub fn __target_outcome(
                 const resolved = try resolve(gpa, file_system, package_file, replaced, kind, options);
                 return .{ .path = resolved };
             }
-            return .{ .path = try __join_url(gpa, package_directory, replaced) };
+            return .{ .path = try __join_url(gpa, package_directory, replaced, options) };
         },
         .array => |entries| {
             for (entries.items) |entry| {

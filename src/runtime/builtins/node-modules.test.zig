@@ -515,6 +515,9 @@ pub const NativeModules = struct {
             try self.evaluate(rt, @intCast(dependency));
         }
         _ = try node_modules.evaluate_native_module(rt, index);
+        const record = module_records.record_of(rt, index);
+        record.status = .evaluated;
+        record.cycle_root = index;
     }
 
     //

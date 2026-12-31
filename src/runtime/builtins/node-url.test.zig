@@ -736,6 +736,13 @@ test "domain, file URL and format functions through node:url" {
         &.{ mod_text(rt, "file:///tmp/a.txt"), windows_options },
     ));
     try mod_expect_thrown(rt, rooted_path, "TypeError", "ERR_INVALID_FILE_URL_PATH");
+    // Escapes that are not UTF-8 are malformed to fileURLToPath and bytes to
+    // fileURLToPathBuffer.
+    const bad_escape = mod_text(rt, "file:///C:/tmp/%E0%A4%A");
+    const malformed = test_runtime.outcome_of(rt, function.call(rt, file_to_path, undefined_value, &.{ bad_escape, windows_options }));
+    try mod_expect_thrown(rt, malformed, "URIError", null);
+    const bytes = try function.call(rt, to_buffer, undefined_value, &.{ bad_escape, windows_options });
+    try mod_expect_outcome_text(rt, mod_call(rt, bytes, "toString", &.{mod_text(rt, "latin1")}), "C:\\tmp\\\xE0\xA4%A");
     // pathToFileURL under the windows option writes one slash before the
     // drive letter and a UNC host as the URL's host.
     const drive_url = try function.call(
