@@ -60,6 +60,10 @@ scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance
 
 The script fetches the Test262 commit it pins into `/tmp/test262` when that folder is missing (`TEST262_DIRECTORY` names another folder), runs every test under jsn and under node, as many at once as there are CPUs, and prints the counts of each folder. The first run takes about 25 minutes on four CPUs; results are cached in `tmp/compat-conformance/cache`, so a second run with the same build takes seconds. `tmp/compat-conformance/results.tsv.md` is the checklist, `failures.txt` lists each failure with its reason, grouped by folder, and `skipped.txt` each test left out with the reason. Directories under `test/`, such as `built-ins/Array`, after the result directory run only those tests. [check-conformance.md](../scripts/check-conformance.md) gives every argument and variable. The other checklists run the same way, each with its own script, as [testing.md](testing.md#compatibility-checks) shows.
 
+## Differences no check covers
+
+[compatibility.md](../compatibility.md) lists differences from node and TypeScript that were found by reading jsn's docs and source, one unticked box for each. No program checks them and they are not part of the completion.
+
 ## Why a pass can be trusted
 
 A check is only worth counting if it fails whenever jsn differs from node in what the check covers. These rules keep a check from passing for the wrong reason.
