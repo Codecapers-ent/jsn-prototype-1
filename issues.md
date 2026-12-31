@@ -12,14 +12,6 @@ These are not faults in existing code, so they are not on the list:
 - Checks that don't run in CI, which [remaining-work.md](docs/remaining-work.md#checks-off-in-ci-on-windows-and-the-macs) lists, and the hardening in [TODO.md](TODO.md) and [security.md](docs/security.md).
 - Bun's standard library, and the npm packages still to be tested.
 
-## Tests
-
-- **Unit tests that reach outside their process:** 29 test files use real sockets, processes or files of the machine, where a unit test should use a mock. The list comes from reading the tests, on 31 December 2026. None of them contacts an internet host.
-  - Real sockets, on the loopback address or in Unix socket pairs: `node-net.test.zig`, `node-http.test.zig`, `node-http2-binding.test.zig`, `node-http2-server.test.zig`, `node-http2-session.test.zig`, `node-undici.test.zig`, `node-websocket.test.zig`, `node-fetch-index.test.zig`, `node-dgram.test.zig`, `node-udp-wrap.test.zig`, `node-ipc-channel.test.zig`, `node-worker.test.zig`, `platform.test.zig`, `platform-linux.test.zig` and `platform-linux-datagram.test.zig`.
-  - Real processes, started or forked: `measure.test.zig`, `x86-64-backend.test.zig`, `aarch64-backend.test.zig`, `platform.test.zig`, `platform-macos-network.test.zig` and `node-worker.test.zig`.
-  - Real files, most of them in temporary folders: `main.test.zig`, `measure.test.zig`, `platform.test.zig`, `exports-elements.test.zig`, `node-fs.test.zig`, `node-package-json.test.zig`, `node-globals-process.test.zig`, `node-v8.test.zig`, `node-zip.test.zig`, `node-sqlite.test.zig` and `node-http2-stream.test.zig`.
-  - The system's own files, such as those in `/proc`: `executable.test.zig`, `platform-linux.test.zig` and `node-fetch-index.test.zig`.
-
 ## Compiler and modules
 
 - **Deeply nested code:** nothing limits the depth or checks the stack, so the compiler can run out of stack and crash. [front-end.md](docs/front-end.md#limits)
