@@ -19,6 +19,10 @@ The maintainer's rule, 31 December 2026: "add a reference to it from claude.md s
 
 The maintainer's rule, 31 December 2026: "hacks and workarounds are not tolerated. You check every change before commit and reject the change if it's a hack or workaround. 'for convenience' changes are banned."
 
+## Do only the work that is requested
+
+The maintainer's rule, 31 December 2026: "don't do work that isn't requested."
+
 ## Estimate and time every task
 
 The maintainer's rules, 31 December 2026: "For every task I ask you measure the duration from start to push and tell me at the end of the task. As you collect these numbers in a local file you can use them to give me time estimates for each new task." and "Any task you do comes with an estimate at the start."
