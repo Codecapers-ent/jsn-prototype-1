@@ -199,6 +199,10 @@ JavaScript conformance is left out of local runs, at Ashley's word on 30 Decembe
 
 The performance tests, and the ReleaseSafe build that only they use, are left out of local runs too, at the maintainer's word on 30 December 2026: the hook and `scripts/test-everything.sh` skip them unless `--ci` or `--only performance-tests` asks for them, and they must pass in CI, whose test workflows run them on all five platforms after every push. `scripts/test-everything.sh --only performance-tests` still runs them by hand. The collector's stress check, `scripts/check-gc-stress.sh`, runs only in CI's stress job and by hand, never in the hook.
 
+## Don't ask to push
+
+The maintainer's rule, 31 December 2026: "don't ask to push, if the push follows the rules, just push."
+
 ## Fix CI before the next task goes on
 
 The maintainer's rule, 31 December 2026: "You may start your next task (same repo) while CI is running. If CI fails though you must stash the work in progress and focus on fixing CI. Only when CI is fully passing can you unstash and resume that next task."
