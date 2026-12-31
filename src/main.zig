@@ -212,6 +212,9 @@ pub fn run(
         .io = io,
         .directory = directory,
     };
+    var plain_folders: PlainFolders = .{ .arena = .init(std.heap.page_allocator) };
+    defer plain_folders.arena.deinit();
+    disk_file_opener.plain_folders = &plain_folders;
     if (run_arguments.is_parse) {
         const source_path = run_arguments.source_path;
         return __run_print_syntax_tree(gpa, &disk_file_opener, source_path, stdout, stderr);
@@ -719,7 +722,53 @@ pub const RunDiskFileOpener = struct {
     // The absolute path of the directory, or null when it is not known.
     //
     base_directory: ?[]const u8 = null,
+
+    //
+    // The folders found to be no links, or null to look at every folder of every path.
+    //
+    plain_folders: ?*PlainFolders = null,
 };
+
+//
+// The folders follow_links has found to be no links, so it asks the system about each one once, as
+// node's fs.realpathSync does with the cache its loaders give it. The compiler's workers share it.
+//
+pub const PlainFolders = struct {
+    //
+    // Holds the paths and the table.
+    //
+    arena: std.heap.ArenaAllocator,
+
+    //
+    // The absolute path of each folder.
+    //
+    paths: std.StringHashMapUnmanaged(void) = .empty,
+
+    //
+    // Held while the table is read or changed.
+    //
+    mutex: std.Io.Mutex = .init,
+};
+
+//
+// Returns whether `folders` holds `path`.
+//
+pub fn is_plain_folder(io: std.Io, folders: *PlainFolders, path: []const u8) bool {
+    folders.mutex.lockUncancelable(io);
+    defer folders.mutex.unlock(io);
+    return folders.paths.contains(path);
+}
+
+//
+// Adds `path` to `folders`. When there is no memory for it, the folder is looked at again.
+//
+pub fn add_plain_folder(io: std.Io, folders: *PlainFolders, path: []const u8) void {
+    folders.mutex.lockUncancelable(io);
+    defer folders.mutex.unlock(io);
+    const gpa = folders.arena.allocator();
+    const owned = gpa.dupe(u8, path) catch return;
+    folders.paths.put(gpa, owned, {}) catch return;
+}
 
 //
 // One file __run_open_file_callback opened, with the reader the compiler streams it through.
@@ -785,7 +834,7 @@ pub fn __run_real_path_callback(
     const absolute = try module_resolver.resolve_path(gpa, windows, base_directory, path);
     defer gpa.free(absolute);
     const real = if (windows)
-        follow_links(disk_file_opener.io, windows, absolute, &buffer) orelse return null
+        follow_links(disk_file_opener.io, windows, absolute, disk_file_opener.plain_folders, &buffer) orelse return null
     else
         buffer[0 .. disk_file_opener.directory.realPathFile(disk_file_opener.io, path, &buffer) catch return null];
     if (std.mem.eql(u8, absolute, real)) {
@@ -810,9 +859,15 @@ const link_limit = 63;
 // Returns the path of the file the symbolic links and junctions in the absolute path `path` lead to,
 // written into `buffer`, or null when nothing is there. It is the walk of node's fs.realpathSync on
 // Windows, which keeps the drive, the short names and the case of `path`, where the system's own
-// call does not.
+// call does not. It skips the folders `folders` holds, and adds each one it finds to be no link.
 //
-pub fn follow_links(io: std.Io, windows: bool, path: []const u8, buffer: *[std.fs.max_path_bytes]u8) ?[]const u8 {
+pub fn follow_links(
+    io: std.Io,
+    windows: bool,
+    path: []const u8,
+    folders: ?*PlainFolders,
+    buffer: *[std.fs.max_path_bytes]u8,
+) ?[]const u8 {
     if (path.len > buffer.len) {
         return null;
     }
@@ -822,9 +877,19 @@ pub fn follow_links(io: std.Io, windows: bool, path: []const u8, buffer: *[std.f
     var position = module_resolver.root_length(windows, path);
     while (position < length) {
         const end = std.mem.indexOfScalarPos(u8, buffer[0..length], position, '/') orelse length;
+        const known_folders = if (end < length) folders else null;
+        if (known_folders) |known| {
+            if (is_plain_folder(io, known, buffer[0..end])) {
+                position = end + 1;
+                continue;
+            }
+        }
         var target_buffer: [std.fs.max_path_bytes]u8 = undefined;
         const target_length = std.Io.Dir.cwd().readLink(io, buffer[0..end], &target_buffer) catch |err| switch (err) {
             error.NotLink, error.UnsupportedReparsePointType => {
+                if (known_folders) |known| {
+                    add_plain_folder(io, known, buffer[0..end]);
+                }
                 position = end + 1;
                 continue;
             },

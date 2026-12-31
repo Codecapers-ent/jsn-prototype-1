@@ -1046,7 +1046,8 @@ test "__run_real_path_callback follows symbolic links" {
 
 //
 // Checks follow_links, the walk used on Windows, follows a link to a folder, a link in the folder it
-// leads to and an absolute one, and gives null for a circle of links and for a missing file.
+// leads to and an absolute one, and gives null for a circle of links and for a missing file, and keeps
+// the folders that are no links.
 //
 test "follow_links follows the links in every part of a path" {
     if (@import("builtin").os.tag == .windows) {
@@ -1060,6 +1061,8 @@ test "follow_links follows the links in every part of a path" {
     try write_imports_program(temporary.dir);
     var buffer: [std.fs.max_path_bytes]u8 = undefined;
     const base = buffer[0..try temporary.dir.realPathFile(io, ".", &buffer)];
+    var folders: main_module.PlainFolders = .{ .arena = .init(gpa) };
+    defer folders.arena.deinit();
     const greet = try std.fs.path.join(gpa, &.{ base, "app/lib/greet.js" });
     defer gpa.free(greet);
     try temporary.dir.symLink(io, "./app/../app", "linked", .{});
@@ -1076,13 +1079,20 @@ test "follow_links follows the links in every part of a path" {
         const path = try std.fs.path.join(gpa, &.{ base, case[0] });
         defer gpa.free(path);
         var followed_buffer: [std.fs.max_path_bytes]u8 = undefined;
-        const followed = main_module.follow_links(io, true, path, &followed_buffer);
+        const followed = main_module.follow_links(io, true, path, &folders, &followed_buffer);
         if (case[1]) {
             try expectEqualStrings(greet, followed.?);
         } else {
             try expect(followed == null);
         }
     }
+    // Each folder that is no link is looked at once, and neither a link nor a file is kept.
+    const library = greet[0 .. greet.len - "/greet.js".len];
+    try expect(main_module.is_plain_folder(io, &folders, library));
+    try expect(!main_module.is_plain_folder(io, &folders, greet));
+    const linked = try std.fs.path.join(gpa, &.{ base, "linked" });
+    defer gpa.free(linked);
+    try expect(!main_module.is_plain_folder(io, &folders, linked));
 }
 
 //
