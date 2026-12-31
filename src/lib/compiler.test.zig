@@ -14,6 +14,7 @@ const commonjs = @import("commonjs.zig");
 const diagnostic_module = @import("diagnostic.zig");
 const executable_module = @import("executable.zig");
 const linker = @import("linker.zig");
+const module_resolver = @import("module-resolver.zig");
 const runtime_image_module = @import("runtime-image.zig");
 const runtime_pack = @import("runtime-pack.zig");
 const stage_clock_module = @import("stage-clock.zig");
@@ -2537,8 +2538,8 @@ test "compile loads a built-in Node.js module" {
 
 //
 // Compiles the program at `entry_path` in `files` under Node.js module rules, with the paths
-// relative to `/project`. Returns null when it compiles, or the error report, which the caller
-// frees with free_error_report.
+// relative to `/project`, on the drive C: on Windows. Returns null when it compiles, or the error
+// report, which the caller frees with free_error_report.
 //
 fn compile_node_program(
     gpa: Allocator,
@@ -2561,7 +2562,7 @@ fn compile_node_program(
             .parallel = 2,
             .runtime = test_runtime(),
             .module_rules = .node,
-            .base_directory = "/project",
+            .base_directory = if (module_resolver.on_windows) "C:/project" else "/project",
         },
         counting_output(&output_count),
         &error_report,

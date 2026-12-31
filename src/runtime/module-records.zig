@@ -315,7 +315,10 @@ pub fn failure_reason(rt: *Runtime, index: u64) Value {
         import_attributes.throw_failed_attributes(rt, message) catch return promise.take_exception(rt);
     }
     if (module.flags & program_info.module_flag_failed_resolution != 0) {
-        resolution.?.throw_failed_resolution(rt, message) catch return promise.take_exception(rt);
+        // Read through a volatile pointer, so the optimizer cannot put the value the slot starts
+        // with in its place.
+        const slot: *const volatile ?*const module_resolution.Functions = &resolution;
+        slot.*.?.throw_failed_resolution(rt, message) catch return promise.take_exception(rt);
     }
     return errors.create_error(rt, .syntax_error, message);
 }

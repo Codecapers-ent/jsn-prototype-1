@@ -293,9 +293,16 @@ test "the path helpers walk paths as std::filesystem does" {
     try testing.expect(!node_package_json.has_encoded_separator("/a%20b"));
     try testing.expectEqualStrings("a", node_package_json.raw_key_of(" , \"a\"", 0, 6));
     try testing.expectEqualStrings("[1]", node_package_json.raw_value_of(": [1]", 0, 5));
+    const os = rt.platform.os;
+    defer rt.platform.os = os;
+    rt.platform.os = .linux;
     const resolved = try node_package_json.resolve_path(rt, &.{ "/a/b", "../c", "d" });
     defer node_package_json.allocator_of(rt).free(resolved);
     try testing.expectEqualStrings("/a/c/d", resolved);
+    rt.platform.os = .windows;
+    const on_drive = try node_package_json.resolve_path(rt, &.{ "D:\\a\\b", "../c", "d" });
+    defer node_package_json.allocator_of(rt).free(on_drive);
+    try testing.expectEqualStrings("D:\\a\\c\\d", on_drive);
 }
 
 test "to_namespaced_path gives the long path prefix on Windows, as node's ToNamespacedPath does" {

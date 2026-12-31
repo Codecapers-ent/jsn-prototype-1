@@ -2166,17 +2166,20 @@ pub fn __compile_find_export_names(
         paths.deinit(gpa);
     }
     try __compile_add_path(gpa, &paths, try gpa.dupe(u8, path));
+    __compile_order_ranges(&analysis.erased_ranges);
+    const buffer = try gpa.alloc(u8, reread_buffer_size);
+    defer gpa.free(buffer);
     var next: usize = 0;
     while (next < paths.items.len) : (next += 1) {
         const module_path = paths.items[next];
-        const source = try __compile_read_module(gpa, worker_settings.file_opener, module_path) orelse continue;
-        defer gpa.free(source);
-        if (next == 0) {
-            for (analysis.erased_ranges.items) |range| {
-                @memset(source[@min(range.start, source.len)..@min(range.end, source.len)], ' ');
-            }
-        }
-        var exports = try cjs_lexer.parse(gpa, source);
+        var source: ModuleSource = .{
+            .gpa = gpa,
+            .file_opener = worker_settings.file_opener,
+            .path = module_path,
+            .buffer = buffer,
+        };
+        const erased = if (next == 0) analysis.erased_ranges.items else &.{};
+        var exports = try cjs_lexer.parse_stream(gpa, source.opener(), erased) orelse continue;
         defer cjs_lexer.free_exports(gpa, &exports);
         for (exports.names.items) |name| {
             try commonjs.add_export(gpa, analysis, name);
@@ -2209,22 +2212,65 @@ pub fn __compile_add_path(gpa: Allocator, paths: *std.ArrayList([]u8), path: []u
 }
 
 //
-// Returns the whole text of the module at `path`, which the caller owns, or null when it cannot be
-// read.
+// Puts `ranges` in order and joins those that overlap.
 //
-pub fn __compile_read_module(gpa: Allocator, file_opener: FileOpener, path: []const u8) Allocator.Error!?[]u8 {
-    const buffer = try gpa.alloc(u8, reread_buffer_size);
-    defer gpa.free(buffer);
-    const reader = open_module(file_opener, gpa, path, buffer) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.FileNotFound, error.FileUnreadable => return null,
-    };
-    defer close_module(file_opener, gpa, path, reader);
-    return reader.allocRemaining(gpa, .unlimited) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.ReadFailed, error.StreamTooLong => return null,
-    };
+pub fn __compile_order_ranges(ranges: *std.ArrayList(diagnostic_module.SourceRange)) void {
+    std.mem.sort(diagnostic_module.SourceRange, ranges.items, {}, __compile_starts_first);
+    var length: usize = 0;
+    for (ranges.items) |range| {
+        if (length > 0 and range.start <= ranges.items[length - 1].end) {
+            const last = &ranges.items[length - 1];
+            last.end = @max(last.end, range.end);
+        } else {
+            ranges.items[length] = range;
+            length += 1;
+        }
+    }
+    ranges.shrinkRetainingCapacity(length);
 }
+
+//
+// Returns whether `left` starts before `right`.
+//
+pub fn __compile_starts_first(_: void, left: diagnostic_module.SourceRange, right: diagnostic_module.SourceRange) bool {
+    return left.start < right.start;
+}
+
+//
+// The module at `path` as cjs-lexer.zig reads it, through `buffer`.
+//
+pub const ModuleSource = struct {
+    gpa: Allocator,
+    file_opener: FileOpener,
+    path: []const u8,
+    buffer: []u8,
+
+    //
+    // Returns the opener that reads this module.
+    //
+    pub fn opener(self: *ModuleSource) cjs_lexer.Opener {
+        return .{ .context = self, .open = open, .close = close };
+    }
+
+    //
+    // Opens the module, or returns null when it cannot be read.
+    //
+    pub fn open(context: *anyopaque) Allocator.Error!?*std.Io.Reader {
+        const self: *ModuleSource = @ptrCast(@alignCast(context));
+        return open_module(self.file_opener, self.gpa, self.path, self.buffer) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.FileNotFound, error.FileUnreadable => null,
+        };
+    }
+
+    //
+    // Closes the reader open gave.
+    //
+    pub fn close(context: *anyopaque, reader: *std.Io.Reader) void {
+        const self: *ModuleSource = @ptrCast(@alignCast(context));
+        close_module(self.file_opener, self.gpa, self.path, reader);
+    }
+};
 
 //
 // Parses the CommonJS module at `path`, which `body` reads, inside the function Node.js wraps it
