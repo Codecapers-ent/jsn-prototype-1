@@ -58,8 +58,8 @@ functions go through c-ares.
 - `lookup` reads the hosts file and asks the nameservers itself,
   where node calls the system `getaddrinfo`. Name service switch
   modules beyond the hosts file and DNS, such as mDNS or LDAP, are not
-  consulted, and search domains from the resolver configuration are
-  not appended to a short name.
+  consulted. Search domains from the resolver configuration are
+  appended to a short name.
 - A truncated UDP answer is read as far as its complete records reach.
   Node retries over TCP; jsn does not open a TCP connection yet.
 - On Windows there is no resolver configuration file to read, so the

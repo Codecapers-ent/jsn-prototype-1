@@ -49,7 +49,7 @@ Handles cannot be sent: `send` with a `net.Socket`, `net.Server` or `dgram.Socke
 - **The end.** `worker.terminate()` ends the child process and gives a promise of its exit code, and `exit` fires with the code the worker gave `process.exit`, or 1 for a terminated worker, as a terminated thread's is. `ref` and `unref` reference and unreference the channel.
 - **Standard streams.** With `stdout`, `stderr` or `stdin` set, the worker's streams are the child's pipes; otherwise the worker writes to the parent's standard output and error.
 
-Because a worker is a process, it has its own heap and its own copy of every global, as a V8 isolate gives node's workers, and `SharedArrayBuffer` memory and `Atomics` are not shared between a worker and its parent. `resourceLimits` are passed to the worker and reported back, and the runtime's heap does not enforce them.
+Because a worker is a process, it has its own heap and its own copy of every global, as a V8 isolate gives node's workers, and `SharedArrayBuffer` memory and `Atomics` are not shared between a worker and its parent. `resourceLimits` are passed to the worker and reported back, and the runtime's heap does not enforce them. `worker.getHeapSnapshot`, `startCpuProfile` and `startHeapProfile` reject with `ERR_NOT_IMPLEMENTED`.
 
 ## node:cluster
 

@@ -220,7 +220,7 @@ The well-known symbols are made once, when the runtime starts, and kept in `Runt
 
 - **RegExp methods.** `match`, `matchAll`, `replace`, `replaceAll`, `search` and `split` call the argument's `Symbol.match` and the other symbol methods when it is an object that has them, as the specification says, so a RegExp handles its own case. A primitive argument is never asked, so a `Symbol.replace` added to `Number.prototype` or `String.prototype` is not looked up (`delegate`). Otherwise `match`, `matchAll` and `search` make a new RegExp from the argument and call its method, while `replace`, `replaceAll` and `split` search the units for the string directly.
 - **Case.** `toUpperCase` and `toLowerCase` use the full Unicode mappings of [values-and-objects.md](values-and-objects.md#unicode-tables), with the Final_Sigma rule for capital sigma. The `toLocale` forms do the same, because jsn has no locale data.
-- **localeCompare** compares by code unit, with no locale data, so it can order strings differently from Node's ICU collation.
+- **localeCompare** compares as `Intl.Collator` does. [intl.md](intl.md) explains the collation.
 - **normalize** runs full decomposition, canonical ordering and, for NFC and NFKC, canonical composition over the tables in `unicode-normalization.zig`, computing Hangul syllables instead of listing them. Lone surrogates pass through as starters.
 
 ## Math

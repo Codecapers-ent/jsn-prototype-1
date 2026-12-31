@@ -2,7 +2,7 @@
 
 Every feature jsn leaves out on purpose on 31 December 2026, what it is and why it is left out. Each is here once, with a link to where the decision is recorded. The reasons are the ones the repository gives, and an entry says so where it gives none.
 
-[issues.md](issues.md) lists the known faults, which are not on purpose. [scope.md](docs/scope.md) says what jsn does have. The features [put off for later](#put-off-for-later) have their own section at the end, since they are to come back.
+[issues.md](issues.md) lists the known faults in jsn's existing code, which are not on purpose. [scope.md](docs/scope.md) says what jsn does have. The features [put off for later](#put-off-for-later) have their own section at the end, since they are to come back.
 
 ## They run code made from text
 
@@ -138,7 +138,7 @@ The docs say these are left out and don't say why.
 
 ## Put off for later
 
-These were put off on 23 December 2026 rather than skipped for good. [HANDOVER.md](docs/HANDOVER.md#dropped-to-pick-up-later) heads them "Dropped, to pick up later". Their checks still count as failures, so [issues.md](issues.md) has them too. No reason is recorded for putting them off, beyond what a line says.
+These were put off on 23 December 2026 rather than skipped for good. [HANDOVER.md](docs/HANDOVER.md#dropped-to-pick-up-later) heads them "Dropped, to pick up later". Their checks still count as failures. They are missing features and not faults in existing code, so [issues.md](issues.md) leaves them out. No reason is recorded for putting them off, beyond what a line says.
 
 - **TLS:** `node:tls`, the requests and servers of `node:https`, `http2.createSecureServer`, and `fetch` and `WebSocket` over `https:` and `wss:`. It is to come from OpenSSL.
 - **The rest of `node:crypto`:** public and private keys, signing, certificates, `createMac`, `parsePKCS12` and the others HANDOVER.md names. It is to use OpenSSL too.
