@@ -9,6 +9,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const node_commonjs = @import("node-commonjs.zig");
 const array_module = @import("../array.zig");
 const define = @import("define.zig");
@@ -17,6 +18,7 @@ const function = @import("../function.zig");
 const module_records = @import("../module-records.zig");
 const node_modules = @import("node-modules.zig");
 const package_json = @import("node-package-json.zig");
+const node_path = @import("node-path.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
@@ -35,6 +37,13 @@ const Runtime = runtime_state.Runtime;
 const Value = value_module.Value;
 const null_value = value_module.null_value;
 const undefined_value = value_module.undefined_value;
+
+const on_windows = builtin.os.tag == .windows;
+
+//
+// The drive that a file URL names on Windows.
+//
+const url_drive = if (on_windows) "/C:" else "";
 
 //
 // Returns property `name` of `target`, failing the test when reading it throws.
@@ -88,6 +97,22 @@ fn expect_text_list(rt: *Runtime, list: Value, expected: []const []const u8) !vo
     try testing.expectEqual(@as(u64, @intCast(expected.len)), array_module.length_of(list));
     for (expected, 0..) |entry, index| {
         try expect_text(rt, array_module.dense_elements_of(list)[index], entry);
+    }
+}
+
+//
+// Checks an array of paths that the module system made absolute: on Windows each gains the drive of
+// the working directory and backslashes, as path.resolve gives it.
+//
+fn expect_path_list(rt: *Runtime, list: Value, expected: []const []const u8) !void {
+    try testing.expectEqual(expected.len, array_module.length_of(list));
+    for (array_module.dense_elements_of(list), expected) |element, path| {
+        if (on_windows) {
+            const resolved = try node_path.resolve_win32(rt, &.{text(rt, path)});
+            try testing.expect(string.equals(rt, element, resolved));
+        } else {
+            try expect_text(rt, element, path);
+        }
     }
 }
 
@@ -416,19 +441,20 @@ fn fake_dirname(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thro
     if (path.len == 0) {
         return text(rt, ".");
     }
+    const separator: u8 = if (std.mem.indexOfScalar(u8, path, '\\') == null) '/' else '\\';
     var end = path.len;
-    while (end > 1 and path[end - 1] == '/') {
+    while (end > 1 and path[end - 1] == separator) {
         end -= 1;
     }
     const trimmed = path[0..end];
-    const slash = std.mem.lastIndexOfScalar(u8, trimmed, '/') orelse {
+    const slash = std.mem.lastIndexOfScalar(u8, trimmed, separator) orelse {
         return text(rt, ".");
     };
     if (slash == 0) {
         return text(rt, "/");
     }
     var folder_end = slash;
-    while (folder_end > 1 and trimmed[folder_end - 1] == '/') {
+    while (folder_end > 1 and trimmed[folder_end - 1] == separator) {
         folder_end -= 1;
     }
     return string.string_from_wtf8(rt, trimmed[0..folder_end]);
@@ -1433,8 +1459,15 @@ test "node_module_paths lists the node_modules folders" {
     const rt = fixture.rt;
     const os = rt.platform.os;
     defer rt.platform.os = os;
-    rt.platform.os = .linux;
 
+    // The working directory is read from the system the test runs on.
+    const relative = array_module.dense_elements_of(try node_commonjs.node_module_paths(rt, text(rt, "a/b")));
+    const first = try bytes_of(rt, relative[0]);
+    defer testing.allocator.free(first);
+    const ending = if (on_windows) "\\a\\b\\node_modules" else "/a/b/node_modules";
+    try testing.expect(std.fs.path.isAbsolute(first) and std.mem.endsWith(u8, first, ending));
+
+    rt.platform.os = .linux;
     try expect_text_list(
         rt,
         try node_commonjs.node_module_paths(rt, text(rt, "/")),
@@ -1455,10 +1488,6 @@ test "node_module_paths lists the node_modules folders" {
         try node_commonjs.node_module_paths(rt, text(rt, "/node_modules")),
         &.{"/node_modules"},
     );
-    const relative = array_module.dense_elements_of(try node_commonjs.node_module_paths(rt, text(rt, "a/b")));
-    const first = try bytes_of(rt, relative[0]);
-    defer testing.allocator.free(first);
-    try testing.expect(first[0] == '/' and std.mem.endsWith(u8, first, "/a/b/node_modules"));
     const paths_function = try fixture.value("nodeModulePaths");
     const through_export = try call_value(rt, paths_function, undefined_value, &.{text(rt, "/x")});
     try expect_text_list(rt, through_export, &.{ "/x/node_modules", "/node_modules" });
@@ -1721,7 +1750,7 @@ test "loader runs a CommonJS module and finish gives its exports" {
     try expect_text(rt, try property(rt, module, "id"), ".");
     try expect_text(rt, try property(rt, module, "filename"), "/app/main.js");
     try expect_text(rt, try property(rt, module, "path"), "/app");
-    try expect_text_list(
+    try expect_path_list(
         rt,
         try property(rt, module, "paths"),
         &.{ "/app/node_modules", "/node_modules" },
@@ -2171,7 +2200,7 @@ test "require gives built-in, JSON and ES module values" {
     try expect_text(rt, try property(rt, json_module, "id"), "/app/data.json");
     try expect_text(rt, try property(rt, json_module, "filename"), "/app/data.json");
     try expect_text(rt, try property(rt, json_module, "path"), "/app");
-    try expect_text_list(
+    try expect_path_list(
         rt,
         try property(rt, json_module, "paths"),
         &.{ "/app/node_modules", "/node_modules" },
@@ -2325,7 +2354,7 @@ test "require.resolve and resolve.paths answer from the module" {
         undefined_value,
         &.{text(rt, "some-package")},
     );
-    try expect_text_list(rt, bare_paths, &.{ "/app/node_modules", "/node_modules" });
+    try expect_path_list(rt, bare_paths, &.{ "/app/node_modules", "/node_modules" });
     array_module.append(rt, bare_paths, text(rt, "/extra"));
     const module_paths = try property(rt, parent, "paths");
     try testing.expectEqual(@as(u64, 2), array_module.length_of(module_paths));
@@ -2832,7 +2861,7 @@ test "createRequire makes a require for a path or file URL" {
         "/app/helper.js",
     );
     const paths_function = try property(rt, resolve_function, "paths");
-    try expect_text_list(
+    try expect_path_list(
         rt,
         try call_value(rt, paths_function, undefined_value, &.{text(rt, "pkg")}),
         &.{ "/app/node_modules", "/node_modules" },
@@ -2853,15 +2882,15 @@ test "createRequire makes a require for a path or file URL" {
     const url_require = try node_commonjs.create_require(
         rt,
         state,
-        text(rt, "file:///app/with%20space/main.mjs"),
+        text(rt, "file://" ++ url_drive ++ "/app/with%20space/main.mjs"),
     );
     const url_paths = try property(rt, try property(rt, url_require, "resolve"), "paths");
     try expect_text_list(
         rt,
         try call_value(rt, url_paths, undefined_value, &.{text(rt, "./helper.js")}),
-        &.{"/app/with space"},
+        &.{if (on_windows) "C:\\app\\with space" else "/app/with space"},
     );
-    const href_require = try node_commonjs.create_require(rt, state, text(rt, "file:///app/main.mjs?query"));
+    const href_require = try node_commonjs.create_require(rt, state, text(rt, "file://" ++ url_drive ++ "/app/main.mjs?query"));
     try testing.expect(object.is_callable(href_require));
 
     const meta = object.create_plain_object(rt);

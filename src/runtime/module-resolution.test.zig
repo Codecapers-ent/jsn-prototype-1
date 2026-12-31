@@ -24,6 +24,9 @@ test "option_paths_of gives the folders of the paths option" {
     host.init();
     defer host.deinit();
     const rt = host.rt;
+    const os = rt.platform.os;
+    defer rt.platform.os = os;
+    rt.platform.os = .linux;
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const resolver: esm_resolve.Resolver = .{

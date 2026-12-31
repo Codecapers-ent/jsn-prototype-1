@@ -3337,43 +3337,45 @@ test "a file is a module for each query and fragment" {
     try open_test_runtime(&runtime_holder);
     defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
+    // A file URL names a drive on Windows.
+    const root = if (module_resolver.on_windows) "C:/w" else "/w";
     var test_load: TestLoad = .empty;
     defer free_test_load(gpa, &test_load);
-    try load_node_files(gpa, &test_load, "/w/main.mjs", &.{
+    try load_node_files(gpa, &test_load, root ++ "/main.mjs", &.{
         .{
-            .path = "/w/main.mjs",
+            .path = root ++ "/main.mjs",
             .source = "import \"./a.mjs\"\nimport \"./a.mjs?b#c\"\nimport \"./a.mjs?b#c\"\nimport \"./c.cjs#d\"\n" ++
                 "import \"./t.ts?e\" with { type: \"f\" }\nimport \"./n.txt\"\nimport \"./gone.txt\"\n",
         },
         .{
-            .path = "/w/a.mjs",
+            .path = root ++ "/a.mjs",
             .source = "export default 1\n",
         },
         .{
-            .path = "/w/c.cjs",
+            .path = root ++ "/c.cjs",
             .source = "require('./n.txt')\n",
         },
         .{
-            .path = "/w/t.ts",
+            .path = root ++ "/t.ts",
             .source = "export default 1\n",
         },
         .{
-            .path = "/w/n.txt",
+            .path = root ++ "/n.txt",
             .source = "module.exports = 1\n",
         },
     });
     const indexes = &test_load.load_state.file_indexes;
-    for ([_][]const u8{ "/w/a.mjs", "/w/a.mjs\x00?b#c", "/w/t.ts\x00?e\x00f", "/w/c.cjs", "/w/n.txt", "/w/gone.txt" }) |key| {
+    for ([_][]const u8{ root ++ "/a.mjs", root ++ "/a.mjs\x00?b#c", root ++ "/t.ts\x00?e\x00f", root ++ "/c.cjs", root ++ "/n.txt", root ++ "/gone.txt" }) |key| {
         try expect(indexes.contains(key));
     }
     const files = test_load.load_state.files.items;
-    const alias = files[indexes.get("/w/c.cjs\x00#d").?];
+    const alias = files[indexes.get(root ++ "/c.cjs\x00#d").?];
     try expect(!alias.module_code.?.lowered.is_commonjs);
-    try expectEqual(indexes.get("/w/c.cjs").?, alias.imports.items[0].file_index);
-    const refused = files[indexes.get(module_resolver.unknown_extension_prefix ++ "/w/n.txt").?];
+    try expectEqual(indexes.get(root ++ "/c.cjs").?, alias.imports.items[0].file_index);
+    const refused = files[indexes.get(module_resolver.unknown_extension_prefix ++ root ++ "/n.txt").?];
     try expectEqual(compiler.FileOutcome.not_found, refused.outcome);
     try expectEqualStrings(compiler.unknown_extension_message, compiler.__compile_not_found_message(refused.path));
-    try expectEqualStrings(compiler.file_not_found_message, compiler.__compile_not_found_message("/w/gone.txt"));
+    try expectEqualStrings(compiler.file_not_found_message, compiler.__compile_not_found_message(root ++ "/gone.txt"));
 }
 
 //
