@@ -21,7 +21,8 @@
 # It prints the passed, failed and skipped counts of each group and the failures of each area of
 # Test262, and writes every failure and every skipped file to lists in the result directory. It
 # runs the files in parallel, as many at a time as the processors or the PARALLEL_COUNT
-# environment variable says. It is for local runs: it needs node, acorn and the
+# environment variable says. CI's Linux x86_64 workflow runs it after every push, through
+# scripts/test-everything.sh --ci --only parser-check. It needs node, acorn and the
 # test262-parser-tests package installed in one directory, and a clone of Test262 in another.
 #
 

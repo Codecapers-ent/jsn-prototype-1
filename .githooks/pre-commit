@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
-# Refuses a commit whose tests do not pass: runs scripts/test-everything.sh, which runs every
-# build and test target whose watched files changed since it last passed, as what-changed
-# decides. A change no target watches, such as documentation alone, runs nothing. It changes and
+# Refuses a commit whose tests do not pass: runs scripts/test-everything.sh, which runs the build,
+# the unit tests and the smoke tests, each when a file it watches changed since it last passed, as
+# what-changed decides. The test workflows run every other test after the push. A change none of
+# them watches, such as documentation alone, runs nothing. It changes and
 # stages nothing. scripts/install-hooks.sh enables it in a clone, and docs/what-changed.md
 # explains it. Named without an extension because git only runs hooks by their exact names.
 #

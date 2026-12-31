@@ -148,16 +148,19 @@ zig build test-file -Dtest-files=src/runtime/builtins/node-stream.test.zig,src/r
 
 ## Run every test before every push
 
-Every commit goes through the what-changed pre-commit hook in `.githooks/pre-commit`, turned back on at the maintainer's word on 21 December 2026. It runs `scripts/test-everything.sh`, which asks [what-changed](docs/what-changed.md) which build and test targets watch a file that changed since they last passed, runs each one, and refuses the commit when one fails. Set it up once in the clone with `mise install` and `scripts/install-hooks.sh`, which links the hook into the clone's hooks directory without changing git's configuration. Don't bypass it with `--no-verify`, and never capture a what-changed baseline by hand for a target that did not run and pass: each target's own command records its baseline when its whole suite passed (`scripts/baseline-lib.sh`), as what-changed's guide has it. When you add a test script or a folder of tests, add its paths to `what-changed.yaml` under the target that runs it, or add a target and its command in `scripts/test-everything.sh`, and keep [docs/what-changed.md](docs/what-changed.md) up to date.
+Every commit goes through the what-changed pre-commit hook in `.githooks/pre-commit`, turned back on at the maintainer's word on 21 December 2026. It runs `scripts/test-everything.sh`, which runs the debug build, the unit tests and the smoke tests, each when [what-changed](docs/what-changed.md) finds that a file it watches changed since it last passed, and refuses the commit when one fails. Set it up once in the clone with `mise install` and `scripts/install-hooks.sh`, which links the hook into the clone's hooks directory without changing git's configuration. Don't bypass it with `--no-verify`, and never capture a what-changed baseline by hand for a target that did not run and pass: each target's own command records its baseline when its whole suite passed (`scripts/baseline-lib.sh`), as what-changed's guide has it. When you add a test script or a folder of tests, add its paths to `what-changed.yaml` under the target that runs it, or add a target and its command in `scripts/test-everything.sh`, and keep [docs/what-changed.md](docs/what-changed.md) up to date.
 
 The hook runs only the targets whose files changed, so before a batch is pushed, run every local test in full as well, which `scripts/test-everything.sh --force` does, and push only when all of them pass:
 
 - `zig build`;
 - the full unit suite, `scripts/test-unit.sh tmp/unit-tests`;
-- the coverage check, `CI=true scripts/test-coverage.sh tmp/coverage`, which must print `PASS: Coverage` (at least 90% of `src/`, as CI requires);
-- the smoke tests, `scripts/test-examples.sh zig-out/bin/jsn tmp/examples`;
-- the parser check, `scripts/check-test262-parser.sh`, where a Test262 file that calls eval directly is a banned test, counted only when jsn's one error is its exact "eval is not supported" refusal, and any other error fails;
-- the compatibility checklists.
+- the smoke tests, `scripts/test-examples.sh zig-out/bin/jsn tmp/examples`.
+
+Those are the only tests of a local run, at the maintainer's word on 31 December 2026: "It should have only these: Unit tests, Smoke tests. Remove the others." Every other test runs in CI after every push and must pass there, and `scripts/test-everything.sh --only <target>` runs any of them by hand:
+
+- the coverage check, which must print `PASS: Coverage` (at least 90% of `src/`), in the Linux x86_64 workflow;
+- the parser check, `scripts/check-test262-parser.sh`, in the Linux x86_64 workflow, where a Test262 file that calls eval directly is a banned test, counted only when jsn's one error is its exact "eval is not supported" refusal, and any other error fails;
+- the compatibility checklists, in the Linux workflows.
 
 JavaScript conformance is left out of local runs, at Ashley's word on 30 December 2026: the hook and `scripts/test-everything.sh` skip it unless `--ci` or `--only conformance` asks for it, and it must pass in CI, whose Linux and Windows test workflows run it after every push. `scripts/check-conformance.sh` still runs it by hand.
 

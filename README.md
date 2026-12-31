@@ -194,7 +194,7 @@ The compiler parses each module one top-level item at a time, analyses its scope
 
 ## Test
 
-One command runs the tests: every build and test target whose files changed since it last passed, as [what-changed](docs/what-changed.md) decides. `--force` runs every one of them, and `--plan` prints which would run and runs nothing. The pre-commit hook runs the same script.
+One command runs the build, the unit tests and the smoke tests, each when its files changed since it last passed, as [what-changed](docs/what-changed.md) decides. `--force` runs all three, `--only <target>` runs any other test target, and `--plan` prints which would run and runs nothing. The pre-commit hook runs the same script.
 
 ```sh
 scripts/test-everything.sh
@@ -230,14 +230,14 @@ Node is the only reference: the smoke tests read no stored output, except the tw
 
 | Command | What it tests |
 | --- | --- |
-| `scripts/test-everything.sh` | Every build and test target whose files changed since it last passed, or every target with `--force`; `--plan` only lists them. |
+| `scripts/test-everything.sh` | The build, the unit tests and the smoke tests, each when its files changed since it last passed, or all three with `--force`; `--plan` only lists them. |
 | `zig build test` | Every unit test, of the compiler and of the runtime. |
 | `zig build test-file -Dtest-files=src/runtime/builtins/node-stream.test.zig,src/runtime/builtins/node-web-streams.test.zig` | The unit tests of the test files named, comma separated, built into one test binary with what they import. `-Dtest-file=<path>` names one file. Add `-Dtest-filter=<text>` to run only the tests whose names hold the text. |
 | `scripts/test-coverage.sh tmp/coverage` | Runs the unit tests and one compile under kcov and fails unless every line of `src/` ran. |
 | `scripts/test-smoke.sh zig-out/bin/jsn` | Every smoke test: runs each example under node v26 and compiled with jsn, and compares the two. Run `zig build` first. |
 | `scripts/test-examples.sh zig-out/bin/jsn tmp/examples` | Every smoke test, with each one's log and an overview of the results written to `tmp/examples`. Run `zig build` first. |
 | `scripts/test-performance.sh tmp/release-safe/bin/jsn tmp/performance` | Every performance test, against the targets in [docs/performance.md](docs/performance.md). Run `zig build -Doptimize=ReleaseSafe --prefix tmp/release-safe` first. |
-| `scripts/check-test262-parser.sh zig-out/bin/jsn tmp/test262-parser` | Checks the parser against Test262 and acorn, locally. |
+| `scripts/check-test262-parser.sh zig-out/bin/jsn tmp/test262-parser` | Checks the parser against Test262 and acorn. CI runs it on Linux x86_64. |
 | `scripts/check-completion.sh` | Prints the project's [completion percentage](#completion-percentage): builds the compiler and runs the six checklists below. |
 | `scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance` | Runs the JavaScript conformance checklist, Test262's tests of the language, under jsn and node. |
 | `scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm` | Checks how much of ECMAScript jsn gives, against the ECMAScript compatibility table and `compat/esm`, as a checklist. A failed check never fails it. |

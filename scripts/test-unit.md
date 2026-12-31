@@ -1,6 +1,6 @@
 # test-unit.sh
 
-Runs every unit test and writes an overview of the results. Where kcov runs, CI and the pre-commit hook run the unit tests through [test-coverage.sh](test-coverage.md) instead, which shares this script's test runner and parsing in `scripts/unit-test-lib.sh`, so they run once. It builds the compiler and its unit tests, runs the test binary, saves its output to a log and prints the overview with [write-test-overview.sh](write-test-overview.md), one category per test file.
+Runs every unit test and writes an overview of the results. It is the unit test run of every local run, the pre-commit hook's included. CI's Linux x86_64 workflow runs the unit tests through [test-coverage.sh](test-coverage.md) instead, which shares this script's test runner and parsing in `scripts/unit-test-lib.sh`, so they run once. It builds the compiler and its unit tests, runs the test binary, saves its output to a log and prints the overview with [write-test-overview.sh](write-test-overview.md), one category per test file.
 
 ```sh
 scripts/test-unit.sh tmp/unit-tests

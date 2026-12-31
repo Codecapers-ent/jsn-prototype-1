@@ -1,6 +1,7 @@
 # what-changed configuration: the build and test targets of jsn, and the paths whose content
-# decides whether each has to run again. scripts/test-everything.sh runs the targets that
-# `what-changed targets` prints, and the pre-commit hook in .githooks runs that script.
+# decides whether each has to run again. scripts/test-everything.sh runs compile, unit-tests and
+# smoke-tests when `what-changed targets` prints them, and any other target when --only names it;
+# the pre-commit hook in .githooks runs that script, and the test workflows run every target.
 # docs/what-changed.md explains the set-up.
 
 # The build files and the pinned tool versions decide every target's result.

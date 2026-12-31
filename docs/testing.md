@@ -1,6 +1,6 @@
 # Testing jsn
 
-jsn's tests are unit tests of every function in `src/`, smoke tests that run each example under node v26 and compiled with jsn and compare the two, performance tests of the compiler, checks against Test262 and acorn that run locally, and compatibility checks that measure how much of a complete implementation jsn gives. This doc says what each one checks and how to run it. Each script has a `.md` file beside it in `scripts/` with its arguments.
+jsn's tests are unit tests of every function in `src/`, smoke tests that run each example under node v26 and compiled with jsn and compare the two, performance tests of the compiler, checks of the parser against Test262 and acorn, and compatibility checks that measure how much of a complete implementation jsn gives. This doc says what each one checks and how to run it. Each script has a `.md` file beside it in `scripts/` with its arguments.
 
 Build the compiler first. Every smoke test runs `zig-out/bin/jsn`:
 
@@ -28,7 +28,7 @@ A leak is fixed in the code that leaks, never by loosening the check. Native sta
 | `zig build test` | Every unit test, of the compiler and of the runtime. |
 | `zig test -fllvm src/runtime/runtime.zig` | The runtime's unit tests alone. |
 | `scripts/test-unit.sh tmp/unit-tests` | Every unit test, with an overview of the results by test file. |
-| `scripts/test-coverage.sh tmp/coverage` | Every unit test and one compile under kcov. It fails on a failed test, a crash or a leak, as test-unit.sh does, so it is the unit test run wherever kcov runs. Locally it also fails unless every line of `src/` ran; in CI, unless at least 90% of them ran. |
+| `scripts/test-coverage.sh tmp/coverage` | Every unit test and one compile under kcov. It fails on a failed test, a crash or a leak, as test-unit.sh does, so it is the unit test run of CI's Linux x86_64 workflow. Run by hand it also fails unless every line of `src/` ran; in CI, unless at least 90% of them ran. |
 
 The coverage check holds every non-test file in `src/` to 100% line coverage when it runs locally. In CI, where GitHub sets `CI` to `true`, it passes when at least 90% of the lines of `src/` ran, because some files, such as the macOS and Windows platform layers, cannot run on the Linux runner. `COVERAGE_MINIMUM_PERCENT` sets the share for any run. The overview opens with the total, the share of the lines of `src/` that ran, with the lines counted and the minimum required, marked ✅ or ❌, so the run summary shows it first; below it, each file with lines that never ran is marked. It runs on Linux x86_64 and needs `kcov` and `jq`. Each run first deletes the reports of earlier runs from the report directory, because kcov keeps a report for every build of a binary and its merge counts them all, which once let a local run count lines the code no longer had and pass where CI failed.
 
@@ -83,7 +83,7 @@ The pre-commit hook leaves the stress check out, at the maintainer's word of 30 
 
 ## Parser check
 
-One script measures the parser against the published references. It runs locally, because it needs Test262 and acorn installed in `/tmp`, and reports a pass rate.
+One script measures the parser against the published references and reports a pass rate. CI's Linux x86_64 workflow runs it after every push, in its Parser check job, and local runs leave it out. `scripts/test-everything.sh --force --only parser-check` runs it by hand and installs Test262 and acorn, which it needs in `/tmp`.
 
 | Command | What it checks |
 | --- | --- |
@@ -133,11 +133,13 @@ The workflow targets are each job's time on 30d58d2, the last green run before t
 
 ## Before every push
 
-The pre-commit hook runs [scripts/test-everything.sh](../scripts/test-everything.md), which runs every target above whose files changed since it last passed, as [what-changed](what-changed.md) decides, and refuses the commit when one fails. `scripts/install-hooks.sh` enables it in a clone. Before pushing, run every test above in full as well, as [CLAUDE.md](../CLAUDE.md) says, and push only when all of them pass. JavaScript conformance is the exception, at the maintainer's word on 30 December 2026: local runs, the hook's included, leave it out, and it must pass in CI, whose Linux and Windows test workflows run it after every push; `scripts/check-conformance.sh` still runs it by hand. The performance tests, and the ReleaseSafe build that only they use, are the second exception, at the maintainer's word on 30 December 2026: local runs leave them out, and they must pass in CI, whose test workflows run them on all five platforms; `scripts/test-everything.sh --only performance-tests` still runs them by hand. A local run builds jsn once, the debug build, as [CLAUDE.md](../CLAUDE.md) says under "One build per push".
+The pre-commit hook runs [scripts/test-everything.sh](../scripts/test-everything.md), which runs the debug build, the unit tests and the smoke tests, each when its files changed since it last passed, as [what-changed](what-changed.md) decides, and refuses the commit when one fails. `scripts/install-hooks.sh` enables it in a clone. Before pushing, run the unit tests and the smoke tests in full as well, which `scripts/test-everything.sh --force` does, as [CLAUDE.md](../CLAUDE.md) says, and push only when both pass.
+
+Those two suites are the only tests of a local run, at the maintainer's word on 31 December 2026. The coverage check, the parser check, the compatibility checklists, JavaScript conformance, the performance tests with their ReleaseSafe build and the collector's stress check are left to CI, where they must pass after every push. `scripts/test-everything.sh --only <target>` still runs any of them by hand. A local run builds jsn once, the debug build, as [CLAUDE.md](../CLAUDE.md) says under "One build per push".
 
 ## Continuous integration
 
-The [test workflows](workflows/test-compiler.md), one for each platform, run the unit tests, the smoke tests and the performance tests on every platform, JavaScript conformance on Linux and Windows, the five compatibility checklists and the project completion on Linux, and the coverage check on Linux x86_64, where kcov runs and where the unit tests run only under coverage. Conformance and the checklists are off on the Macs, and the checklists on Windows, for now, as [test-compiler.md](workflows/test-compiler.md) says, and are to come back. Where one job runs several suites, it runs them side by side through `scripts/test-everything.sh --ci`, the pre-commit hook's runner. They run on every push to `main` and on pull requests, and show an overview of each on the run page.
+The [test workflows](workflows/test-compiler.md), one for each platform, run the unit tests, the smoke tests and the performance tests on every platform, JavaScript conformance on Linux and Windows, the five compatibility checklists and the project completion on Linux, and, on Linux x86_64 alone, the parser check, the collector's stress check and the coverage check, since kcov runs there and the unit tests run only under coverage there. No workflow runs the smoke test `test-targets`, which writes executables for other platforms, or the performance test `perf-parallel-scaling`, which the runners' processors can't show. Conformance and the checklists are off on the Macs, and the checklists on Windows, for now, as [test-compiler.md](workflows/test-compiler.md) says, and are to come back. Where one job runs several suites, it runs them side by side through `scripts/test-everything.sh --ci`, the pre-commit hook's runner. They run on every push to `main` and on pull requests, and show an overview of each on the run page.
 
 ### CI
 

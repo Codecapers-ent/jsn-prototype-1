@@ -23,7 +23,7 @@ It needs an internet connection the first time, to fetch the published tests the
 
 ## What it does
 
-Most of a first run is JavaScript conformance, whose results are kept, so a later run is quicker when `src/` has not changed. Conformance runs first and alone, since it uses every processor, and the other five checklists then run side by side, as the pre-commit hook runs them. It prints one line for each step, in this order, and, for a checklist, how many of its checks jsn passes:
+Most of a first run is JavaScript conformance, whose results are kept, so a later run is quicker when `src/` has not changed. Conformance runs first and alone, since it uses every processor, and the other five checklists then run side by side. It prints one line for each step, in this order, and, for a checklist, how many of its checks jsn passes:
 
 | Step | What it runs | Results |
 | --- | --- | --- |

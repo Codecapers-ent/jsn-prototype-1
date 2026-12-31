@@ -1,18 +1,19 @@
 # test-everything.sh
 
-Runs every build and test target whose watched files changed since it last passed, as [what-changed](../docs/what-changed.md) decides from `what-changed.yaml`: the "test everything" script of what-changed's guide. Each target's own command records its baseline when the whole suite passed, not this script. The [pre-commit hook](../.githooks/pre-commit) runs it before every commit.
+Runs the tests of a local run: the debug build, the unit tests and the smoke tests, each when a file it watches changed since it last passed, as [what-changed](../docs/what-changed.md) decides from `what-changed.yaml`. The maintainer set that list on 31 December 2026: "It should have only these: Unit tests, Smoke tests. Remove the others." Every other target runs in the [test workflows](../docs/workflows/test-compiler.md) after every push, and here only when `--only` names it. This is the "test everything" script of what-changed's guide. Each target's own command records its baseline when the whole suite passed, not this script. The [pre-commit hook](../.githooks/pre-commit) runs it before every commit.
 
 ```sh
 scripts/test-everything.sh
 scripts/test-everything.sh --force
 scripts/test-everything.sh --plan
+scripts/test-everything.sh --only parser-check
 ```
 
 | Argument | Required | What it does |
 | --- | --- | --- |
-| `--force` | No | Runs every target that can run on this machine, changed or not, as `what-changed targets list` gives them. |
-| `--ci` | No | What each Mac test workflow runs: every target `--force` runs, but each runs to its end and prints its own pass or fail, a failed target stops none of the others, and the script fails at the end, naming each that failed. It leaves out what the test workflows do not run yet, at the maintainer's word of 29 December 2026: the parser check, the smoke test `test-targets` and the performance test `perf-parallel-scaling`. |
-| `--only <target>,...` | No | Runs only the targets named, as a Linux or Windows Compatibility job does with `--ci --only compat-esm,compat-stdlib,compat-node,compat-bun,compat-typescript`. |
+| `--force` | No | Runs the build, the unit tests and the smoke tests, changed or not. With `--only`, runs the targets named, changed or not. |
+| `--ci` | No | What the test workflows run: every target that can run on this machine, changed or not, as `what-changed targets list` gives them. Each runs to its end and prints its own pass or fail, a failed target stops none of the others, and the script fails at the end, naming each that failed. It leaves out the smoke test `test-targets` and the performance test `perf-parallel-scaling`, which no workflow runs, as [test-compiler.md](../docs/workflows/test-compiler.md) explains, and, unless `--only` names them, `parser-check` and `gc-stress`, which have jobs of their own on Linux x86_64. |
+| `--only <target>,...` | No | Runs only the targets named, any of those below, as a Linux Compatibility job does with `--ci --only compat-esm,compat-stdlib,compat-node,compat-bun,compat-typescript`. Without `--force` or `--ci`, a target named runs only when a file it watches changed. |
 | `--plan` | No | Prints the targets that would run, and runs nothing. |
 
 It asks `what-changed targets` which targets to run, makes what they share one step after another (the debug build, acorn and TypeScript in `tmp/node-tools` and the parser check's inputs), then runs the targets' commands in parallel, each in its own process group with its output in `tmp/test-everything/<target>.log`, printed when it ends:
@@ -21,14 +22,14 @@ It asks `what-changed targets` which targets to run, makes what they share one s
 | --- | --- |
 | `compile` | [build.sh](../scripts/build.sh), which runs `zig build`; it is the run's one debug build, made before the other targets start |
 | `unit-tests` | [test-unit.sh](test-unit.md) |
-| `coverage` | [test-coverage.sh](test-coverage.md) with `COVERAGE_MINIMUM_PERCENT=90`, the share CI requires; Linux only, since kcov runs only there. Where kcov runs, it is the unit test run too: when `unit-tests` or `coverage` is wanted, only the coverage run starts, and it records both baselines |
+| `coverage` | [test-coverage.sh](test-coverage.md) with `COVERAGE_MINIMUM_PERCENT=90`, the share CI requires; Linux only, since kcov runs only there, and only with `--ci` or when `--only` names it. It is the unit test run too: when `coverage` is wanted and kcov is there, only the coverage run starts, and it records both baselines. A local run never wants it, so it runs the unit tests plainly |
 | `smoke-tests` | [install-acorn.sh](install-acorn.md) and [install-typescript.sh](install-typescript.md) when their pinned versions are missing, then [test-examples.sh](test-examples.md) with every smoke test, `test-targets` included |
 | `performance-tests` | only with `--ci` or when `--only` names it: a ReleaseSafe build into `tmp/release-safe`, the one build that is not debug, then [test-performance.sh](test-performance.md) with every performance test, `perf-parallel-scaling` included, held to the targets CI uses (`PERF_TIME_FACTOR=20`, `PERF_MEMORY_FACTOR=1.5`), which allow for a shared machine |
-| `parser-check` | [check-test262-parser.sh](check-test262-parser.md), after installing acorn and test262-parser-tests in `/tmp/acorncheck` and fetching Test262 at the conformance checklist's pinned commit into `/tmp/test262` when they are missing |
+| `parser-check` | only when `--only` names it, as the Linux x86_64 workflow's Parser check job does: [check-test262-parser.sh](check-test262-parser.md), after installing acorn and test262-parser-tests in `/tmp/acorncheck` and fetching Test262 at the conformance checklist's pinned commit into `/tmp/test262` when they are missing |
 | `gc-stress` | [check-gc-stress.sh](check-gc-stress.md) with `none`, every smoke test with the build that collects at every 97th allocation, on Linux, only when `--only` names it, since CI's stress job runs it with a fiftieth of JavaScript conformance after every push |
-| `compat-esm`, `compat-stdlib`, `compat-node`, `compat-typescript` | [check-compat-esm.sh](check-compat-esm.md), [check-compat-stdlib.sh](check-compat-stdlib.md), [check-compat-node.sh](check-compat-node.md), [check-compat-typescript.sh](check-compat-typescript.md) |
-| `compat-bun` | [check-compat-bun.sh](check-compat-bun.md) |
-| `conformance` | [check-conformance.sh](check-conformance.md) |
+| `compat-esm`, `compat-stdlib`, `compat-node`, `compat-typescript` | only with `--ci` or when `--only` names them: [check-compat-esm.sh](check-compat-esm.md), [check-compat-stdlib.sh](check-compat-stdlib.md), [check-compat-node.sh](check-compat-node.md), [check-compat-typescript.sh](check-compat-typescript.md) |
+| `compat-bun` | only with `--ci` or when `--only` names it: [check-compat-bun.sh](check-compat-bun.md) |
+| `conformance` | only with `--ci` or when `--only` names it: [check-conformance.sh](check-conformance.md) |
 
 Each command's script calls `record_baseline` from [baseline-lib.sh](../scripts/baseline-lib.sh) as its last step, so a target's baseline moves forward only when its whole suite passed, however the command was started, and a failed target runs again on the next run. [docs/what-changed.md](../docs/what-changed.md) lists the runs that record nothing. The first target that fails stops every other target still running, with all it started, and the script exits with that target's exit code; it exits with code 0 when every target it ran passed, or when no target had changes. A target `what-changed.yaml` lists that the script does not know fails with a message to add it here.
 

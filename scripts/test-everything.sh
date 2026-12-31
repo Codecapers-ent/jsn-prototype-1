@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 #
-# Runs every build and test target whose watched files changed since it last passed, as
-# what-changed decides from what-changed.yaml: the compile, the unit tests, the coverage check,
-# the smoke tests, the performance tests, the parser check and the compatibility checklists. The
-# JavaScript conformance checklist runs only with --ci or when --only names it: at the
-# maintainer's word of 30 December 2026 it is left out of local runs, the pre-commit hook's
-# included, and must pass in CI, whose Linux and Windows test workflows run it after each push. It is the "test everything" script of what-changed's guide:
-# what-changed decides what runs, and this script runs it. With --force it runs every target that
-# can run on this machine, and with --plan it prints the targets it would run and runs nothing.
+# Runs the tests of a local run, the pre-commit hook's included: the debug build, the unit tests
+# and the smoke tests, each when a file it watches changed since it last passed, as what-changed
+# decides from what-changed.yaml. The maintainer set that list on 31 December 2026. The coverage
+# check, the parser check, the compatibility checklists, JavaScript conformance, the performance
+# tests and the collector's stress check are left to the test workflows, which run them after
+# each push, and run here only when --only names them. It is the "test everything" script of
+# what-changed's guide: what-changed decides what runs, and this script runs it. With --force it
+# runs the build, the unit tests and the smoke tests whether or not their files changed, and with
+# --plan it prints the targets it would run and runs nothing.
 # It builds what the targets share first, one step after another, then runs the targets two at
 # a time (TEST_EVERYTHING_LANES sets how many) and stops at the first that fails, stopping the
 # others, with that target's exit code;
@@ -17,16 +18,16 @@
 # started, and a failed or stopped target runs again next time.
 # The pre-commit hook in .githooks runs it; docs/what-changed.md explains the set-up.
 #
-# With --ci it is what each Mac test workflow runs: every target that can run on this machine,
-# as with --force, but each target runs to its end and prints its own pass or fail, a failed
-# target stops none of the others, and the script fails at the end, naming each target that
-# failed. It leaves out what the test workflows do not run yet, at the maintainer's word of 29
-# December 2026: the parser check, the smoke test test-targets and the performance test
-# perf-parallel-scaling. --only <target>,<target> runs only the targets named, as a test
-# workflow's compatibility job does.
+# With --ci it is what the test workflows run: every target that can run on this machine, changed
+# or not, each to its end with its own pass or fail, a failed target stops none of the others,
+# and the script fails at the end, naming each target that failed. It leaves out the smoke test
+# test-targets and the performance test perf-parallel-scaling, which no test workflow runs, and,
+# unless --only names them, the parser check and the collector's stress check, which have jobs of
+# their own on Linux x86_64. --only <target>,<target> runs only the targets named, and can name
+# any target, as the workflows' compatibility and parser check jobs do.
 #
 # It needs zig, node v26 (with npm), git, jq and what-changed on the PATH, as mise.toml pins
-# them, and kcov for the coverage check on Linux.
+# them, and kcov for the coverage check, which runs only on Linux.
 #
 
 set -euo pipefail
@@ -55,9 +56,10 @@ while [ "$#" -gt 0 ]; do
     *)
       echo "Unknown option \"$1\". Known options: --force, --plan, --ci, --only." >&2
       echo "Usage: scripts/test-everything.sh [--force] [--plan] [--ci] [--only <target>,...]" >&2
-      echo "Runs the build and test targets whose files changed since they last passed, or every" >&2
-      echo "target with --force; --plan prints the targets it would run and runs nothing; --ci runs" >&2
-      echo "what the test workflows run, each target to its end; --only runs only the targets named." >&2
+      echo "Runs the build, the unit tests and the smoke tests, each when its files changed since it" >&2
+      echo "last passed, or all three with --force; --plan prints the targets it would run and runs" >&2
+      echo "nothing; --ci runs what the test workflows run, each target to its end; --only runs only" >&2
+      echo "the targets named, any target what-changed.yaml lists." >&2
       exit 2
       ;;
   esac
@@ -184,7 +186,7 @@ run_target() {
       scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance
       ;;
     gc-stress)
-      # Asked for by name only. Its smoke tests alone: local runs leave JavaScript
+      # Asked for by name only. Its smoke tests alone: a run by hand leaves JavaScript
       # conformance, and so the stress check's share of it, to CI, whose own stress job runs
       # the share.
       install_node_tools && scripts/check-gc-stress.sh tmp/gc-stress none
@@ -299,7 +301,11 @@ stop_lanes() {
 # reading as nothing to do. "targets list" is every target that can run on this machine.
 if [ "$force" = true ]; then
   listed=$(what-changed targets list)
-  echo "--force given, running every target that can run here."
+  if [ "$ci" = true ]; then
+    echo "--ci given, taking every target that can run here."
+  else
+    echo "--force given, taking each target whether or not its files changed."
+  fi
 else
   listed=$(what-changed targets)
 fi
@@ -308,32 +314,28 @@ while IFS= read -r line; do
   if [ -z "$line" ]; then
     continue
   fi
-  if [ "$ci" = true ] && [ "$line" = parser-check ]; then
-    continue
-  fi
-  # The collector's stress check runs in CI's own stress job and when asked for by name, never
-  # in a local run or the test workflows' --ci run, to keep the commit check short.
-  if [ "$line" = gc-stress ] && [[ ",$only," != *",gc-stress,"* ]]; then
-    continue
-  fi
-  # JavaScript conformance runs in CI and when asked for by name, never in a local run.
-  if [ "$line" = conformance ] && [ "$ci" != true ] && [[ ",$only," != *",conformance,"* ]]; then
-    continue
-  fi
-  # The performance tests, and the ReleaseSafe build that only they use, run in CI and when asked
-  # for by name, never in a local run, so a local run builds jsn once.
-  if [ "$line" = performance-tests ] && [ "$ci" != true ] && [[ ",$only," != *",performance-tests,"* ]]; then
-    continue
-  fi
-  if [ -n "$only" ] && [[ ",$only," != *",$line,"* ]]; then
-    continue
+  if [ -n "$only" ]; then
+    # Named targets run, whichever they are, and no other.
+    [[ ",$only," == *",$line,"* ]] || continue
+  elif [ "$ci" = true ]; then
+    # The parser check and the collector's stress check have workflow jobs of their own.
+    case "$line" in
+      parser-check | gc-stress) continue ;;
+    esac
+  else
+    # A local run is the debug build, the unit tests and the smoke tests, and nothing else, at the
+    # maintainer's word of 31 December 2026. The workflows run the rest after each push.
+    case "$line" in
+      compile | unit-tests | smoke-tests) ;;
+      *) continue ;;
+    esac
   fi
   targets+=("$line")
 done <<< "$listed"
 
 if [ "${#targets[@]}" -eq 0 ]; then
-  echo "Nothing to do: no target watches a file that changed since it last passed."
-  echo "Use --force to run everything anyway."
+  echo "Nothing to do: none of the targets of this run watches a file that changed since it last passed."
+  echo "Use --force to run them anyway."
   exit 0
 fi
 echo "Targets to run: ${targets[*]}"
@@ -416,10 +418,11 @@ set -m
 lane_limit=${TEST_EVERYTHING_LANES:-2}
 pending_lanes=()
 tests_lane=()
-# Where kcov runs, the coverage run is the unit test run: it runs every unit test and fails on a
-# failed test, as the plain run does (scripts/test-coverage.sh), so the unit tests run once, under
-# kcov, for either target, and it records both baselines. Elsewhere they run plainly.
-if command -v kcov > /dev/null 2>&1 && { wants unit-tests || wants coverage; }; then
+# When coverage is wanted and kcov is here, the coverage run is the unit test run too: it runs
+# every unit test and fails on a failed test, as the plain run does (scripts/test-coverage.sh), so
+# the unit tests run once, under kcov, and it records both baselines. Otherwise, as in every local
+# run, they run plainly.
+if command -v kcov > /dev/null 2>&1 && wants coverage; then
   tests_lane+=(coverage)
 else
   wants unit-tests && tests_lane+=(unit-tests)

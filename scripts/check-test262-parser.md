@@ -1,6 +1,6 @@
 # check-test262-parser.sh
 
-Checks the parser against Test262 with `<compiler> --parse`, parsing every file as a module, and writes the results to a directory. It is for local runs, to measure how much of the language the parser accepts and how often its tree matches acorn's.
+Checks the parser against Test262 with `<compiler> --parse`, parsing every file as a module, and writes the results to a directory. It measures how much of the language the parser accepts and how often its tree matches acorn's. CI's Linux x86_64 workflow runs it after every push, in its Parser check job. Local runs, the pre-commit hook's included, leave it out, and `scripts/test-everything.sh --force --only parser-check` runs it by hand and installs what it needs.
 
 It checks two sets of tests:
 

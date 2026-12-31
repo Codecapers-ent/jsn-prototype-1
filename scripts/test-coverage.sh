@@ -132,10 +132,10 @@ if ! grep -q '^FAIL' "$results_file"; then
 fi
 if awk -v percent="$percent" -v minimum="$minimum_percent" 'BEGIN { exit !(minimum < 100 && percent >= minimum) }'; then
   echo "PASS: Coverage $percent%, at least the $minimum_percent% required here, though some files in src/ have lines that never ran."
-  # The hook holds coverage to the 90% CI requires, so a lower minimum records nothing.
+  # test-everything.sh holds coverage to the 90% CI requires, so a lower minimum records nothing.
   baseline_partial=""
   if awk -v minimum="$minimum_percent" 'BEGIN { exit !(minimum < 90) }'; then
-    baseline_partial="its minimum of $minimum_percent% is below the hook's 90%"
+    baseline_partial="its minimum of $minimum_percent% is below the 90% CI requires"
   fi
   record_baseline unit-tests
   record_baseline coverage "" "$baseline_partial"
