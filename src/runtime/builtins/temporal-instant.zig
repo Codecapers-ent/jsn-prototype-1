@@ -390,10 +390,8 @@ pub fn to_locale_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const nanoseconds = try this_epoch(rt, call.this, "toLocaleString");
     const made = try date_time_format.create(rt, undefined_value, argument(call, 0), argument(call, 1), .any, .all);
     const milliseconds: i64 = @intCast(@divFloor(nanoseconds, 1_000_000));
-    const minutes = platform_module.local_offset_minutes(&rt.platform, milliseconds);
-    const local: intl_time_zone.TimeZone = if (minutes == 0) intl_time_zone.utc() else .{ .offset = minutes };
     var output: date_format.Output = undefined;
-    date_time_format.format_time_or_in(rt, made, @floatFromInt(milliseconds), local, &output);
+    date_time_format.format_time(rt, made, @floatFromInt(milliseconds), &output);
     return string.string_from_wtf8(rt, output.slice());
 }
 

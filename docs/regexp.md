@@ -57,7 +57,8 @@ The engine's program is not cached. `builtin_exec` compiles the pattern again ea
 - `ranges`: the inclusive code point ranges that classes point into.
 - `names`: each group name with its capture index.
 - `owned_names`: the decoded names of groups and `\k<name>` references, as UTF-16, which `names` and `named_backref` point into.
-- `gpa`: the allocator `compile` was given, which `repeat_deep` uses for its backtracking stack.
+- `gpa`: the allocator `compile` was given, which the matcher uses for its backtracking stack.
+- `match_stack`: the matcher's two lists, kept from one attempt to the next.
 - `capture_count`: the number of capture groups plus one for the whole match.
 
 | Node | Matches |
@@ -87,30 +88,39 @@ Classes are lists of ranges, sorted and merged by `normalize_ranges` in the `v` 
 
 ### The matcher
 
-The matcher backtracks in continuation-passing style. `match_node` matches one node at a position and, if it can, calls the continuation that says what to match next. A node succeeds only if everything after it succeeds too, so when a later node fails, the call returns false and the earlier node tries its next choice. Backtracking is the Zig call stack unwinding.
+The matcher backtracks. `match_node` matches one node at a position, and says to go on with the step that follows the node or, when the node does not match, to go back to the last choice. The match succeeds when the last step is reached.
 
 ```mermaid
 flowchart TB
-    match["match_node(node, position, continuation)"] -->|node matched| run["run_continuation(continuation, new position)"]
-    run -->|sequence| nextchild["match_node of the next child"]
-    run -->|close| capture["set the group's capture, then the next continuation"]
-    run -->|repeat| step["repeat_step: one more time, or stop"]
-    run -->|restore| flags["leave a modifier group's flags"]
-    run -->|done| success["record the end: the whole match succeeded"]
+    match["match_node(node, position, next step)"] -->|node matched| take["take_step(next step, new position)"]
+    match -->|no match| back["backtrack: undo, then take the last choice"]
+    take -->|sequence| nextchild["match_node of the next child"]
+    take -->|close| capture["set the group's capture, then the next step"]
+    take -->|repeat| again["match_repeat: one more time, or go on"]
+    take -->|restore| flags["leave a modifier group's flags"]
+    take -->|look| look["leave_look: end a lookaround"]
+    take -->|done| success["record the end: the whole match succeeded"]
     nextchild --> match
-    step --> match
+    again --> match
+    back --> match
+    back --> take
+    back -->|no choice left| failure["no match at this position"]
 ```
 
-A continuation is a small record on the stack: a kind (`done`, `sequence`, `close`, `repeat` or `restore`) and the continuation after it. No continuation is ever allocated on the heap.
+`match_at` is a loop over three states: a node to match, a step to take, or a failure to go back from. Nothing in it recurses, so a match takes no native stack for the length of its input. Two lists in the program's `MatchStack` hold everything, and the program keeps their memory from one attempt to the next:
 
-- **Sequences** keep the index of the next child. Inside a lookbehind they run backward, last child first.
-- **Groups** push a `close` continuation that records the capture when the child has matched, and puts the old values back if what follows fails.
-- **Alternations** try each child in order with the same continuation.
-- **Repeats of one character**, whose child is a `char`, `any` or `class` node (such as `\p{L}+` or `.*`), go through `repeat_single`, which uses loops instead of recursion: a greedy repeat takes as many characters as it may, then calls the continuation and gives one character back each time it fails; a lazy one takes the minimum and one more each time. `__repeat_single_step_back` gives back a surrogate pair as one character, and never steps back past where the repeat started. Before December 2026 these went through `repeat_step` too, which cost a level of native stack per character and crashed the process on inputs of about 100,000 characters.
-- **Other repeats** go through `repeat_step`. A greedy repeat tries one more iteration first and stops only if that fails; a lazy one tries to stop first. The capture groups inside the repeat are cleared at the start of each iteration and restored if it fails. An iteration that matched nothing and is past the minimum fails, so `(a*)*` can't loop forever.
-- **Deep repeats with no groups inside.** After `deep_repeat_count` (128) iterations of a repeat with no capture groups inside it, `repeat_step` hands the rest to `repeat_deep`, which keeps its backtracking on the heap. With no groups inside, an iteration changes nothing but the position, so `__repeat_deep_push` lists every position the child can end at, by matching it with a `collect` continuation that records each end and fails, which makes the child try its next choice. The ends come in the order the child prefers them, and an empty end is left out once the count is past the minimum. `repeat_deep` then tries them depth first, from a stack of `DeepFrame` records: a greedy repeat tries each end before the continuation, a lazy one the continuation first. That is the order of `repeat_step`'s recursion, so the result is the same, but the native stack no longer grows with each iteration, and `/^\p{RGI_Emoji}+$/v` matches thousands of emoji. The first 128 iterations still recurse, so short repeats pay nothing for the lists. Running out of memory for the stack fails the attempt, as the step budget does.
-- **Lookarounds** match their child with a `done` continuation of their own, then go on at the same position. A negative lookaround, or a failure after a positive one, restores the captures it saved.
-- **Modifier groups** change the matcher's flags, and a `restore` continuation changes them back when the group's child has matched.
+- **Steps** say what follows the node being matched: a kind (`done`, `sequence`, `close`, `repeat`, `restore` or `look`) and the index of the step after it. A step never changes once it is in the list, so several choices can share one.
+- **Entries** are the backtracking stack, as V8's regular expression code keeps one on the heap. An entry is either something to put back, a capture or the flags, or a choice: where to go on when what was tried last fails. `backtrack` pops entries, putting back what they hold, until it meets a choice, and drops the steps added since that choice was made.
+
+The nodes work like this:
+
+- **Sequences** keep the index of the next child. Inside a lookbehind they run backward, last child first. The last child is followed by what follows the sequence, so it needs no step of its own.
+- **Groups** add a `close` step that records the capture when the child has matched, with an entry that puts the old one back.
+- **Alternations** match a child and leave an entry for the next one.
+- **Repeats of one character**, whose child is a `char`, `any` or `class` node (such as `\p{L}+` or `.*`), go through `repeat_single`: a greedy repeat takes as many characters as it may, with one `give_back` entry for all of them, which gives one back each time what follows fails. A lazy one takes the minimum, with a `take_more` entry. `single_step_back` gives back a surrogate pair as one character, and never steps back past where the repeat started.
+- **Other repeats** go through `match_repeat`. A greedy repeat starts one more iteration, with a `leave` entry that goes on with what follows; a lazy one goes on, with an `iterate` entry that starts one more iteration. Every capture group inside the repeat is cleared at the start of each iteration, with an entry that puts it back. An iteration that matched nothing and is past the minimum fails, so `(a*)*` can't loop forever.
+- **Lookarounds** push a `look` entry and match their child, followed by a `look` step. When the child matches, `leave_look` drops the choices made inside, since a lookaround is not tried a second time, and keeps the entries that put back its captures. A negative lookaround puts everything back and fails. When the child doesn't match, `backtrack` meets the `look` entry, and a negative lookaround goes on from there.
+- **Modifier groups** change the matcher's flags, and a `restore` step changes them back when the group's child has matched. Both leave an entry that puts back the flags before them.
 - **Backreferences** compare the captured text code unit by code unit, after `Canonicalize`, in `match_backref`. A group that didn't take part matches the empty string.
 
 `read_char` reads one character forward or backward. In the `u` and `v` modes it reads a surrogate pair as one code point, and otherwise one code unit.
@@ -121,9 +131,8 @@ With `i`, characters are compared after `Canonicalize` from `unicode-case.zig`: 
 
 ### Limits
 
-- **Steps.** Each `match_at` call has a budget of 50,000,000 calls of `match_node`. When it runs out, the attempt fails as if nothing matched at that position, and `exec` goes on to the next position. So a pattern that backtracks catastrophically gives a wrong "no match" after a while instead of running forever. Node gives no such limit.
-- **Saved captures.** A repeat saves and restores the captures of at most 32 groups inside it, and a lookaround at most the first 64 groups. Later groups keep whatever value they had.
-- **Native stack.** A repeat of one character takes no stack per character, and a repeat with no capture groups inside takes none after its first 128 iterations (see the matcher above). Every other node recurses once for each match it makes, and nothing in the matcher checks the stack, so the stack checks in [stack-limits.md](stack-limits.md) don't cover it. A repeat with a capture group inside, such as `/(ab)*/` over a very long input, can still run out of native stack and end the process.
+- **Time.** Nothing stops a pattern that backtracks catastrophically, such as `/^(a+)+$/` over a long text that almost matches. It runs until it has tried every way, as it does in node.
+- **Memory.** The two lists may hold 1 GiB between them, which `MatchStack.largest` sets. A match that needs more throws `RangeError: Maximum call stack size exceeded`, as V8 does when its own backtracking stack passes 64 MiB. V8's entries are smaller, so both engines take `/(ab)*/` past three million iterations.
 - **Quadratic lookbehind.** `exec` tries each start position in turn, and a lookbehind with an unbounded repeat, such as `(?<=^x*)`, scans back to the start each time, so it takes time proportional to the square of the input's length. Node finds such a match at once.
 
 ## The RegExp built-in
@@ -151,7 +160,7 @@ V8 and node keep the last successful match of any regular expression in the real
 ## Changing it
 
 - A grammar change goes in both `regexp-validator.zig` and the engine's parser, and needs a syntax-error example in `examples/syntax-errors` when it adds an early error.
-- A new node kind needs a case in `match_node`, and in `run_continuation` if it needs a continuation of its own.
+- A new node kind needs a case in `match_node`, and in `take_step` or `backtrack` if it needs a step or an entry of its own.
 - To update the Unicode tables, run the generator scripts with the node version they name, and don't edit the generated files by hand.
 - `fold_case` in `regexp-engine.zig` is not called; `canonicalize` goes to `unicode-case.zig`.
 

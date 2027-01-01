@@ -15,11 +15,6 @@ These are not faults in existing code, so they are not on the list:
 
 ## JavaScript built-ins
 
-- **Time zone on Linux:** programs always run in UTC, whatever `TZ` or the machine says. [executables.md](docs/executables.md), [HANDOVER.md](docs/HANDOVER.md#known-problems)
-- **`Intl.DateTimeFormat` with no `timeZone`:** it uses UTC on every system, where node uses the machine's zone. [intl.md](docs/intl.md)
-- **Regular expressions that backtrack a lot:** after 50 million steps the attempt gives a wrong "no match" instead of going on. [regexp.md](docs/regexp.md#limits)
-- **Many capture groups:** a repeat restores at most 32 groups and a lookaround at most 64, so later groups can keep a wrong value. [regexp.md](docs/regexp.md#limits)
-- **Repeated capture groups on long input:** a pattern such as `/(ab)*/` can run out of stack and end the process. [regexp.md](docs/regexp.md#limits)
 - **Lookbehind with an unbounded repeat:** `(?<=^x*)` takes time that grows with the square of the input's length. [regexp.md](docs/regexp.md#limits)
 - **The `i` flag on wide ranges:** a class range of more than 16,384 characters ignores `i`. [regexp.md](docs/regexp.md#case-insensitive-matching)
 - **`Temporal` and the `era` option:** used alone it writes the date too, and with a time field, or alone on a year-month, it throws, where node gives text. [temporal.md](docs/temporal.md)
@@ -45,7 +40,6 @@ These are not faults in existing code, so they are not on the list:
 
 ## Networking
 
-- **`http` client `req.destroy()` before the response:** gives no `'error'` event, where node gives `ECONNRESET`. [HANDOVER.md](docs/HANDOVER.md#known-problems)
 - **`http` backpressure:** the parser doesn't pause the socket, so a large body can gather in memory. [http.md](docs/http.md#differences-from-node)
 - **`dns` answers cut short:** the `resolve` functions don't ask again over TCP, so records can be missing. [dns.md](docs/dns.md#where-jsn-differs-from-node)
 - **`dns` on Windows:** the resolver has no servers until `setServers` names some. [dns.md](docs/dns.md#where-jsn-differs-from-node)
@@ -70,7 +64,6 @@ These come from jsn's own SQL engine, which the real SQLite is to replace.
 - **Deep equality of keys:** `util.isDeepStrictEqual` and `node:assert` lack node's checks for `Buffer`, `KeyObject` and `CryptoKey`. [node-comparisons.zig](src/runtime/builtins/node-comparisons.zig)
 - **`path.resolve("C:file")` on Windows:** uses the drive's root, where node uses the drive's own current folder. [node-modules.md](docs/node-modules.md#nodepath)
 - **International domain names:** some characters, such as ligatures, can give another label than node's. [url.md](docs/url.md#domains)
-- **`async_hooks` callbacks that throw:** the error is dropped, where node ends the program. [async-hooks.md](docs/async-hooks.md#differences-from-node)
 - **`diagnostics_channel`:** channels are never collected, so an unused channel stays for the life of the program. [diagnostics-channel.md](docs/diagnostics-channel.md#where-it-departs-from-node)
 - **`readline` character widths:** some combining and wide characters are counted as one column. [node-readline.zig](src/runtime/builtins/node-readline.zig)
 

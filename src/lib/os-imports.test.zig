@@ -50,7 +50,7 @@ test "group_libraries splits the imports into runs of one library" {
 // process.setgroups and process.initgroups need, after if_nametoindex.
 //
 test "process, dns, child process and net imports are in the tables" {
-    try testing.expectEqual(@as(usize, 12), os_imports.windows_libraries.len);
+    try testing.expectEqual(@as(usize, 13), os_imports.windows_libraries.len);
     const macos = os_imports.macos_imports;
     try testing.expectEqualStrings("statfs$INODE64", macos[78].name);
     try testing.expectEqualStrings("statfs", macos[84].name);
@@ -70,7 +70,7 @@ test "process, dns, child process and net imports are in the tables" {
     try testing.expectEqualStrings("getgroups", macos[116].name);
     try testing.expectEqualStrings("getgrnam", macos[120].name);
     try testing.expectEqualStrings("host_statistics", macos[26].name);
-    try testing.expectEqualStrings("sysconf", macos[macos.len - 1].name);
+    try testing.expectEqualStrings("getrlimit", macos[macos.len - 1].name);
     try testing.expectEqualStrings("stat", macos[79].name);
     try testing.expectEqualStrings("sigaction", macos[47].name);
     try testing.expectEqualStrings("_NSGetEnviron", macos[45].name);
@@ -111,8 +111,10 @@ test "process, dns, child process and net imports are in the tables" {
     try testing.expectEqualStrings("if_nametoindex", windows[101].name);
     try testing.expectEqualStrings("iphlpapi.dll", windows[101].library);
     try testing.expectEqualStrings("CreateNamedPipeW", windows[102].name);
-    try testing.expectEqualStrings("GetStartupInfoW", windows[windows.len - 1].name);
-    try testing.expectEqualStrings("kernel32.dll", windows[windows.len - 1].library);
+    try testing.expectEqualStrings("GetStartupInfoW", windows[103].name);
+    try testing.expectEqualStrings("kernel32.dll", windows[103].library);
+    try testing.expectEqualStrings("advapi32.dll", os_imports.windows_libraries[12].name);
+    try testing.expectEqualStrings("RegCloseKey", windows[windows.len - 1].name);
     try testing.expectEqualStrings("kernel32.dll", os_imports.windows_libraries[11].name);
     try testing.expectEqualStrings("iphlpapi.dll", os_imports.windows_libraries[10].name);
     try testing.expectEqualStrings("ws2_32.dll", os_imports.windows_libraries[9].name);

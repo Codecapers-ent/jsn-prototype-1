@@ -85,6 +85,7 @@ These lines were gathered on 31 December 2026 by reading the docs, the audits an
 - [ ] **`resolver.setLocalAddress`:** kept but not used. [dns.md](docs/dns.md#where-jsn-differs-from-node)
 - [ ] **`http2` exceptions in callbacks:** reported when the binding returns, where node reports them at once. [http2.md](docs/http2.md#departures-from-node)
 - [ ] **`http2` `maxSessionMemory`:** counts estimates and queued data already read, so the limit is reached at another point than node's. [http2.md](docs/http2.md#departures-from-node)
+- [ ] **`http` client `req.destroy()` before the response:** gives no `'error'` event, where node gives `ECONNRESET`. [HANDOVER.md](docs/HANDOVER.md#known-problems)
 
 ## Cryptography
 
@@ -129,6 +130,7 @@ These come from jsn's own SQL engine, which the real SQLite is to replace.
 - [ ] **`v8.queryObjects`:** can count an object nothing uses any more, and counts the runtime's own objects. [v8.md](docs/v8.md#departures-from-node)
 - [ ] **`v8.promiseHooks`:** calls for promises that built-ins make can differ from node's. [v8.md](docs/v8.md#departures-from-node)
 - [ ] **Heap snapshot ids:** not kept from one snapshot to the next. [v8.md](docs/v8.md#departures-from-node)
+- [ ] **`async_hooks` callbacks that throw:** the error is dropped, where node ends the program. [async-hooks.md](docs/async-hooks.md#differences-from-node)
 
 ## Code that differs from its original
 

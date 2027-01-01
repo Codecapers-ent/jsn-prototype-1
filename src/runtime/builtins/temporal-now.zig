@@ -46,7 +46,7 @@ fn instant(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 //
 fn time_zone_id(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     _ = call;
-    return time_zone.id_value(rt, time_zone.system(rt));
+    return time_zone.system_id(rt);
 }
 
 //

@@ -10,6 +10,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const heap_module = @import("heap.zig");
+const host_time_zone = @import("builtins/host-time-zone.zig");
 const platform_module = @import("platform.zig");
 const program_info = @import("program-info.zig");
 const system_memory = @import("system-memory.zig");
@@ -630,6 +631,11 @@ pub const Runtime = struct {
     // one unhandled.
     //
     standard_output_error_emitted: bool = false,
+
+    //
+    // The machine's time zone, once a program has asked for local time, or null.
+    //
+    host_time_zone: ?host_time_zone.HostZone = null,
 
     //
     // The monotonic clock reading the loop's milliseconds count from.

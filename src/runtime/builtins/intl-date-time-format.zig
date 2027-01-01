@@ -18,6 +18,7 @@ const date_interval = @import("intl-date-interval.zig");
 const date_pattern = @import("intl-date-pattern.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
+const host_time_zone = @import("host-time-zone.zig");
 const intl = @import("intl.zig");
 const locale_tag = @import("intl-locale-tag.zig");
 const number_format = @import("intl-number-format.zig");
@@ -56,9 +57,11 @@ pub const field = struct {
     // The hour letter the format's ranges use: from its hour cycle, else the locale's.
     pub const interval_hour = 7;
     pub const bound_format = 8;
-    // true when the options gave no timeZone; Date's toLocale methods then use local time.
-    pub const zone_defaulted = 9;
-    pub const count = 10;
+    // When the options gave no timeZone and the machine's own zone is a fixed offset ICU has no
+    // zone for, that offset in seconds east of UTC, and the table's zone that names it or null.
+    pub const fixed_offset = 9;
+    pub const fixed_name = 10;
+    pub const count = 11;
 };
 
 const style_names = [_][]const u8{ "full", "long", "medium", "short" };
@@ -189,6 +192,14 @@ fn zone_named(id: []const u8) ?time_zone.TimeZone {
 }
 
 fn zone_of(rt: *Runtime, made: Value) time_zone.TimeZone {
+    const fields = intl.fields_of(made);
+    if (fields[field.fixed_offset] != undefined_value) {
+        const named = fields[field.fixed_name] != undefined_value;
+        return .{ .fixed = .{
+            .zone = if (named) @intCast(index_at(fields, field.fixed_name)) else null,
+            .seconds = @intFromFloat(value_module.to_number_unchecked(fields[field.fixed_offset])),
+        } };
+    }
     var buffer: [64]u8 = undefined;
     const id = latin1_of(rt, intl.fields_of(made)[field.time_zone], &buffer);
     return zone_named(id) orelse time_zone.utc();
@@ -301,7 +312,9 @@ pub fn create_in(rt: *Runtime, new_target: Value, locales: Value, options_argume
 
     // The time zone.
     const zone_option = try object.get(rt, options, define.key_of(rt, "timeZone"), options);
-    var zone_text: Text = Text.of("UTC");
+    var zone_text: Text = .{};
+    var zone_unnamed = false;
+    var fixed: ?time_zone.TimeZone.Fixed = null;
     if (zoned) |given| {
         if (zone_option != undefined_value) {
             var message: errors.MessageText = .empty;
@@ -336,6 +349,17 @@ pub fn create_in(rt: *Runtime, new_target: Value, locales: Value, options_argume
             errors.append_text(rt, &message, "Invalid time zone specified: ");
             errors.append_string(rt, &message, zone_string);
             return errors.throw_built(rt, .range_error, &message);
+        }
+    } else {
+        const host = host_time_zone.of(rt);
+        var buffer: [64]u8 = undefined;
+        if (host.intl_id(&buffer)) |id| {
+            zone_text = Text.of(id);
+        } else {
+            zone_unnamed = true;
+        }
+        if (host.zone == .fixed) {
+            fixed = host.zone.fixed;
         }
     }
 
@@ -435,8 +459,13 @@ pub fn create_in(rt: *Runtime, new_target: Value, locales: Value, options_argume
     fields[field.locale] = string.string_from_latin1(rt, locale);
     fields[field.calendar] = string.string_from_latin1(rt, resolved.values[0]);
     fields[field.numbering_system] = string.string_from_latin1(rt, resolved.values[2]);
-    fields[field.time_zone] = string.string_from_latin1(rt, zone_text.slice());
-    fields[field.zone_defaulted] = value_module.from_boolean(zone_option == undefined_value and zoned == null);
+    if (!zone_unnamed) {
+        fields[field.time_zone] = string.string_from_latin1(rt, zone_text.slice());
+    }
+    if (fixed) |zone| {
+        fields[field.fixed_offset] = value_module.from_number(@floatFromInt(zone.seconds));
+        if (zone.zone) |index| fields[field.fixed_name] = value_module.from_number(@floatFromInt(index));
+    }
     fields[field.pattern] = string.string_from_wtf8(rt, pattern.slice());
     if (date_style) |index| fields[field.date_style] = value_module.from_number(@floatFromInt(index));
     if (time_style) |index| fields[field.time_style] = value_module.from_number(@floatFromInt(index));
@@ -577,21 +606,6 @@ pub fn format_time(rt: *Runtime, made: Value, time: f64, output: *date_format.Ou
     const pattern = pattern_of(rt, made);
     defer gpa.free(pattern);
     date_format.format(output, pattern, time, zone_of(rt, made), system_of(rt, made));
-}
-
-//
-// Writes a time value as Date's toLocale methods do: in the given zone when the options gave
-// none, else in the format's own zone.
-//
-pub fn format_time_or_in(rt: *Runtime, made: Value, time: f64, default_zone: time_zone.TimeZone, output: *date_format.Output) void {
-    if (intl.fields_of(made)[field.zone_defaulted] != value_module.true_value) {
-        format_time(rt, made, time, output);
-        return;
-    }
-    const gpa = runtime_state.system_allocator(rt);
-    const pattern = pattern_of(rt, made);
-    defer gpa.free(pattern);
-    date_format.format(output, pattern, time, default_zone, system_of(rt, made));
 }
 
 //

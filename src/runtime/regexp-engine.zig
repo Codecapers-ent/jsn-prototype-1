@@ -1,6 +1,6 @@
 //
 // The regular expression engine (ECMA-262 22.2): a parser from pattern text (UTF-16 code units)
-// to a node tree, and a backtracking matcher over it in continuation-passing style. It has no
+// to a node tree, and a backtracking matcher over it whose stack is on the heap. It has no
 // runtime dependency: callers give it the pattern, the flags, the input and an allocator.
 //
 
@@ -132,8 +132,9 @@ pub const Program = struct {
     root: u32 = 0,
     capture_count: u32 = 1,
     flags: Flags = .{},
-    // The allocator compile was given, which repeat_deep uses for its backtracking stack.
+    // The allocator compile was given, which the matcher uses for its backtracking stack.
     gpa: ?Allocator = null,
+    match_stack: MatchStack = .{},
 
     pub fn deinit(program: *Program, gpa: Allocator) void {
         program.nodes.deinit(gpa);
@@ -144,6 +145,7 @@ pub const Program = struct {
             gpa.free(name);
         }
         program.owned_names.deinit(gpa);
+        program.match_stack.deinit(gpa);
     }
 };
 
@@ -1075,22 +1077,45 @@ pub fn parse_class_atom(parser: *Parser) Error!?u21 {
 }
 
 //
-// The matcher's continuation: what to match after the current node succeeds.
+// What the matcher still has to match after the current node succeeds: one step, and the index
+// of the step after it. Steps are kept in the matcher's list instead of on the native stack, and
+// a step never changes once it is there, so several choices can share one.
 //
-pub const Continuation = struct {
+const Step = struct {
     kind: union(enum) {
         done,
         sequence: struct { node: u32, index: u32, backward: bool },
-        close: struct { index: u32, start: usize, backward: bool },
-        repeat: struct { node: u32, count: u32, start: usize, backward: bool },
+        close: struct { index: u32, start: u32, backward: bool },
+        repeat: struct { node: u32, count: u32, start: u32, backward: bool },
         // Leaves a modifier group: the flags outside it.
         restore: Flags,
-        // Records where a repeat's child can end and fails, so the child tries its next
-        // choice: repeat_deep lists every end of one iteration this way.
-        collect: *EndList,
+        // The end of a lookaround, whose entry is at this index of the backtracking stack.
+        look: u32,
     },
-    next: ?*const Continuation = null,
+    next: u32 = 0,
 };
+
+//
+// An entry of the backtracking stack: something to put back, or a choice to take when what was
+// tried last fails. A choice holds the step that follows its node and how many steps there were,
+// since the steps added after it belong to what failed.
+//
+const Entry = union(enum) {
+    capture: struct { index: u32, start: i64, end: i64 },
+    flags: Flags,
+    // Goes on with the steps after a greedy repeat.
+    leave: struct { position: u32, next: u32, steps: u32 },
+    // Matches one more iteration of a lazy repeat.
+    iterate: struct { node: u32, count: u32, position: u32, next: u32, steps: u32, backward: bool },
+    alternative: struct { node: u32, index: u32, position: u32, next: u32, steps: u32, backward: bool },
+    // A repeat of a single character: how many characters past its minimum it can give back, or
+    // how many it took when it is lazy.
+    give_back: struct { count: u32, position: u32, start: u32, next: u32, steps: u32, backward: bool },
+    take_more: struct { node: u32, count: u32, position: u32, next: u32, steps: u32, backward: bool },
+    look: struct { negate: bool, position: u32, next: u32, steps: u32 },
+};
+
+pub const MatchError = error{StackOverflow};
 
 //
 // The matcher's state for one attempt.
@@ -1099,267 +1124,308 @@ pub const Matcher = struct {
     program: *const Program,
     input: []const u16,
     captures: []i64,
-    end: usize = 0,
-    budget: u64 = 50_000_000,
     // The flags in force at the node being matched: the program's, changed inside modifier
     // groups.
     flags: Flags,
+    gpa: Allocator,
+    stack: *MatchStack,
 
     pub fn unicode(matcher: *const Matcher) bool {
         return matcher.program.flags.unicode or matcher.program.flags.unicode_sets;
     }
+
+    //
+    // Adds a step before `next` and returns its index.
+    //
+    fn add_step(matcher: *Matcher, kind: @FieldType(Step, "kind"), next: u32) MatchError!u32 {
+        const index: u32 = @intCast(matcher.stack.steps.items.len);
+        try matcher.check_memory();
+        matcher.stack.steps.append(matcher.gpa, .{ .kind = kind, .next = next }) catch return error.StackOverflow;
+        return index;
+    }
+
+    fn push(matcher: *Matcher, entry: Entry) MatchError!void {
+        try matcher.check_memory();
+        matcher.stack.entries.append(matcher.gpa, entry) catch return error.StackOverflow;
+    }
+
+    fn check_memory(matcher: *const Matcher) MatchError!void {
+        const stack = matcher.stack;
+        if (stack.steps.items.len * @sizeOf(Step) + stack.entries.items.len * @sizeOf(Entry) > stack.largest) {
+            return error.StackOverflow;
+        }
+    }
+
+    fn step_count(matcher: *const Matcher) u32 {
+        return @intCast(matcher.stack.steps.items.len);
+    }
+
+    //
+    // Sets a capture, which backtracking puts back.
+    //
+    fn set_capture(matcher: *Matcher, index: u32, start: i64, end: i64) MatchError!void {
+        const slots = matcher.captures[index * 2 ..][0..2];
+        try matcher.push(.{ .capture = .{ .index = index, .start = slots[0], .end = slots[1] } });
+        slots.* = .{ start, end };
+    }
+};
+
+//
+// The matcher's two lists, which a program keeps from one attempt to the next.
+//
+pub const MatchStack = struct {
+    steps: std.ArrayList(Step) = .empty,
+    entries: std.ArrayList(Entry) = .empty,
+    // The most bytes the two lists may hold. V8 stops at 64 MiB of its more compact stack, which
+    // is about three million iterations of (ab)*, and these lists take about 600 MiB for as many.
+    largest: usize = 1 << 30,
+
+    fn deinit(stack: *MatchStack, gpa: Allocator) void {
+        stack.steps.deinit(gpa);
+        stack.entries.deinit(gpa);
+    }
+};
+
+//
+// Where the matcher goes next: a node to match, a step to take, or back to the last choice.
+//
+const Next = union(enum) {
+    node: struct { node: u32, position: u32, backward: bool, next: u32 },
+    step: struct { step: u32, position: u32 },
+    backtrack,
 };
 
 //
 // Matches the program at one position. captures has 2 * capture_count slots; on success they
-// hold the match (slot 0 and 1 the whole match), and the result is true.
+// hold the match (slot 0 and 1 the whole match), and the result is true. It takes no native
+// stack for what it matches: like V8's, its backtracking stack is on the heap, and a match that
+// needs more than that may hold is a StackOverflow.
 //
-pub fn match_at(program: *const Program, input: []const u16, position: usize, captures: []i64) bool {
+pub fn match_at(program: *Program, input: []const u16, position: usize, captures: []i64) MatchError!bool {
     assert(captures.len == program.capture_count * 2);
+    assert(input.len < std.math.maxInt(u32));
     @memset(captures, -1);
-    var matcher: Matcher = .{ .program = program, .input = input, .captures = captures, .flags = program.flags };
-    const done: Continuation = .{ .kind = .done };
-    if (!match_node(&matcher, program.root, position, false, &done)) {
-        return false;
+    program.match_stack.steps.clearRetainingCapacity();
+    program.match_stack.entries.clearRetainingCapacity();
+    var matcher: Matcher = .{
+        .program = program,
+        .input = input,
+        .captures = captures,
+        .flags = program.flags,
+        .gpa = program.gpa.?,
+        .stack = &program.match_stack,
+    };
+    const done = try matcher.add_step(.done, 0);
+    var next: Next = .{ .node = .{ .node = program.root, .position = @intCast(position), .backward = false, .next = done } };
+    while (true) {
+        switch (next) {
+            .node => |at| next = try match_node(&matcher, at.node, at.position, at.backward, at.next),
+            .step => |at| {
+                if (matcher.stack.steps.items[at.step].kind == .done) {
+                    captures[0] = @intCast(@min(position, at.position));
+                    captures[1] = @intCast(@max(position, at.position));
+                    return true;
+                }
+                next = try take_step(&matcher, at.step, at.position);
+            },
+            .backtrack => next = try backtrack(&matcher) orelse return false,
+        }
     }
-    if (position <= matcher.end) {
-        captures[0] = @intCast(position);
-        captures[1] = @intCast(matcher.end);
-    } else {
-        captures[0] = @intCast(matcher.end);
-        captures[1] = @intCast(position);
-    }
-    return true;
 }
 
-pub fn run_continuation(matcher: *Matcher, continuation: *const Continuation, position: usize) bool {
-    switch (continuation.kind) {
-        .done => {
-            matcher.end = position;
-            return true;
-        },
-        .sequence => |state| {
-            const span = matcher.program.nodes.items[state.node].sequence;
-            if (state.index == span.count) {
-                return run_continuation(matcher, continuation.next.?, position);
-            }
-            var child_index = state.index;
-            if (state.backward) {
-                child_index = span.count - 1 - state.index;
-            }
-            const child = matcher.program.children.items[span.first + child_index];
-            const after: Continuation = .{
-                .kind = .{ .sequence = .{ .node = state.node, .index = state.index + 1, .backward = state.backward } },
-                .next = continuation.next,
-            };
-            return match_node(matcher, child, position, state.backward, &after);
-        },
+//
+// Takes a step at a position, which the node before it reached.
+//
+fn take_step(matcher: *Matcher, index: u32, position: u32) MatchError!Next {
+    const step = matcher.stack.steps.items[index];
+    switch (step.kind) {
+        .done => unreachable,
+        .sequence => |state| return match_sequence(matcher, state.node, state.index, position, state.backward, step.next),
         .close => |state| {
-            const slot = state.index * 2;
-            const old_start = matcher.captures[slot];
-            const old_end = matcher.captures[slot + 1];
             if (state.backward) {
-                matcher.captures[slot] = @intCast(position);
-                matcher.captures[slot + 1] = @intCast(state.start);
+                try matcher.set_capture(state.index, position, state.start);
             } else {
-                matcher.captures[slot] = @intCast(state.start);
-                matcher.captures[slot + 1] = @intCast(position);
+                try matcher.set_capture(state.index, state.start, position);
             }
-            if (run_continuation(matcher, continuation.next.?, position)) {
-                return true;
-            }
-            matcher.captures[slot] = old_start;
-            matcher.captures[slot + 1] = old_end;
-            return false;
         },
         .repeat => |state| {
             const repeat = matcher.program.nodes.items[state.node].repeat;
             if (position == state.start and state.count > repeat.min) {
-                return false;
+                return .backtrack;
             }
-            return repeat_step(matcher, state.node, state.count, position, state.backward, continuation.next.?);
-        },
-        .collect => |list| {
-            list.ends.append(list.gpa, position) catch {
-                matcher.budget = 0;
-            };
-            return false;
+            return match_repeat(matcher, state.node, state.count, position, state.backward, step.next);
         },
         .restore => |outer| {
-            const inner = matcher.flags;
+            try matcher.push(.{ .flags = matcher.flags });
             matcher.flags = outer;
-            if (run_continuation(matcher, continuation.next.?, position)) {
-                return true;
-            }
-            matcher.flags = inner;
-            return false;
         },
+        .look => |entry_index| return leave_look(matcher, entry_index),
     }
-}
-
-pub fn repeat_step(
-    matcher: *Matcher,
-    node: u32,
-    count: u32,
-    position: usize,
-    backward: bool,
-    continuation: *const Continuation,
-) bool {
-    const repeat = matcher.program.nodes.items[node].repeat;
-    if (count >= repeat.max) {
-        return run_continuation(matcher, continuation, position);
-    }
-    if (count >= deep_repeat_count and repeat.captures.count == 0 and matcher.program.gpa != null) {
-        return repeat_deep(matcher, node, count, position, backward, continuation);
-    }
-    if (count >= repeat.min and !repeat.greedy) {
-        if (run_continuation(matcher, continuation, position)) {
-            return true;
-        }
-    }
-    var saved: [64]i64 = undefined;
-    const slots = repeat.captures.count * 2;
-    const first_slot = repeat.captures.first * 2;
-    const kept = @min(slots, saved.len);
-    @memcpy(saved[0..kept], matcher.captures[first_slot..][0..kept]);
-    @memset(matcher.captures[first_slot..][0..slots], -1);
-    const after: Continuation = .{
-        .kind = .{ .repeat = .{ .node = node, .count = count + 1, .start = position, .backward = backward } },
-        .next = continuation,
-    };
-    if (match_node(matcher, repeat.child, position, backward, &after)) {
-        return true;
-    }
-    @memcpy(matcher.captures[first_slot..][0..kept], saved[0..kept]);
-    if (count >= repeat.min and repeat.greedy) {
-        return run_continuation(matcher, continuation, position);
-    }
-    return false;
+    return .{ .step = .{ .step = step.next, .position = position } };
 }
 
 //
-// The iteration after which repeat_step stops recursing once per iteration of a repeat with
-// no capture groups inside it and hands the rest to repeat_deep.
+// Goes back to the last choice, putting back the captures and flags set since, and takes its
+// next way on. Null when no choice is left.
 //
-pub const deep_repeat_count: u32 = 128;
-
-//
-// The ends of repeat iterations that repeat_deep has listed and not yet tried, filled by the
-// collect continuation.
-//
-pub const EndList = struct {
-    gpa: Allocator,
-    ends: std.ArrayList(usize) = .empty,
-};
-
-//
-// One iteration of repeat_deep's backtracking: where it starts, its count, its listed ends
-// (ends[first..][0..len]), the next end to try and whether the continuation was tried here.
-//
-const DeepFrame = struct {
-    position: usize,
-    count: u32,
-    first: usize,
-    len: usize,
-    next: usize = 0,
-    tried_rest: bool = false,
-};
-
-//
-// Matches the iterations of a repeat from `count` on with a stack on the heap in place of the
-// native stack, so a repeat such as /^\p{RGI_Emoji}+$/v over thousands of emoji does not run
-// out of native stack. It needs a repeat with no capture groups inside: then an iteration
-// changes nothing but the position, so listing every end of the child (in the order the
-// child prefers them) and trying them one by one matches what repeat_step's recursion would.
-//
-pub fn repeat_deep(
-    matcher: *Matcher,
-    node: u32,
-    count: u32,
-    position: usize,
-    backward: bool,
-    continuation: *const Continuation,
-) bool {
-    const repeat = matcher.program.nodes.items[node].repeat;
-    assert(repeat.captures.count == 0);
-    const gpa = matcher.program.gpa.?;
-    var list: EndList = .{ .gpa = gpa };
-    defer list.ends.deinit(gpa);
-    var frames: std.ArrayList(DeepFrame) = .empty;
-    defer frames.deinit(gpa);
-    __repeat_deep_push(matcher, &list, &frames, node, count, position, backward) catch {
-        return false;
-    };
-    while (frames.items.len > 0) {
-        if (matcher.budget == 0) {
-            return false;
+fn backtrack(matcher: *Matcher) MatchError!?Next {
+    const stack = matcher.stack;
+    while (stack.entries.pop()) |entry| {
+        switch (entry) {
+            .capture => |saved| matcher.captures[saved.index * 2 ..][0..2].* = .{ saved.start, saved.end },
+            .flags => |flags| matcher.flags = flags,
+            .leave => |choice| {
+                stack.steps.shrinkRetainingCapacity(choice.steps);
+                return .{ .step = .{ .step = choice.next, .position = choice.position } };
+            },
+            .iterate => |choice| {
+                stack.steps.shrinkRetainingCapacity(choice.steps);
+                return try match_iteration(matcher, choice.node, choice.count, choice.position, choice.backward, choice.next);
+            },
+            .alternative => |choice| {
+                stack.steps.shrinkRetainingCapacity(choice.steps);
+                return try match_alternative(matcher, choice.node, choice.index, choice.position, choice.backward, choice.next);
+            },
+            .give_back => |choice| {
+                stack.steps.shrinkRetainingCapacity(choice.steps);
+                var given = choice;
+                given.count -= 1;
+                given.position = single_step_back(matcher, choice.position, choice.start, choice.backward);
+                if (given.count > 0) {
+                    try matcher.push(.{ .give_back = given });
+                }
+                return .{ .step = .{ .step = choice.next, .position = given.position } };
+            },
+            .take_more => |choice| {
+                stack.steps.shrinkRetainingCapacity(choice.steps);
+                const repeat = matcher.program.nodes.items[choice.node].repeat;
+                const length = match_single(matcher, repeat.child, choice.position, choice.backward) orelse continue;
+                var taken = choice;
+                taken.count += 1;
+                taken.position = @intCast(advance(choice.position, length, choice.backward));
+                if (taken.count < repeat.max) {
+                    try matcher.push(.{ .take_more = taken });
+                }
+                return .{ .step = .{ .step = choice.next, .position = taken.position } };
+            },
+            .look => |look| {
+                // What the lookaround looks for is not there.
+                if (look.negate) {
+                    stack.steps.shrinkRetainingCapacity(look.steps);
+                    return .{ .step = .{ .step = look.next, .position = look.position } };
+                }
+            },
         }
-        const top = &frames.items[frames.items.len - 1];
-        if (!repeat.greedy and !top.tried_rest and top.count >= repeat.min) {
-            top.tried_rest = true;
-            if (run_continuation(matcher, continuation, top.position)) {
-                return true;
-            }
-            continue;
-        }
-        if (top.next < top.len) {
-            const end = list.ends.items[top.first + top.next];
-            top.next += 1;
-            const next_count = top.count + 1;
-            __repeat_deep_push(matcher, &list, &frames, node, next_count, end, backward) catch {
-                return false;
-            };
-            continue;
-        }
-        if (repeat.greedy and !top.tried_rest and top.count >= repeat.min) {
-            top.tried_rest = true;
-            if (run_continuation(matcher, continuation, top.position)) {
-                return true;
-            }
-        }
-        list.ends.shrinkRetainingCapacity(top.first);
-        frames.items.len -= 1;
     }
-    return false;
+    return null;
 }
 
 //
-// Pushes repeat_deep's frame for the iteration with `count` at `position`, listing the ends
-// its child can reach in preference order. An end at `position` is left out once count is
-// past the minimum, as the repeat continuation refuses an empty iteration.
+// Ends a lookaround whose node matched. Its choices are dropped, since a lookaround is not tried
+// again, and the captures it set stay, with what puts them back. A negated one fails instead,
+// after everything it did is undone.
 //
-fn __repeat_deep_push(
-    matcher: *Matcher,
-    list: *EndList,
-    frames: *std.ArrayList(DeepFrame),
-    node: u32,
-    count: u32,
-    position: usize,
-    backward: bool,
-) error{OutOfMemory}!void {
-    const repeat = matcher.program.nodes.items[node].repeat;
-    assert(count <= repeat.max);
-    const first = list.ends.items.len;
-    if (count < repeat.max) {
-        const collect: Continuation = .{ .kind = .{ .collect = list } };
-        _ = match_node(matcher, repeat.child, position, backward, &collect);
-        var kept = first;
-        for (list.ends.items[first..]) |end| {
-            if (end == position and count + 1 > repeat.min) {
-                continue;
+fn leave_look(matcher: *Matcher, entry_index: u32) Next {
+    const stack = matcher.stack;
+    const look = stack.entries.items[entry_index].look;
+    if (look.negate) {
+        while (stack.entries.items.len > entry_index) {
+            switch (stack.entries.pop().?) {
+                .capture => |saved| matcher.captures[saved.index * 2 ..][0..2].* = .{ saved.start, saved.end },
+                .flags => |flags| matcher.flags = flags,
+                else => {},
             }
-            list.ends.items[kept] = end;
+        }
+        return .backtrack;
+    }
+    var kept: usize = entry_index;
+    for (stack.entries.items[entry_index + 1 ..]) |entry| {
+        if (entry == .capture or entry == .flags) {
+            stack.entries.items[kept] = entry;
             kept += 1;
         }
-        list.ends.shrinkRetainingCapacity(kept);
     }
-    try frames.append(list.gpa, .{
+    stack.entries.shrinkRetainingCapacity(kept);
+    stack.steps.shrinkRetainingCapacity(look.steps);
+    return .{ .step = .{ .step = look.next, .position = look.position } };
+}
+
+//
+// Matches the children of a sequence from `index` on: the last one is followed by what follows
+// the sequence.
+//
+fn match_sequence(matcher: *Matcher, node: u32, index: u32, position: u32, backward: bool, next: u32) MatchError!Next {
+    const span = matcher.program.nodes.items[node].sequence;
+    if (index == span.count) {
+        return .{ .step = .{ .step = next, .position = position } };
+    }
+    const child = matcher.program.children.items[span.first + if (backward) span.count - 1 - index else index];
+    const after = if (index + 1 == span.count)
+        next
+    else
+        try matcher.add_step(.{ .sequence = .{ .node = node, .index = index + 1, .backward = backward } }, next);
+    return .{ .node = .{ .node = child, .position = position, .backward = backward, .next = after } };
+}
+
+fn match_alternative(matcher: *Matcher, node: u32, index: u32, position: u32, backward: bool, next: u32) MatchError!Next {
+    const span = matcher.program.nodes.items[node].alternation;
+    if (index + 1 < span.count) {
+        try matcher.push(.{ .alternative = .{
+            .node = node,
+            .index = index + 1,
+            .position = position,
+            .next = next,
+            .steps = matcher.step_count(),
+            .backward = backward,
+        } });
+    }
+    return .{ .node = .{
+        .node = matcher.program.children.items[span.first + index],
         .position = position,
+        .backward = backward,
+        .next = next,
+    } };
+}
+
+//
+// Goes on with a repeat after `count` iterations: another one or what follows, whichever it
+// prefers, with the other as the choice to come back to.
+//
+fn match_repeat(matcher: *Matcher, node: u32, count: u32, position: u32, backward: bool, next: u32) MatchError!Next {
+    const repeat = matcher.program.nodes.items[node].repeat;
+    if (count < repeat.min) {
+        return match_iteration(matcher, node, count, position, backward, next);
+    }
+    if (count >= repeat.max) {
+        return .{ .step = .{ .step = next, .position = position } };
+    }
+    if (repeat.greedy) {
+        try matcher.push(.{ .leave = .{ .position = position, .next = next, .steps = matcher.step_count() } });
+        return match_iteration(matcher, node, count, position, backward, next);
+    }
+    try matcher.push(.{ .iterate = .{
+        .node = node,
         .count = count,
-        .first = first,
-        .len = list.ends.items.len - first,
-    });
-    assert(frames.items.len > 0);
+        .position = position,
+        .next = next,
+        .steps = matcher.step_count(),
+        .backward = backward,
+    } });
+    return .{ .step = .{ .step = next, .position = position } };
+}
+
+//
+// Starts an iteration of a repeat, in which none of the groups inside it has matched yet.
+//
+fn match_iteration(matcher: *Matcher, node: u32, count: u32, position: u32, backward: bool, next: u32) MatchError!Next {
+    const repeat = matcher.program.nodes.items[node].repeat;
+    for (repeat.captures.first..repeat.captures.first + repeat.captures.count) |index| {
+        if (matcher.captures[index * 2] >= 0) {
+            try matcher.set_capture(@intCast(index), -1, -1);
+        }
+    }
+    const after = try matcher.add_step(.{ .repeat = .{ .node = node, .count = count + 1, .start = position, .backward = backward } }, next);
+    return .{ .node = .{ .node = repeat.child, .position = position, .backward = backward, .next = after } };
 }
 
 //
@@ -1511,151 +1577,96 @@ pub fn is_word_char(matcher: *const Matcher, position: usize) bool {
 }
 
 //
-// A copy of the capture slots, restored when a lookaround's outcome is undone (the first 128
-// slots: patterns with more than 64 groups keep later ones as they are).
-//
-pub const SavedCaptures = struct {
-    slots: [128]i64,
-    count: usize,
-
-    pub fn restore(saved: *const SavedCaptures, matcher: *Matcher) void {
-        @memcpy(matcher.captures[0..saved.count], saved.slots[0..saved.count]);
-    }
-};
-
-pub fn save_captures(matcher: *const Matcher) SavedCaptures {
-    var saved: SavedCaptures = .{ .slots = undefined, .count = @min(matcher.captures.len, 128) };
-    @memcpy(saved.slots[0..saved.count], matcher.captures[0..saved.count]);
-    return saved;
-}
-
-//
 // Matches the text capture `index` holds at `position`, as a backreference does: an empty
 // match when the capture took no part, else the same text, case-folded under the i flag.
 //
-fn match_backref(matcher: *Matcher, index: u32, position: usize, backward: bool, continuation: *const Continuation) bool {
+fn match_backref(matcher: *Matcher, index: u32, position: u32, backward: bool, next: u32) Next {
     assert(index < matcher.program.capture_count);
     assert(position <= matcher.input.len);
     const start = matcher.captures[index * 2];
     const end = matcher.captures[index * 2 + 1];
     if (start < 0 or end < 0) {
-        return run_continuation(matcher, continuation, position);
+        return .{ .step = .{ .step = next, .position = position } };
     }
-    const length: usize = @intCast(end - start);
+    const length: u32 = @intCast(end - start);
     const captured = matcher.input[@intCast(start)..@intCast(end)];
     var from = position;
     if (backward) {
         if (position < length) {
-            return false;
+            return .backtrack;
         }
         from = position - length;
     } else if (position + length > matcher.input.len) {
-        return false;
+        return .backtrack;
     }
     for (captured, matcher.input[from..][0..length]) |left, right| {
         if (canonicalize(matcher, left) != canonicalize(matcher, right)) {
-            return false;
+            return .backtrack;
         }
     }
-    return run_continuation(matcher, continuation, advance(position, length, backward));
+    return .{ .step = .{ .step = next, .position = @intCast(advance(position, length, backward)) } };
 }
 
-pub fn match_node(matcher: *Matcher, node: u32, position: usize, backward: bool, continuation: *const Continuation) bool {
-    if (matcher.budget == 0) {
-        return false;
-    }
-    matcher.budget -= 1;
+//
+// Matches a node at a position, with `next` as the step that follows it.
+//
+fn match_node(matcher: *Matcher, node: u32, position: u32, backward: bool, next: u32) MatchError!Next {
     const program = matcher.program;
+    const follow: Next = .{ .step = .{ .step = next, .position = position } };
     switch (program.nodes.items[node]) {
-        .empty => return run_continuation(matcher, continuation, position),
+        .empty => return follow,
         .char, .any, .class => {
-            const length = match_single(matcher, node, position, backward) orelse return false;
-            return run_continuation(matcher, continuation, advance(position, length, backward));
+            const length = match_single(matcher, node, position, backward) orelse return .backtrack;
+            return .{ .step = .{ .step = next, .position = @intCast(advance(position, length, backward)) } };
         },
         .line_start => {
-            if (position == 0 or (matcher.flags.multiline and is_line_terminator(matcher.input[position - 1]))) {
-                return run_continuation(matcher, continuation, position);
-            }
-            return false;
+            const matched = position == 0 or (matcher.flags.multiline and is_line_terminator(matcher.input[position - 1]));
+            return if (matched) follow else .backtrack;
         },
         .line_end => {
-            if (position == matcher.input.len or (matcher.flags.multiline and is_line_terminator(matcher.input[position]))) {
-                return run_continuation(matcher, continuation, position);
-            }
-            return false;
+            const matched = position == matcher.input.len or
+                (matcher.flags.multiline and is_line_terminator(matcher.input[position]));
+            return if (matched) follow else .backtrack;
         },
         .word_boundary => |word| {
             const before = position > 0 and is_word_char(matcher, position - 1);
             const after = is_word_char(matcher, position);
-            if ((before != after) != word) {
-                return false;
-            }
-            return run_continuation(matcher, continuation, position);
+            return if ((before != after) == word) follow else .backtrack;
         },
         .group => |group| {
-            const close: Continuation = .{
-                .kind = .{ .close = .{ .index = group.index, .start = position, .backward = backward } },
-                .next = continuation,
-            };
-            return match_node(matcher, group.child, position, backward, &close);
+            const close = try matcher.add_step(.{ .close = .{ .index = group.index, .start = position, .backward = backward } }, next);
+            return .{ .node = .{ .node = group.child, .position = position, .backward = backward, .next = close } };
         },
-        .sequence => {
-            const start: Continuation = .{
-                .kind = .{ .sequence = .{ .node = node, .index = 0, .backward = backward } },
-                .next = continuation,
-            };
-            return run_continuation(matcher, &start, position);
-        },
+        .sequence => return match_sequence(matcher, node, 0, position, backward, next),
         .alternation => |span| {
-            for (program.children.items[span.first..][0..span.count]) |child| {
-                if (match_node(matcher, child, position, backward, continuation)) {
-                    return true;
-                }
+            if (span.count == 0) {
+                return .backtrack;
             }
-            return false;
+            return match_alternative(matcher, node, 0, position, backward, next);
         },
         .repeat => |repeat| {
             if (is_single(program.nodes.items[repeat.child])) {
-                return repeat_single(matcher, node, position, backward, continuation);
+                return repeat_single(matcher, node, position, backward, next);
             }
-            return repeat_step(matcher, node, 0, position, backward, continuation);
+            return match_repeat(matcher, node, 0, position, backward, next);
         },
-        .backref => |index| {
-            return match_backref(matcher, index, position, backward, continuation);
-        },
+        .backref => |index| return match_backref(matcher, index, position, backward, next),
         .named_backref => |owned| {
-            const name = matcher.program.owned_names.items[owned];
-            const index = matched_group_index(matcher.program, name, matcher.captures);
-            return match_backref(matcher, index, position, backward, continuation);
+            const index = matched_group_index(program, program.owned_names.items[owned], matcher.captures);
+            return match_backref(matcher, index, position, backward, next);
         },
         .look => |look| {
-            const saved = save_captures(matcher);
-            const done: Continuation = .{ .kind = .done };
-            const end = matcher.end;
-            const matched = match_node(matcher, look.child, position, look.behind, &done);
-            matcher.end = end;
-            if (matched == look.negate) {
-                saved.restore(matcher);
-                return false;
-            }
-            if (look.negate) {
-                saved.restore(matcher);
-            }
-            if (run_continuation(matcher, continuation, position)) {
-                return true;
-            }
-            saved.restore(matcher);
-            return false;
+            const entry_index: u32 = @intCast(matcher.stack.entries.items.len);
+            try matcher.push(.{ .look = .{ .negate = look.negate, .position = position, .next = next, .steps = matcher.step_count() } });
+            const end = try matcher.add_step(.{ .look = entry_index }, 0);
+            return .{ .node = .{ .node = look.child, .position = position, .backward = look.behind, .next = end } };
         },
         .modifiers => |modifiers| {
             const outer = matcher.flags;
+            try matcher.push(.{ .flags = outer });
             matcher.flags = apply_modifiers(outer, modifiers.add, modifiers.remove);
-            const leave: Continuation = .{ .kind = .{ .restore = outer }, .next = continuation };
-            if (match_node(matcher, modifiers.child, position, backward, &leave)) {
-                return true;
-            }
-            matcher.flags = outer;
-            return false;
+            const leave = try matcher.add_step(.{ .restore = outer }, next);
+            return .{ .node = .{ .node = modifiers.child, .position = position, .backward = backward, .next = leave } };
         },
     }
 }
@@ -1692,52 +1703,44 @@ pub fn match_single(matcher: *const Matcher, node: u32, position: usize, backwar
 }
 
 //
-// A repeat whose child matches one character, such as \p{L}+ or .*, matched with loops: it
-// takes as many characters as it may, then gives them back one at a time (greedy), or takes one
-// more each time what follows fails (lazy). Each character would otherwise cost a level of
-// native stack, which ran out on inputs of about 100,000 characters.
+// A repeat whose child matches one character, such as \p{L}+ or .*: it takes as many characters
+// as it may and gives them back one at a time (greedy), or takes one more each time what follows
+// fails (lazy). One entry of the backtracking stack holds all of its characters.
 //
-pub fn repeat_single(matcher: *Matcher, node: u32, position: usize, backward: bool, continuation: *const Continuation) bool {
+fn repeat_single(matcher: *Matcher, node: u32, position: u32, backward: bool, next: u32) MatchError!Next {
     const repeat = matcher.program.nodes.items[node].repeat;
     assert(is_single(matcher.program.nodes.items[repeat.child]));
     assert(repeat.min <= repeat.max);
     var count: u32 = 0;
     var current = position;
     while (count < repeat.min or (repeat.greedy and count < repeat.max)) {
-        if (matcher.budget == 0) {
-            return false;
-        }
-        matcher.budget -= 1;
         const length = match_single(matcher, repeat.child, current, backward) orelse break;
-        current = advance(current, length, backward);
+        current = @intCast(advance(current, length, backward));
         count += 1;
     }
     if (count < repeat.min) {
-        return false;
+        return .backtrack;
     }
-    while (true) {
-        if (run_continuation(matcher, continuation, current)) {
-            return true;
-        }
-        if (matcher.budget == 0) {
-            return false;
-        }
-        matcher.budget -= 1;
-        if (repeat.greedy) {
-            if (count == repeat.min) {
-                return false;
-            }
-            current = __repeat_single_step_back(matcher, current, position, backward);
-            count -= 1;
-        } else {
-            if (count >= repeat.max) {
-                return false;
-            }
-            const length = match_single(matcher, repeat.child, current, backward) orelse return false;
-            current = advance(current, length, backward);
-            count += 1;
-        }
+    if (repeat.greedy and count > repeat.min) {
+        try matcher.push(.{ .give_back = .{
+            .count = count - repeat.min,
+            .position = current,
+            .start = position,
+            .next = next,
+            .steps = matcher.step_count(),
+            .backward = backward,
+        } });
+    } else if (!repeat.greedy and count < repeat.max) {
+        try matcher.push(.{ .take_more = .{
+            .node = node,
+            .count = count,
+            .position = current,
+            .next = next,
+            .steps = matcher.step_count(),
+            .backward = backward,
+        } });
     }
+    return .{ .step = .{ .step = next, .position = current } };
 }
 
 //
@@ -1745,15 +1748,12 @@ pub fn repeat_single(matcher: *Matcher, node: u32, position: usize, backward: bo
 // lone surrogate taken first could pair with the unit before the start, so the result stops at
 // the start.
 //
-fn __repeat_single_step_back(matcher: *const Matcher, current: usize, start: usize, backward: bool) usize {
+fn single_step_back(matcher: *const Matcher, current: u32, start: u32, backward: bool) u32 {
     assert(current != start);
     const read = read_char(matcher, current, !backward).?;
-    const back = advance(current, read.length, !backward);
+    const back: u32 = @intCast(advance(current, read.length, !backward));
     assert(read.length <= 2);
-    if (backward) {
-        return @min(back, start);
-    }
-    return @max(back, start);
+    return if (backward) @min(back, start) else @max(back, start);
 }
 
 //

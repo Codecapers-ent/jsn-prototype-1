@@ -27,6 +27,15 @@ test "fields_of splits a time value" {
     try expectEqual([7]f64{ 1969, 11, 31, 23, 59, 59, 999 }, before.values);
 }
 
+test "equivalent_time moves dates outside 1970 to 2038 to a year with the same calendar" {
+    try expectEqual(@as(f64, 1797172215250), date.equivalent_time(1797172215250));
+    for ([_][2]f64{ .{ 1850, 2019 }, .{ 1956, 2012 }, .{ 2100, 2027 }, .{ 2044, 2016 } }) |years| {
+        const clock = date.make_time(7, 8, 9, 10);
+        const from = date.make_date(date.make_day(years[0], 5, 15), clock);
+        try expectEqual(date.make_date(date.make_day(years[1], 5, 15), clock), date.equivalent_time(from));
+    }
+}
+
 test "make_day, make_time, make_date and time_clip" {
     try expectEqual(@as(f64, 20454), date.make_day(2026, 0, 1));
     try expectEqual(@as(f64, 20454 + 365 + 31 + 28 + 6), date.make_day(2026, 13, 35));

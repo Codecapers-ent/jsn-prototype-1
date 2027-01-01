@@ -25,6 +25,8 @@
             "builtins/fundamental",
             "builtins/global-functions",
             "builtins/global-object",
+            "builtins/host-c-time-zone",
+            "builtins/host-time-zone",
             "builtins/intl",
             "builtins/intl-collator",
             "builtins/intl-currency-table",
@@ -76,6 +78,7 @@
             "builtins/typed-array-methods",
             "builtins/typed-arrays",
             "builtins/uint8-base64",
+            "builtins/windows-time-zone-table",
             "collection-table",
             "conversions",
             "coroutine",
@@ -384,6 +387,18 @@
         },
     },
     .{
+        .part = "builtins/host-c-time-zone",
+        .reads = .{
+            "UTC",
+        },
+    },
+    .{
+        .part = "builtins/host-time-zone",
+        .reads = .{
+            "UTC",
+        },
+    },
+    .{
         .part = "builtins/intl",
         .reads = .{
             "calendar",
@@ -433,11 +448,12 @@
         },
         .reads = .{
             "DateTimeFormat",
-            "UTC",
             "calendar",
+            "fixed",
             "hourCycle",
             "numberingSystem",
             "numeric",
+            "offset",
             "source",
         },
     },
@@ -4727,6 +4743,7 @@
         .part = "builtins/temporal-time-zone",
         .reads = .{
             "UTC",
+            "fixed",
             "offset",
             "reject",
         },
@@ -4787,6 +4804,12 @@
         .part = "builtins/v8-unicode",
         .needs = .{
             "builtins/simdutf",
+        },
+    },
+    .{
+        .part = "builtins/windows-time-zone-table",
+        .reads = .{
+            "UTC",
         },
     },
     .{
@@ -5039,6 +5062,7 @@
         .part = "regexp-engine",
         .reads = .{
             "any",
+            "flags",
             "group",
             "repeat",
         },

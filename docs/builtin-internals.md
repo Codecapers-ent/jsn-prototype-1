@@ -375,17 +375,13 @@ The integer-indexed exotic object methods in `typed-array-object.zig` return nul
 
 `builtins/date.zig` holds `Date`. A Date object is a wrapper whose primitive is its time value: milliseconds since 1970-01-01T00:00:00Z, or NaN. Time values are limited to 100,000,000 days either side of the epoch.
 
-**Local time.** `local_offset_milliseconds` asks the platform for the offset of local time from UTC at a given moment, as [executables.md](executables.md#the-platform-interface) explains:
+**Local time.** `local_offset_milliseconds` gives the offset of local time from UTC at a given moment in the machine's time zone, which `builtins/host-time-zone.zig` finds and [intl.md](intl.md#the-machines-time-zone) explains. The offsets come from the same table `Intl.DateTimeFormat` uses, on every system.
 
-- Linux answers 0, so on Linux every Date method works in UTC, whatever the machine's time zone.
-- macOS answers from `localtime_r`'s `tm_gmtoff`.
-- Windows converts the moment with `SystemTimeToTzSpecificLocalTime`, which applies that year's daylight saving rules.
+`local_time` adds the offset. `utc_time` goes the other way, which needs the offset at a moment not yet known. It takes the offset of a day earlier, or the one after it when a change of the clocks came between, and checks it against the moment it gives. A local time that a change skips or repeats takes the offset from before the change, as V8 does: 02:30 on the day New York's clocks go forward is 03:30, and the 01:30 that comes twice is the first one.
 
-`local_time` adds the offset. `utc_time` goes the other way, which needs the offset at a moment not yet known, so it guesses with the offset at the local time read as UTC, then uses the offset at that guess. That gives the right answer except in the hour a daylight saving change skips or repeats.
+**String forms.** `toString`, `toDateString`, `toTimeString` and `toUTCString` follow the specification's formats. The zone is written as `GMT+hhmm` with its long name in brackets, such as `(Australian Eastern Daylight Time)`. As in V8, the name is standard or daylight saving time by the date, but it is the name the zone has now, whatever the date.
 
-**String forms.** `toString`, `toDateString`, `toTimeString` and `toUTCString` follow the specification's formats. The zone is written as `GMT+hhmm`. At offset 0 it adds ` (Coordinated Universal Time)`, as V8 does, but at any other offset it writes no zone name, where node writes one such as `(Australian Eastern Daylight Time)`. So `toString` differs from node's in any zone but UTC.
-
-The `toLocale` methods make an `Intl.DateTimeFormat` from their arguments and format with it, so they honour every option, in English for every locale. Without a `timeZone` option they write local time: the time in a zone of the platform's offset at that moment, or in UTC when the offset is 0. [intl.md](intl.md#datetimeformat) explains the formatter.
+The `toLocale` methods make an `Intl.DateTimeFormat` from their arguments and format with it, so they honour every option, in English for every locale. Without a `timeZone` option they write local time. [intl.md](intl.md#datetimeformat) explains the formatter.
 
 **Parsing.** `Date.parse` and the constructor read the ISO format the specification defines with `parse_iso`, and otherwise the forms `toString` and `toUTCString` write, and similar ones, with `parse_legacy`. A date without a zone is local time, except an ISO date with no time, which is UTC, as the specification says.
 

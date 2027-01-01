@@ -6,8 +6,8 @@
 //
 
 const std = @import("std");
+const host_time_zone = @import("host-time-zone.zig");
 const intl_time_zone = @import("intl-time-zone.zig");
-const platform_module = @import("../platform.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
 const temporal = @import("temporal.zig");
@@ -102,15 +102,19 @@ pub fn write_offset_minutes(writer: *std.Io.Writer, minutes: i32) std.Io.Writer.
 }
 
 //
-// SystemTimeZoneIdentifier(). jsn reads only the host's offset from UTC, not its zone's name,
-// so the system zone is UTC when that offset is zero now and the offset otherwise, the same
-// rule Date's local time follows.
+// SystemTimeZoneIdentifier(): the ID of the machine's time zone.
+//
+pub fn system_id(rt: *Runtime) Value {
+    var buffer: [64]u8 = undefined;
+    return string.string_from_latin1(rt, host_time_zone.of(rt).temporal_id(&buffer));
+}
+
+//
+// The machine's time zone as temporal_rs reads its ID, which is UTC for an ID it does not know.
 //
 pub fn system(rt: *Runtime) TimeZone {
-    const nanoseconds = platform_module.wall_clock_nanoseconds(&rt.platform);
-    const minutes = platform_module.local_offset_minutes(&rt.platform, @intCast(nanoseconds / 1_000_000));
-    if (minutes == 0) return utc();
-    return .{ .offset = minutes };
+    var buffer: [64]u8 = undefined;
+    return from_text(host_time_zone.of(rt).temporal_id(&buffer)) orelse utc();
 }
 
 pub fn id_value(rt: *Runtime, zone: TimeZone) Value {

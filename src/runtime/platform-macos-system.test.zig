@@ -128,16 +128,6 @@ test "writes, memory, clocks, randomness and the local offset" {
     var random: [3]u8 = undefined;
     macos.fill_random(&imports, &random);
     try testing.expectEqualSlices(u8, &.{ 7, 7, 7 }, &random);
-
-    fakes.handlers[index.localtime_r] = struct {
-        fn local(arguments: *const fakes.Arguments) u64 {
-            fakes.pointer(macos.Tm, arguments[1]).offset_seconds = 36_000;
-            return arguments[1];
-        }
-    }.local;
-    try testing.expectEqual(@as(i32, 600), macos.local_offset_minutes(&imports, 0));
-    fakes.handlers[index.localtime_r] = null;
-    try testing.expectEqual(@as(i32, 0), macos.local_offset_minutes(&imports, 0));
 }
 
 //

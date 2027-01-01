@@ -180,7 +180,7 @@ Executables have no debug info, no symbols for compiled functions or runtime fun
 | Relocated at load time | no | no | yes: the runtime adds the slide to every slot in the relocation table | same | no: no base relocations |
 | Code signing | none | none | ad-hoc, linker-signed, SHA-256 per 4 KiB page, identifier `jsn-executable` | same, and required to run | none, checksum 0 |
 | Main stack | the kernel's, 8 MiB by default (`ulimit -s`) | same | dyld's default, 8 MiB (`LC_MAIN` stack size 0) | same | 16 MiB reserved, 4 KiB committed, grown by the guard page |
-| Local time zone | UTC | UTC | the machine's, through `localtime_r` | same | the machine's, through `SystemTimeToTzSpecificLocalTime` |
+| Local time zone | `TZ`, then `/etc/localtime` | same | same | same | `GetDynamicTimeZoneInformation` |
 | Hello size | 6.69 MB | 6.23 MB | 6.85 MB | 6.41 MB | 6.70 MB |
 
 ### Linux

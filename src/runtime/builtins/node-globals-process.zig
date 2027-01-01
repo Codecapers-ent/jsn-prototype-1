@@ -18,6 +18,7 @@ const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
+const host_time_zone = @import("host-time-zone.zig");
 const inspect = @import("../inspect.zig");
 const ipc_channel = @import("node-ipc-channel.zig");
 const node_commonjs = @import("node-commonjs.zig");
@@ -1853,6 +1854,7 @@ pub fn environment_set(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     var value = try text_bytes(rt, value_text);
     defer value.deinit(runtime_state.system_allocator(rt));
     if (node_process.is_environment_name(name.items)) {
+        host_time_zone.environment_changes(rt, name.items, value.items);
         _ = platform_module.set_environment(&rt.platform, name.items, value.items);
     }
     return value_module.true_value;
@@ -1899,6 +1901,7 @@ pub fn environment_delete(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     var name = try text_bytes(rt, key);
     defer name.deinit(runtime_state.system_allocator(rt));
     if (node_process.is_environment_name(name.items)) {
+        host_time_zone.environment_changes(rt, name.items, null);
         _ = platform_module.set_environment(&rt.platform, name.items, null);
     }
     return value_module.true_value;
@@ -2000,6 +2003,7 @@ pub fn environment_define(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     var value_bytes = try text_bytes(rt, value_text);
     defer value_bytes.deinit(runtime_state.system_allocator(rt));
     if (node_process.is_environment_name(name.items)) {
+        host_time_zone.environment_changes(rt, name.items, value_bytes.items);
         _ = platform_module.set_environment(&rt.platform, name.items, value_bytes.items);
     }
     return value_module.true_value;
@@ -2944,6 +2948,7 @@ pub fn process_load_env_file(rt: *Runtime, call: *const NativeCall) Thrown!Value
         if (environment_is_set(rt, entry.key)) {
             continue;
         }
+        host_time_zone.environment_changes(rt, entry.key, entry.value);
         _ = platform_module.set_environment(&rt.platform, entry.key, entry.value);
     }
     return node_shared.finish_construct(made, undefined_value);
@@ -4099,8 +4104,8 @@ pub fn diagnostic_filename(rt: *Runtime, state: Value, out: *std.ArrayList(u8)) 
     const sequence = value_module.to_number_unchecked(sequence_value) + 1;
     node_shared.state_set(rt, state, "reportSequence", value_module.from_number(sequence));
     const now_ms: i64 = @intCast(platform_module.wall_clock_nanoseconds(&rt.platform) / std.time.ns_per_ms);
-    const offset = platform_module.local_offset_minutes(&rt.platform, now_ms);
-    const local_seconds = @divFloor(now_ms, 1000) + @as(i64, offset) * 60;
+    const offset = host_time_zone.offset_at(rt, @floatFromInt(now_ms));
+    const local_seconds = @divFloor(now_ms + @as(i64, @intFromFloat(offset)), 1000);
     const epoch_seconds: std.time.epoch.EpochSeconds = .{ .secs = @intCast(@max(local_seconds, 0)) };
     const day = epoch_seconds.getEpochDay();
     const year_day = day.calculateYearDay();

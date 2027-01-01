@@ -101,9 +101,71 @@ pub const GetFileTimeFunction = *const fn (*u64) callconv(windows_call) void;
 pub const SleepFunction = *const fn (u32) callconv(windows_call) void;
 
 //
-// The signature of SystemTimeToTzSpecificLocalTime, called with the current time zone (null).
+// The DYNAMIC_TIME_ZONE_INFORMATION structure: the machine's time zone. `bias` is the minutes to
+// add to local standard time to get UTC, and `key_name` the zone's name in the registry, which is
+// the same in every language Windows speaks.
 //
-pub const ToLocalTimeFunction = *const fn (?*anyopaque, *const SystemTime, *SystemTime) callconv(windows_call) i32;
+pub const DynamicTimeZoneInformation = extern struct {
+    bias: i32,
+    standard_name: [32]u16,
+    standard_date: SystemTime,
+    standard_bias: i32,
+    daylight_name: [32]u16,
+    daylight_date: SystemTime,
+    daylight_bias: i32,
+    key_name: [128]u16,
+    daylight_disabled: u8,
+};
+
+//
+// The TZI value of a time zone's registry key (REG_TZI_FORMAT).
+//
+pub const RegistryTimeZone = extern struct {
+    bias: i32,
+    standard_bias: i32,
+    daylight_bias: i32,
+    standard_date: SystemTime,
+    daylight_date: SystemTime,
+};
+
+//
+// The signature of GetDynamicTimeZoneInformation, and the answer it gives when it fails.
+//
+pub const GetDynamicTimeZoneFunction = *const fn (*DynamicTimeZoneInformation) callconv(windows_call) u32;
+pub const time_zone_id_invalid: u32 = 0xFFFF_FFFF;
+
+//
+// The signatures of GetUserGeoID and GetGeoInfoW, with the class of a nation and the type of an
+// ISO 3166 two-letter code.
+//
+pub const GetUserGeoIdFunction = *const fn (u32) callconv(windows_call) i32;
+pub const GetGeoInfoFunction = *const fn (i32, u32, [*]u16, i32, u16) callconv(windows_call) i32;
+pub const geoclass_nation: u32 = 16;
+pub const geo_iso2: u32 = 4;
+
+//
+// The signatures of the registry functions the search for a time zone by its name uses.
+//
+pub const RegOpenKeyFunction = *const fn (u64, [*:0]const u16, u32, u32, *u64) callconv(windows_call) i32;
+pub const RegQueryInfoKeyFunction = *const fn (
+    u64,
+    ?[*]u16,
+    ?*u32,
+    ?*u32,
+    ?*u32,
+    ?*u32,
+    ?*u32,
+    ?*u32,
+    ?*u32,
+    ?*u32,
+    ?*u32,
+    ?*u64,
+) callconv(windows_call) i32;
+pub const RegEnumKeyFunction = *const fn (u64, u32, [*]u16, *u32, ?*u32, ?[*]u16, ?*u32, ?*u64) callconv(windows_call) i32;
+pub const RegQueryValueFunction = *const fn (u64, [*:0]const u16, ?*u32, *u32, [*]u8, *u32) callconv(windows_call) i32;
+pub const RegCloseKeyFunction = *const fn (u64) callconv(windows_call) i32;
+pub const key_read: u32 = 0x20019;
+pub const registry_value_string: u32 = 1;
 
 //
 // The signature of GetCurrentDirectoryW.
@@ -259,85 +321,120 @@ pub fn fill_random(imports: [*]const u64, buffer: []u8) void {
 }
 
 //
-// Returns the offset of local time from UTC in minutes at a moment in milliseconds since the
-// epoch, by converting that moment's UTC SYSTEMTIME with SystemTimeToTzSpecificLocalTime, which
-// applies the daylight saving rules of the moment's year.
+// The machine's time zone, as ICU's uprv_detectWindowsTimeZone reads it before it looks the zone
+// up in its own table: the name Windows gives the zone, or the ID of a zone with no daylight
+// saving time when the user has turned that off. `offset_seconds` is the zone's standard offset
+// east of UTC. The text is in the caller's buffer.
 //
-pub fn local_offset_minutes(imports: [*]const u64, epoch_milliseconds: i64) i32 {
-    const function = imported(ToLocalTimeFunction, imports, windows_index.SystemTimeToTzSpecificLocalTime);
-    const utc = system_time_from_epoch_milliseconds(epoch_milliseconds);
-    var local: SystemTime = std.mem.zeroes(SystemTime);
-    if (function(null, &utc, &local) == 0) {
-        return 0;
+pub const MachineTimeZone = struct {
+    name: union(enum) { windows: []const u8, id: []const u8, unknown },
+    offset_seconds: i32,
+};
+
+pub fn machine_time_zone(imports: [*]const u64, buffer: []u8) MachineTimeZone {
+    const function = imported(GetDynamicTimeZoneFunction, imports, windows_index.GetDynamicTimeZoneInformation);
+    var information = std.mem.zeroes(DynamicTimeZoneInformation);
+    if (function(&information) == time_zone_id_invalid) {
+        return .{ .name = .unknown, .offset_seconds = 0 };
     }
-    const difference = epoch_minutes_of(&local) - epoch_minutes_of(&utc);
-    assert(@abs(difference) < 24 * 60);
-    return @intCast(difference);
+    const offset_seconds = -information.bias * 60;
+    const no_date = std.mem.zeroes(SystemTime);
+    const named = information.key_name[0] != 0;
+    const dated = !std.meta.eql(information.standard_date, no_date);
+    if (information.daylight_disabled != 0 and
+        std.meta.eql(information.standard_date, information.daylight_date) and named != dated)
+    {
+        if (information.bias == 0) {
+            return .{ .name = .{ .id = "Etc/UTC" }, .offset_seconds = 0 };
+        }
+        // A zone of the Etc area has whole hours, with the sign Windows' bias has.
+        if (@rem(information.bias, 60) == 0) {
+            const hours = @divExact(information.bias, 60);
+            const sign: u8 = if (hours < 0) '-' else '+';
+            const id = std.fmt.bufPrint(buffer, "Etc/GMT{c}{d}", .{ sign, @abs(hours) }) catch unreachable;
+            return .{ .name = .{ .id = id }, .offset_seconds = offset_seconds };
+        }
+    }
+    var subkey: [256]u16 = undefined;
+    const wide = if (named)
+        until_zero(&information.key_name)
+    else
+        time_zone_subkey(imports, &information, &subkey) orelse return .{ .name = .unknown, .offset_seconds = offset_seconds };
+    const name = wide_to_wtf8(wide, buffer) orelse return .{ .name = .unknown, .offset_seconds = offset_seconds };
+    return .{ .name = .{ .windows = name }, .offset_seconds = offset_seconds };
+}
+
+fn until_zero(wide: []const u16) []const u16 {
+    return wide[0 .. std.mem.indexOfScalar(u16, wide, 0) orelse wide.len];
 }
 
 //
-// Converts milliseconds since the epoch to a UTC SYSTEMTIME, with the civil-from-days algorithm
-// of the proleptic Gregorian calendar. Years before 1601 are clamped to 1601, the first year
-// SYSTEMTIME conversion accepts.
+// The registry key of a time zone whose key name a remote desktop client did not send: the key
+// whose standard name, bias and dates are the ones it did send.
 //
-pub fn system_time_from_epoch_milliseconds(epoch_milliseconds: i64) SystemTime {
-    const days = @divFloor(epoch_milliseconds, std.time.ms_per_day);
-    const day_milliseconds: i64 = epoch_milliseconds - days * std.time.ms_per_day;
-    const shifted = days + 719_468;
-    const era = @divFloor(shifted, 146_097);
-    const day_of_era = shifted - era * 146_097;
-    const year_of_era = @divFloor(
-        day_of_era - @divFloor(day_of_era, 1460) + @divFloor(day_of_era, 36_524) - @divFloor(day_of_era, 146_096),
-        365,
-    );
-    const day_of_year = day_of_era - (365 * year_of_era + @divFloor(year_of_era, 4) - @divFloor(year_of_era, 100));
-    const month_index = @divFloor(5 * day_of_year + 2, 153);
-    const day = day_of_year - @divFloor(153 * month_index + 2, 5) + 1;
-    var month = month_index + 3;
-    var year = year_of_era + era * 400;
-    if (month > 12) {
-        month -= 12;
+fn time_zone_subkey(imports: [*]const u64, information: *const DynamicTimeZoneInformation, subkey: *[256]u16) ?[]const u16 {
+    const open = imported(RegOpenKeyFunction, imports, windows_index.RegOpenKeyExW);
+    const close = imported(RegCloseKeyFunction, imports, windows_index.RegCloseKey);
+    const query = imported(RegQueryValueFunction, imports, windows_index.RegQueryValueExW);
+    const query_info = imported(RegQueryInfoKeyFunction, imports, windows_index.RegQueryInfoKeyW);
+    const enumerate = imported(RegEnumKeyFunction, imports, windows_index.RegEnumKeyExW);
+    const path = std.unicode.utf8ToUtf16LeStringLiteral("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones");
+    var all: u64 = 0;
+    if (open(hkey_local_machine, path, 0, key_read, &all) != 0) {
+        return null;
     }
-    if (month <= 2) {
-        year += 1;
+    defer _ = close(all);
+    var count: u32 = 0;
+    if (query_info(all, null, null, null, &count, null, null, null, null, null, null, null) != 0) {
+        return null;
     }
-    year = std.math.clamp(year, 1601, 30827);
-    assert(day >= 1);
-    assert(day <= 31);
-    return .{
-        .year = @intCast(year),
-        .month = @intCast(month),
-        .weekday = 0,
-        .day = @intCast(day),
-        .hour = @intCast(@divFloor(day_milliseconds, std.time.ms_per_hour)),
-        .minute = @intCast(@mod(@divFloor(day_milliseconds, std.time.ms_per_min), 60)),
-        .second = @intCast(@mod(@divFloor(day_milliseconds, std.time.ms_per_s), 60)),
-        .milliseconds = @intCast(@mod(day_milliseconds, std.time.ms_per_s)),
-    };
+    for (0..count) |position| {
+        var length: u32 = subkey.len;
+        if (enumerate(all, @intCast(position), subkey, &length, null, null, null, null) != 0) {
+            return null;
+        }
+        var key: u64 = 0;
+        if (open(all, @ptrCast(subkey), 0, key_read, &key) != 0) {
+            return null;
+        }
+        defer _ = close(key);
+        var standard_name = std.mem.zeroes([256]u16);
+        var value_type: u32 = 0;
+        var size: u32 = @sizeOf(@TypeOf(standard_name));
+        if (query(key, std.unicode.utf8ToUtf16LeStringLiteral("Std"), null, &value_type, @ptrCast(&standard_name), &size) != 0 or
+            value_type != registry_value_string)
+        {
+            return null;
+        }
+        if (!std.mem.eql(u16, until_zero(&standard_name), until_zero(&information.standard_name))) {
+            continue;
+        }
+        var zone = std.mem.zeroes(RegistryTimeZone);
+        size = @sizeOf(RegistryTimeZone);
+        if (query(key, std.unicode.utf8ToUtf16LeStringLiteral("TZI"), null, &value_type, @ptrCast(&zone), &size) == 0 and
+            zone.bias == information.bias and
+            std.meta.eql(zone.standard_date, information.standard_date) and
+            std.meta.eql(zone.daylight_date, information.daylight_date))
+        {
+            return until_zero(subkey);
+        }
+    }
+    // As ICU's search leaves it: with no match, the name stays the empty one it was given.
+    return &.{};
 }
 
 //
-// Returns the minutes since the epoch of a SYSTEMTIME, with the days-from-civil algorithm, so two
-// SYSTEMTIMEs can be subtracted.
+// The two-letter code of the nation the user chose in Windows' settings, or null when there is
+// none.
 //
-pub fn epoch_minutes_of(time: *const SystemTime) i64 {
-    assert(time.month >= 1);
-    assert(time.month <= 12);
-    var year: i64 = time.year;
-    const month: i64 = time.month;
-    if (month <= 2) {
-        year -= 1;
+pub fn user_region(imports: [*]const u64) ?[2]u8 {
+    const user_geo_id = imported(GetUserGeoIdFunction, imports, windows_index.GetUserGeoID);
+    const geo_info = imported(GetGeoInfoFunction, imports, windows_index.GetGeoInfoW);
+    var wide = std.mem.zeroes([3]u16);
+    if (geo_info(user_geo_id(geoclass_nation), geo_iso2, &wide, wide.len, 0) == 0) {
+        return null;
     }
-    const era = @divFloor(year, 400);
-    const year_of_era = year - era * 400;
-    var month_from_march = month - 3;
-    if (month <= 2) {
-        month_from_march = month + 9;
-    }
-    const day_of_year = @divFloor(153 * month_from_march + 2, 5) + time.day - 1;
-    const day_of_era = year_of_era * 365 + @divFloor(year_of_era, 4) - @divFloor(year_of_era, 100) + day_of_year;
-    const days = era * 146_097 + day_of_era - 719_468;
-    return days * 24 * 60 + @as(i64, time.hour) * 60 + time.minute;
+    return .{ @truncate(wide[0]), @truncate(wide[1]) };
 }
 
 //

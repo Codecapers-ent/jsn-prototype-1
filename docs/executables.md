@@ -123,7 +123,7 @@ On aarch64 the segments are laid out on 64 KiB pages, the largest page size aarc
 
 The runtime reaches Linux with raw system calls only, because the executable links no C library: `syscall` on x86-64 and `svc #0` on aarch64, in `platform-linux.zig`. The calls it makes include `read`, `write`, `mmap`, `munmap`, `mprotect`, `exit_group`, `clock_gettime`, `nanosleep`, `getrandom`, `getcwd`, `getpid`, `readlinkat`, `getppid`, the user and group id calls, `chdir`, `umask`, `kill`, `getrusage`, `ioctl` and `rt_sigaction`, with each processor's numbers from the kernel's tables. The signal handler `rt_sigaction` installs needs a restorer on x86-64, a few instructions that make the `rt_sigreturn` call; on aarch64 the kernel supplies its own.
 
-A Linux executable runs in UTC: `local_offset_minutes` returns 0, so `Date`'s local time functions give UTC times.
+Linux has no call for the machine's time zone. The runtime reads `TZ` and `/etc/localtime` itself, as [intl.md](intl.md#the-machines-time-zone) explains.
 
 ## macOS: Mach-O and the code signature
 
@@ -167,9 +167,9 @@ An executable compiled and run on the same Mac runs as it is. One that is downlo
 
 macOS has no stable system call interface, so the runtime calls libSystem functions through the `__got`, whose address the stub passes as the imports table. `platform-macos.zig` calls them with the C convention. The table, in order:
 
-`write`, `mmap`, `munmap`, `mprotect`, `exit`, `clock_gettime`, `nanosleep`, `getentropy`, `localtime_r`, `getcwd`, `getpid`, and the functions the `os` and `process` support added, ending with `read`, `getppid`, the user and group id functions, `chdir`, `umask`, `kill`, `getrusage`, `isatty`, `setenv`, `unsetenv`, `_NSGetExecutablePath`, `_NSGetEnviron`, `realpath` and `sigaction`. The full list in order is `macos_imports` in `platform.zig`, mirrored in `os-imports.zig`.
+`write`, `mmap`, `munmap`, `mprotect`, `exit`, `clock_gettime`, `nanosleep`, `getentropy`, `sysconf`, `getcwd`, `getpid`, and the functions the `os` and `process` support added, ending with `read`, `getppid`, the user and group id functions, `chdir`, `umask`, `kill`, `getrusage`, `isatty`, `setenv`, `unsetenv`, `_NSGetExecutablePath`, `_NSGetEnviron`, `realpath` and `sigaction`. The full list in order is `macos_imports` in `platform.zig`, mirrored in `os-imports.zig`.
 
-`mprotect` makes the guard pages below each coroutine's stack. Local time comes from `localtime_r`'s `tm_gmtoff`, so `Date` follows the machine's time zone. The live environment is read through `_NSGetEnviron` each time, because `setenv` can move the environment table dyld passed.
+`mprotect` makes the guard pages below each coroutine's stack. The machine's time zone comes from `TZ` and `/etc/localtime`, as on Linux. The live environment is read through `_NSGetEnviron` each time, because `setenv` can move the environment table dyld passed.
 
 ## Windows: PE
 
@@ -186,11 +186,11 @@ The import data sits at the start of the data segment: the import directory, one
 
 `platform-windows.zig` calls the functions with the Microsoft x64 convention. The table, in order:
 
-- From kernel32.dll: `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `VirtualFree`, `VirtualProtect`, `ExitProcess`, `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetSystemTimePreciseAsFileTime`, `Sleep`, `GetTimeZoneInformation`, `SystemTimeToTzSpecificLocalTime`, `GetCurrentDirectoryW`, `GetCurrentProcessId`, and in the second kernel32 run the functions the `os` and `process` support added, ending with `GetCommandLineW`, `GetEnvironmentStringsW`, `FreeEnvironmentStringsW`, `GetModuleFileNameW`, `SetEnvironmentVariableW`, `SetCurrentDirectoryW`, `TerminateProcess`, `GetProcessTimes`, `K32GetProcessMemoryInfo`, `ReadFile`, `GetConsoleMode`, `SetConsoleCtrlHandler` and `GetExitCodeProcess`.
+- From kernel32.dll: `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `VirtualFree`, `VirtualProtect`, `ExitProcess`, `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetSystemTimePreciseAsFileTime`, `Sleep`, `GetDynamicTimeZoneInformation`, `GetUserGeoID`, `GetCurrentDirectoryW`, `GetCurrentProcessId`, and in the second kernel32 run the functions the `os` and `process` support added, ending with `GetCommandLineW`, `GetEnvironmentStringsW`, `FreeEnvironmentStringsW`, `GetModuleFileNameW`, `SetEnvironmentVariableW`, `SetCurrentDirectoryW`, `TerminateProcess`, `GetProcessTimes`, `K32GetProcessMemoryInfo`, `ReadFile`, `GetConsoleMode`, `SetConsoleCtrlHandler` and `GetExitCodeProcess`.
 - From bcryptprimitives.dll: `ProcessPrng`, the random source Windows 10 and later document for user-mode programs.
 - From advapi32.dll, ntdll.dll and iphlpapi.dll: the user name, registry, version, system information, process information and adapter functions. The full list in order is `windows_imports` in `platform.zig`, mirrored in `os-imports.zig`.
 
-`VirtualProtect` makes the guard pages below each coroutine's stack. The local time offset converts the moment's UTC time with `SystemTimeToTzSpecificLocalTime`, which applies the daylight saving rules of that year, and compares the two. Years before 1601 are clamped to 1601, the first year the conversion accepts.
+`VirtualProtect` makes the guard pages below each coroutine's stack. `GetDynamicTimeZoneInformation` names the machine's time zone, and the registry functions of advapi32.dll find the name when it is missing, as [intl.md](intl.md#the-machines-time-zone) explains.
 
 ## The platform interface
 
@@ -206,7 +206,7 @@ The import data sits at the start of the data segment: the import directory, one
 | `wall_clock_nanoseconds` | `Date.now` |
 | `sleep_nanoseconds` | the event loop waiting for its next timer |
 | `fill_random` | seeding `Math.random` and symbols' hash codes |
-| `local_offset_minutes` | `Date`'s local time |
+| `machine_time_zone`, `user_region` | the machine's time zone and the user's nation on Windows, for local time |
 | `current_directory` | the current directory, for `path.resolve` in the built-in Node.js modules |
 | `argument_count`, `argument_at` | the program's arguments, for `process.argv` |
 | `environment_count`, `environment_at`, `environment_each`, `environment_variable`, `set_environment` | the environment, for `process.env` |

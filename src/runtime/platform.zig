@@ -1286,7 +1286,7 @@ pub const macos_index = struct {
     pub const clock_gettime: u32 = 5;
     pub const nanosleep: u32 = 6;
     pub const getentropy: u32 = 7;
-    pub const localtime_r: u32 = 8;
+    pub const sysconf: u32 = 8;
     pub const getcwd: u32 = 9;
     pub const getpid: u32 = 10;
     pub const getenv: u32 = 11;
@@ -1406,7 +1406,6 @@ pub const macos_index = struct {
     pub const getpwnam: u32 = 119;
     pub const getgrnam: u32 = 120;
     pub const getrlimit: u32 = 121;
-    pub const sysconf: u32 = 122;
 };
 
 //
@@ -1447,7 +1446,7 @@ pub const macos_imports = [_]ImportedFunction{
     },
     .{
         .library = libsystem_path,
-        .name = "localtime_r",
+        .name = "sysconf",
     },
     .{
         .library = libsystem_path,
@@ -1899,10 +1898,6 @@ pub const macos_imports = [_]ImportedFunction{
         .library = libsystem_path,
         .name = "getrlimit",
     },
-    .{
-        .library = libsystem_path,
-        .name = "sysconf",
-    },
 };
 
 //
@@ -1920,8 +1915,8 @@ pub const windows_index = struct {
     pub const QueryPerformanceFrequency: u32 = 7;
     pub const GetSystemTimePreciseAsFileTime: u32 = 8;
     pub const Sleep: u32 = 9;
-    pub const GetTimeZoneInformation: u32 = 10;
-    pub const SystemTimeToTzSpecificLocalTime: u32 = 11;
+    pub const GetDynamicTimeZoneInformation: u32 = 10;
+    pub const GetUserGeoID: u32 = 11;
     pub const GetCurrentDirectoryW: u32 = 12;
     pub const GetCurrentProcessId: u32 = 13;
     pub const ProcessPrng: u32 = 14;
@@ -2014,6 +2009,12 @@ pub const windows_index = struct {
     pub const if_nametoindex: u32 = 101;
     pub const CreateNamedPipeW: u32 = 102;
     pub const GetStartupInfoW: u32 = 103;
+    pub const GetGeoInfoW: u32 = 104;
+    pub const RegOpenKeyExW: u32 = 105;
+    pub const RegQueryInfoKeyW: u32 = 106;
+    pub const RegEnumKeyExW: u32 = 107;
+    pub const RegQueryValueExW: u32 = 108;
+    pub const RegCloseKey: u32 = 109;
 };
 
 //
@@ -2063,11 +2064,11 @@ pub const windows_imports = [_]ImportedFunction{
     },
     .{
         .library = "kernel32.dll",
-        .name = "GetTimeZoneInformation",
+        .name = "GetDynamicTimeZoneInformation",
     },
     .{
         .library = "kernel32.dll",
-        .name = "SystemTimeToTzSpecificLocalTime",
+        .name = "GetUserGeoID",
     },
     .{
         .library = "kernel32.dll",
@@ -2436,11 +2437,35 @@ pub const windows_imports = [_]ImportedFunction{
         .library = "kernel32.dll",
         .name = "GetStartupInfoW",
     },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetGeoInfoW",
+    },
+    .{
+        .library = "advapi32.dll",
+        .name = "RegOpenKeyExW",
+    },
+    .{
+        .library = "advapi32.dll",
+        .name = "RegQueryInfoKeyW",
+    },
+    .{
+        .library = "advapi32.dll",
+        .name = "RegEnumKeyExW",
+    },
+    .{
+        .library = "advapi32.dll",
+        .name = "RegQueryValueExW",
+    },
+    .{
+        .library = "advapi32.dll",
+        .name = "RegCloseKey",
+    },
 };
 
 comptime {
-    assert(macos_imports.len == macos_index.sysconf + 1);
-    assert(windows_imports.len == windows_index.GetStartupInfoW + 1);
+    assert(macos_imports.len == macos_index.getrlimit + 1);
+    assert(windows_imports.len == windows_index.RegCloseKey + 1);
 }
 
 //
@@ -2710,6 +2735,23 @@ pub fn wall_clock_nanoseconds(platform: *const Platform) u64 {
 }
 
 //
+// The machine's time zone as Windows has it, for the machine's local time. Windows only: Linux
+// and macOS name the zone in TZ and files.
+//
+pub fn machine_time_zone(platform: *const Platform, buffer: []u8) platform_windows.MachineTimeZone {
+    assert(platform.os == .windows);
+    return platform_windows.machine_time_zone(platform.imports, buffer);
+}
+
+//
+// The two-letter code of the user's nation in Windows' settings, or null. Windows only.
+//
+pub fn user_region(platform: *const Platform) ?[2]u8 {
+    assert(platform.os == .windows);
+    return platform_windows.user_region(platform.imports);
+}
+
+//
 // Sleeps for at least `nanoseconds`, so the event loop waits for its next timer without spinning.
 //
 pub fn sleep_nanoseconds(platform: *const Platform, nanoseconds: u64) void {
@@ -2741,24 +2783,6 @@ pub fn fill_random(platform: *const Platform, buffer: []u8) void {
         },
         .windows => {
             platform_windows.fill_random(platform.imports, buffer);
-        },
-    }
-}
-
-//
-// Returns the offset of local time from UTC, in minutes east of Greenwich, at a moment given in
-// milliseconds since the epoch, for Date's local time functions. Linux executables run in UTC.
-//
-pub fn local_offset_minutes(platform: *const Platform, epoch_milliseconds: i64) i32 {
-    switch (platform.os) {
-        .linux => {
-            return 0;
-        },
-        .macos => {
-            return platform_macos.local_offset_minutes(platform.imports, epoch_milliseconds);
-        },
-        .windows => {
-            return platform_windows.local_offset_minutes(platform.imports, epoch_milliseconds);
         },
     }
 }

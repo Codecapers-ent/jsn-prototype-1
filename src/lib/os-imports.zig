@@ -88,7 +88,7 @@ pub const macos_imports = [_]ImportedFunction{
     },
     .{
         .library = libsystem_path,
-        .name = "localtime_r",
+        .name = "sysconf",
     },
     .{
         .library = libsystem_path,
@@ -540,10 +540,6 @@ pub const macos_imports = [_]ImportedFunction{
         .library = libsystem_path,
         .name = "getrlimit",
     },
-    .{
-        .library = libsystem_path,
-        .name = "sysconf",
-    },
 };
 
 //
@@ -592,11 +588,11 @@ pub const windows_imports = [_]ImportedFunction{
     },
     .{
         .library = "kernel32.dll",
-        .name = "GetTimeZoneInformation",
+        .name = "GetDynamicTimeZoneInformation",
     },
     .{
         .library = "kernel32.dll",
-        .name = "SystemTimeToTzSpecificLocalTime",
+        .name = "GetUserGeoID",
     },
     .{
         .library = "kernel32.dll",
@@ -965,6 +961,30 @@ pub const windows_imports = [_]ImportedFunction{
         .library = "kernel32.dll",
         .name = "GetStartupInfoW",
     },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetGeoInfoW",
+    },
+    .{
+        .library = "advapi32.dll",
+        .name = "RegOpenKeyExW",
+    },
+    .{
+        .library = "advapi32.dll",
+        .name = "RegQueryInfoKeyW",
+    },
+    .{
+        .library = "advapi32.dll",
+        .name = "RegEnumKeyExW",
+    },
+    .{
+        .library = "advapi32.dll",
+        .name = "RegQueryValueExW",
+    },
+    .{
+        .library = "advapi32.dll",
+        .name = "RegCloseKey",
+    },
 };
 
 //
@@ -998,8 +1018,8 @@ pub fn group_libraries(comptime imports: []const ImportedFunction) []const Impor
 }
 
 comptime {
-    assert(windows_libraries.len == 12);
-    assert(windows_libraries[11].first + windows_libraries[11].count == windows_imports.len);
+    assert(windows_libraries.len == 13);
+    assert(windows_libraries[12].first + windows_libraries[12].count == windows_imports.len);
 }
 
 test {

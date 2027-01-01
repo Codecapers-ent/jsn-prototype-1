@@ -622,6 +622,15 @@ pub fn free_program(gpa: Allocator, program: *engine.Program) void {
 }
 
 //
+// The engine's match_at, whose StackOverflow is the RangeError V8 throws for it.
+//
+fn match_at(rt: *Runtime, program: *engine.Program, units: []const u16, position: usize, captures: []i64) Thrown!bool {
+    return engine.match_at(program, units, position, captures) catch {
+        return errors.throw_range_error(rt, "Maximum call stack size exceeded");
+    };
+}
+
+//
 // Returns the RegExp object `this` is, or throws TypeError naming the method.
 //
 pub fn this_regexp(rt: *Runtime, this: Value, name: []const u8) Thrown!*object_layout.RegExpObject {
@@ -697,7 +706,7 @@ pub fn builtin_exec(rt: *Runtime, regexp: Value, input: Value) Thrown!Value {
             }
             return null_value;
         }
-        if (engine.match_at(&program, units, last_index, captures)) {
+        if (try match_at(rt, &program, units, last_index, captures)) {
             break;
         }
         if (flags.sticky) {
@@ -1216,7 +1225,7 @@ pub fn split_plain(rt: *Runtime, source: Value, flags: Value, input: Value, limi
     defer gpa.free(captures);
     const unicode = program.flags.unicode or program.flags.unicode_sets;
     if (units.len == 0) {
-        if (!engine.match_at(&program, units, 0, captures)) {
+        if (!try match_at(rt, &program, units, 0, captures)) {
             array.append(rt, result, input);
         } else {
             regexp_legacy.record_match(rt, input, captures, program.capture_count);
@@ -1227,7 +1236,7 @@ pub fn split_plain(rt: *Runtime, source: Value, flags: Value, input: Value, limi
     var position: usize = 0;
     var count: u32 = 0;
     while (position < units.len) {
-        if (!engine.match_at(&program, units, position, captures)) {
+        if (!try match_at(rt, &program, units, position, captures)) {
             position = advance_string_index(units, position, unicode);
             continue;
         }

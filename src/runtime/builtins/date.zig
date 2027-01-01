@@ -2,13 +2,14 @@
 // Date (ECMA-262 2025 clause 21.4): the constructor, Date.now, Date.parse and Date.UTC, and the
 // prototype's getters, setters and string forms. A Date object is a wrapper object of class date
 // whose primitive is its time value, a number of milliseconds since 1970-01-01T00:00:00Z or NaN.
-// Local time comes from the platform's offset of local time from UTC (local_offset_milliseconds).
+// Local time comes from the machine's time zone, which host-time-zone.zig finds.
 //
 
 const std = @import("std");
 const conversions = @import("../conversions.zig");
 const date_format = @import("intl-date-format.zig");
 const date_time_format = @import("intl-date-time-format.zig");
+const host_time_zone = @import("host-time-zone.zig");
 const time_zone = @import("intl-time-zone.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
@@ -318,14 +319,12 @@ pub fn time_from_fields(values: [7]f64, count: usize) f64 {
 //
 
 //
-// The platform call Date's local time uses: the offset of local time from UTC at a time value, in
-// milliseconds. It asks platform.local_offset_minutes, which Linux answers with 0 (executables run
-// in UTC) and macOS and Windows answer from the system's time zone.
+// The offset of local time from UTC at a time value, in milliseconds, in the machine's time zone
+// (host-time-zone.zig).
 //
 pub fn local_offset_milliseconds(rt: *Runtime, time: f64) f64 {
     assert(std.math.isFinite(time));
-    const minutes = platform_module.local_offset_minutes(&rt.platform, @intFromFloat(time));
-    return @as(f64, @floatFromInt(minutes)) * ms_per_minute;
+    return host_time_zone.offset_at(rt, time);
 }
 
 //
@@ -336,14 +335,20 @@ pub fn local_time(rt: *Runtime, time: f64) f64 {
 }
 
 //
-// UTC(t): the time value of a local time, NaN when not finite.
+// UTC(t): the time value of a local time, NaN when not finite. A local time that a change of the
+// clocks skips or repeats takes the offset from before the change, as V8 asks ICU for it
+// (UCAL_TZ_LOCAL_FORMER). No two changes are less than a day apart.
 //
 pub fn utc_time(rt: *Runtime, local: f64) f64 {
     if (!std.math.isFinite(local) or @abs(local) > max_time + ms_per_day) {
         return nan;
     }
-    const guess = local - local_offset_milliseconds(rt, local);
-    return local - local_offset_milliseconds(rt, guess);
+    const former = local_offset_milliseconds(rt, local - ms_per_day);
+    const latter = local_offset_milliseconds(rt, local - former);
+    if (latter == former or local_offset_milliseconds(rt, local - latter) != latter) {
+        return local - former;
+    }
+    return local - latter;
 }
 
 //
@@ -473,7 +478,8 @@ pub fn get_timezone_offset(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (std.math.isNan(time)) {
         return value_module.from_number(nan);
     }
-    return value_module.from_number((time - local_time(rt, time)) / ms_per_minute);
+    // Whole minutes, as V8 gives them for an offset with seconds, and never -0.
+    return value_module.from_number(@trunc((time - local_time(rt, time)) / ms_per_minute) + 0);
 }
 
 //
@@ -629,7 +635,7 @@ pub fn format_time(rt: *Runtime, time: f64, form: Format) Value {
     if (std.math.isNan(time)) {
         return string.string_from_latin1(rt, "Invalid Date");
     }
-    var buffer: [128]u8 = undefined;
+    var buffer: [256]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
     var shown = time;
     var offset: f64 = 0;
@@ -675,27 +681,48 @@ pub fn format_time(rt: *Runtime, time: f64, form: Format) Value {
             }
             if (form != .date) {
                 writer.print("{d:0>2}:{d:0>2}:{d:0>2} ", .{ hours, minutes, seconds }) catch unreachable;
-                write_zone(&writer, offset);
+                write_zone(rt, &writer, offset, time);
             }
         },
     }
-    return string.string_from_latin1(rt, writer.buffered());
+    return string.string_from_wtf8(rt, writer.buffered());
 }
 
 //
-// Appends "GMT+hhmm" and, for UTC, the zone's name as V8 writes it.
+// Appends "GMT+hhmm" and the long name of the machine's zone in brackets, as V8 writes them.
 //
-fn write_zone(writer: *std.Io.Writer, offset: f64) void {
+fn write_zone(rt: *Runtime, writer: *std.Io.Writer, offset: f64, time: f64) void {
     const minutes: i64 = @intFromFloat(offset / ms_per_minute);
     var sign: u8 = '+';
-    if (minutes < 0) {
+    if (offset < 0) {
         sign = '-';
     }
     const magnitude = @abs(minutes);
-    writer.print("GMT{c}{d:0>2}{d:0>2}", .{ sign, magnitude / 60, magnitude % 60 }) catch unreachable;
-    if (minutes == 0) {
-        writer.writeAll(" (Coordinated Universal Time)") catch unreachable;
+    writer.print("GMT{c}{d:0>2}{d:0>2} (", .{ sign, magnitude / 60, magnitude % 60 }) catch unreachable;
+    const zone = host_time_zone.of(rt).zone;
+    const daylight = time_zone.offsets_at(zone, equivalent_time(time)).dst != 0;
+    time_zone.write_display_name(writer, zone, daylight, now(rt)) catch unreachable;
+    writer.writeByte(')') catch unreachable;
+}
+
+//
+// The time V8 asks about daylight saving time for when a date is before 1970 or after January
+// 2038: the same day and time in a year from 2008 to 2035 that starts on the same weekday and is
+// a leap year too or not (DateCache::EquivalentTime).
+//
+pub fn equivalent_time(time: f64) f64 {
+    if (time >= 0 and time <= std.math.maxInt(i32) * 1000.0) {
+        return time;
     }
+    const fields = fields_of(time);
+    const year: i64 = @intFromFloat(fields.values[field.year]);
+    const first_weekday = @mod(days_from_civil(year, 1, 1) + 4, 7);
+    const leap = @mod(year, 4) == 0 and (@mod(year, 100) != 0 or @mod(year, 400) == 0);
+    const recent_year = @as(i64, if (leap) 1956 else 1967) + @mod(first_weekday * 12, 28);
+    const equivalent_year = 2008 + @mod(recent_year + 3 * 28 - 2008, 28);
+    const month: i64 = @intFromFloat(fields.values[field.month]);
+    const days = days_from_civil(equivalent_year, month + 1, @intFromFloat(fields.values[field.date]));
+    return make_date(@floatFromInt(days), @mod(time, ms_per_day));
 }
 
 //
@@ -714,8 +741,7 @@ pub fn formatter(comptime form: Format) define.NativeBody {
 //
 // The body of toLocaleString, toLocaleDateString or toLocaleTimeString: an Intl.DateTimeFormat
 // made from the arguments (ToDateTimeOptions' required fields and defaults by form) formats the
-// time. Without a timeZone option the time shows in local time: the zone of the host's offset
-// at that time, or UTC when the offset is zero.
+// time. Without a timeZone option the time shows in the machine's time zone.
 //
 pub fn locale_formatter(comptime form: Format) define.NativeBody {
     const Body = struct {
@@ -735,10 +761,8 @@ pub fn locale_formatter(comptime form: Format) define.NativeBody {
                 else => .all,
             };
             const made = try date_time_format.create(rt, value_module.undefined_value, argument(call, 0), argument(call, 1), required, defaults);
-            const minutes = platform_module.local_offset_minutes(&rt.platform, @intFromFloat(time));
-            const local: time_zone.TimeZone = if (minutes == 0) time_zone.utc() else .{ .offset = minutes };
             var output: date_format.Output = undefined;
-            date_time_format.format_time_or_in(rt, made, time, local, &output);
+            date_time_format.format_time(rt, made, time, &output);
             return string.string_from_wtf8(rt, output.slice());
         }
     };

@@ -46,24 +46,6 @@ pub const Timespec = extern struct {
 };
 
 //
-// The struct tm localtime_r fills, as macOS lays it out: nine ints, then the offset from UTC in
-// seconds and the zone name.
-//
-pub const Tm = extern struct {
-    second: i32,
-    minute: i32,
-    hour: i32,
-    day: i32,
-    month: i32,
-    year: i32,
-    weekday: i32,
-    year_day: i32,
-    is_daylight_saving: i32,
-    offset_seconds: i64,
-    zone_name: ?[*:0]const u8,
-};
-
-//
 // The signature of write.
 //
 pub const WriteFunction = *const fn (i32, [*]const u8, u64) callconv(.c) i64;
@@ -112,11 +94,6 @@ pub const GetcwdFunction = *const fn ([*]u8, u64) callconv(.c) ?[*]u8;
 // The signature of getpid.
 //
 pub const GetpidFunction = *const fn () callconv(.c) i32;
-
-//
-// The signature of localtime_r.
-//
-pub const LocaltimeFunction = *const fn (*const i64, *Tm) callconv(.c) ?*Tm;
 
 //
 // Returns the function at an index of the imports table as a function pointer of type
@@ -217,22 +194,6 @@ pub fn fill_random(imports: [*]const u64, buffer: []u8) void {
     const function = imported(GetentropyFunction, imports, macos_index.getentropy);
     const result = function(buffer.ptr, buffer.len);
     assert(result == 0);
-}
-
-//
-// Returns the offset of local time from UTC in minutes at a moment in milliseconds since the
-// epoch, from localtime_r's tm_gmtoff.
-//
-pub fn local_offset_minutes(imports: [*]const u64, epoch_milliseconds: i64) i32 {
-    const function = imported(LocaltimeFunction, imports, macos_index.localtime_r);
-    const seconds: i64 = @divFloor(epoch_milliseconds, std.time.ms_per_s);
-    var broken_down: Tm = std.mem.zeroes(Tm);
-    const result = function(&seconds, &broken_down);
-    if (result == null) {
-        return 0;
-    }
-    assert(@abs(broken_down.offset_seconds) < 24 * 60 * 60);
-    return @intCast(@divTrunc(broken_down.offset_seconds, 60));
 }
 
 //

@@ -156,42 +156,120 @@ test "standard handles, writes, memory, clocks and randomness call through the i
 }
 
 //
-// Shifts the UTC SYSTEMTIME it is given by an hour and a half into the local one, or fails
-// when local_time_fails is set.
+// The time zone the fake GetDynamicTimeZoneInformation gives, and the registry's list of zones
+// the search by name reads: their key, their name in the machine's language and their bias.
 //
-var local_time_fails = false;
+var time_zone: platform_windows.DynamicTimeZoneInformation = undefined;
+var time_zone_fails = false;
+var region_length: u64 = 3;
 
-fn to_local_time(arguments: *const fakes.Arguments) u64 {
-    if (local_time_fails) {
-        return 0;
+const registry_zones = [_]struct { key: []const u8, name: []const u8, bias: i32 }{
+    .{ .key = "E. Australia Standard Time", .name = "Shared name", .bias = -600 },
+    .{ .key = "Tasmania Standard Time", .name = "Shared name", .bias = -601 },
+};
+
+fn get_time_zone(arguments: *const fakes.Arguments) u64 {
+    if (time_zone_fails) {
+        return platform_windows.time_zone_id_invalid;
     }
-    const utc = fakes.pointer(platform_windows.SystemTime, arguments[1]);
-    const local = fakes.pointer(platform_windows.SystemTime, arguments[2]);
-    local.* = utc.*;
-    local.hour += 1;
-    local.minute += 30;
+    fakes.pointer(platform_windows.DynamicTimeZoneInformation, arguments[0]).* = time_zone;
     return 1;
 }
 
-test "the local offset and SYSTEMTIME conversions" {
+fn get_geo_info(arguments: *const fakes.Arguments) u64 {
+    _ = fakes.store_wide(arguments[2], "AU");
+    return region_length;
+}
+
+fn reg_open_key(arguments: *const fakes.Arguments) u64 {
+    var buffer: [128]u8 = undefined;
+    const name = fakes.wide_text(arguments[1], &buffer);
+    for (registry_zones, 0..) |zone, position| {
+        if (std.mem.eql(u8, zone.key, name)) {
+            fakes.pointer(u64, arguments[4]).* = 101 + position;
+            return 0;
+        }
+    }
+    fakes.pointer(u64, arguments[4]).* = 100;
+    return 0;
+}
+
+fn reg_query_info_key(arguments: *const fakes.Arguments) u64 {
+    fakes.pointer(u32, arguments[4]).* = registry_zones.len;
+    return 0;
+}
+
+fn reg_enum_key(arguments: *const fakes.Arguments) u64 {
+    _ = fakes.store_wide(arguments[2], registry_zones[@as(u32, @truncate(arguments[1]))].key);
+    return 0;
+}
+
+fn reg_query_value(arguments: *const fakes.Arguments) u64 {
+    const zone = registry_zones[arguments[0] - 101];
+    var buffer: [8]u8 = undefined;
+    if (std.mem.eql(u8, fakes.wide_text(arguments[1], &buffer), "Std")) {
+        fakes.pointer(u32, arguments[3]).* = platform_windows.registry_value_string;
+        _ = fakes.store_wide(arguments[4], zone.name);
+    } else {
+        fakes.pointer(platform_windows.RegistryTimeZone, arguments[4]).bias = zone.bias;
+    }
+    return 0;
+}
+
+//
+// Puts ASCII text in a wide field of the time zone.
+//
+fn set_wide(field: []u16, text: []const u8) void {
+    @memset(field, 0);
+    for (text, 0..) |byte, position| {
+        field[position] = byte;
+    }
+}
+
+test "the machine's time zone" {
     var imports = windows_table();
-    fakes.handlers[index.SystemTimeToTzSpecificLocalTime] = to_local_time;
-    local_time_fails = false;
-    try testing.expectEqual(@as(i32, 90), platform_windows.local_offset_minutes(&imports, 0));
-    local_time_fails = true;
-    try testing.expectEqual(@as(i32, 0), platform_windows.local_offset_minutes(&imports, 0));
-    const leap = platform_windows.system_time_from_epoch_milliseconds(951_782_400_000 + 3_723_004);
-    try testing.expectEqual(@as(u16, 2000), leap.year);
-    try testing.expectEqual(@as(u16, 2), leap.month);
-    try testing.expectEqual(@as(u16, 29), leap.day);
-    try testing.expectEqual(@as(u16, 1), leap.hour);
-    try testing.expectEqual(@as(u16, 2), leap.minute);
-    try testing.expectEqual(@as(u16, 3), leap.second);
-    try testing.expectEqual(@as(u16, 4), leap.milliseconds);
-    const early = platform_windows.system_time_from_epoch_milliseconds(-20_000_000_000_000);
-    try testing.expectEqual(@as(u16, 1601), early.year);
-    const january = platform_windows.system_time_from_epoch_milliseconds(86_400_000 * 10);
-    try testing.expectEqual(@as(i64, 86_400 * 10 / 60), platform_windows.epoch_minutes_of(&january));
+    fakes.handlers[index.GetDynamicTimeZoneInformation] = get_time_zone;
+    fakes.handlers[index.GetGeoInfoW] = get_geo_info;
+    fakes.handlers[index.RegOpenKeyExW] = reg_open_key;
+    fakes.handlers[index.RegQueryInfoKeyW] = reg_query_info_key;
+    fakes.handlers[index.RegEnumKeyExW] = reg_enum_key;
+    fakes.handlers[index.RegQueryValueExW] = reg_query_value;
+    var buffer: [384]u8 = undefined;
+
+    time_zone = std.mem.zeroes(platform_windows.DynamicTimeZoneInformation);
+    time_zone.bias = -600;
+    set_wide(&time_zone.key_name, "E. Australia Standard Time");
+    time_zone_fails = false;
+    const named = platform_windows.machine_time_zone(&imports, &buffer);
+    try testing.expectEqualStrings("E. Australia Standard Time", named.name.windows);
+    try testing.expectEqual(@as(i32, 36_000), named.offset_seconds);
+
+    // Daylight saving time turned off gives a zone of the Etc area.
+    time_zone.daylight_disabled = 1;
+    try testing.expectEqualStrings("Etc/GMT-10", platform_windows.machine_time_zone(&imports, &buffer).name.id);
+    time_zone.bias = 180;
+    try testing.expectEqualStrings("Etc/GMT+3", platform_windows.machine_time_zone(&imports, &buffer).name.id);
+    time_zone.bias = 0;
+    try testing.expectEqualStrings("Etc/UTC", platform_windows.machine_time_zone(&imports, &buffer).name.id);
+    time_zone.bias = -570;
+    try testing.expectEqualStrings("E. Australia Standard Time", platform_windows.machine_time_zone(&imports, &buffer).name.windows);
+
+    // A remote desktop client that sent no key name: the registry's zone with the same name in
+    // the machine's language and the same bias.
+    time_zone = std.mem.zeroes(platform_windows.DynamicTimeZoneInformation);
+    time_zone.bias = -601;
+    set_wide(&time_zone.standard_name, "Shared name");
+    try testing.expectEqualStrings("Tasmania Standard Time", platform_windows.machine_time_zone(&imports, &buffer).name.windows);
+    set_wide(&time_zone.standard_name, "Another name");
+    try testing.expectEqualStrings("", platform_windows.machine_time_zone(&imports, &buffer).name.windows);
+
+    time_zone_fails = true;
+    try testing.expect(platform_windows.machine_time_zone(&imports, &buffer).name == .unknown);
+
+    region_length = 3;
+    try testing.expectEqualStrings("AU", &platform_windows.user_region(&imports).?);
+    region_length = 0;
+    try testing.expect(platform_windows.user_region(&imports) == null);
 }
 
 //

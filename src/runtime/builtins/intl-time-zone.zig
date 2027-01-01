@@ -20,11 +20,16 @@ const dst_check_range: f64 = 184.0 * ms_per_day;
 
 //
 // A time zone: one of the table's zones, or a fixed offset from UTC in minutes ("+05:30"). ICU
-// treats an offset of zero as the zone Etc/GMT, names and all.
+// treats an offset of zero as the zone Etc/GMT, names and all. The machine's own zone can also be
+// `fixed`: an offset in seconds with no transitions, whose names are the table's zone's when the
+// machine's ID names one, and the offset itself otherwise.
 //
 pub const TimeZone = union(enum) {
     zone: u16,
     offset: i32,
+    fixed: Fixed,
+
+    pub const Fixed = struct { zone: ?u16, seconds: i32 };
 
     //
     // The table's zone this time zone is, if any.
@@ -33,6 +38,7 @@ pub const TimeZone = union(enum) {
         return switch (zone) {
             .zone => |index| index,
             .offset => |minutes| if (minutes == 0) table.gmt_zone else null,
+            .fixed => |fixed| fixed.zone,
         };
     }
 };
@@ -148,6 +154,7 @@ fn two_digits(text: []const u8) ?i32 {
 //
 pub fn write_id(writer: *std.Io.Writer, zone: TimeZone) std.Io.Writer.Error!void {
     switch (zone) {
+        .fixed => |fixed| try writer.writeAll(id_of(fixed.zone.?)),
         .zone => |index| try writer.writeAll(id_of(index)),
         .offset => |minutes| {
             const magnitude: u32 = @abs(minutes);
@@ -172,6 +179,13 @@ pub fn supported_at(position: usize) []const u8 {
 }
 
 //
+// The table's zone Etc/GMT, whose names are Greenwich's.
+//
+pub fn greenwich() u16 {
+    return table.gmt_zone;
+}
+
+//
 // The zone UTC is.
 //
 pub fn utc() TimeZone {
@@ -188,6 +202,7 @@ pub fn utc() TimeZone {
 pub fn offsets_at(zone: TimeZone, time: f64) Offsets {
     return switch (zone) {
         .offset => |minutes| .{ .raw = @as(f64, @floatFromInt(minutes)) * 60000, .dst = 0 },
+        .fixed => |fixed| .{ .raw = @as(f64, @floatFromInt(fixed.seconds)) * ms_per_second, .dst = 0 },
         .zone => |index| zone_offsets(table.zones[index].data, time, false),
     };
 }
@@ -199,6 +214,7 @@ pub fn offsets_at(zone: TimeZone, time: f64) Offsets {
 pub fn offsets_at_local(zone: TimeZone, local_time: f64) Offsets {
     return switch (zone) {
         .offset => |minutes| .{ .raw = @as(f64, @floatFromInt(minutes)) * 60000, .dst = 0 },
+        .fixed => |fixed| .{ .raw = @as(f64, @floatFromInt(fixed.seconds)) * ms_per_second, .dst = 0 },
         .zone => |index| zone_offsets(table.zones[index].data, local_time, true),
     };
 }
@@ -816,6 +832,27 @@ pub fn write_name(writer: *std.Io.Writer, zone: TimeZone, style: NameStyle, time
 }
 
 //
+// Writes a time zone's long name of standard or daylight saving time as it is named now, or its
+// localized GMT offset when it has none, for Date.prototype.toString (TimeZone::getDisplayName
+// with LONG, which V8 calls).
+//
+pub fn write_display_name(writer: *std.Io.Writer, zone: TimeZone, daylight: bool, now: f64) std.Io.Writer.Error!void {
+    if (zone.zone_index()) |index| {
+        const name = display_name(index, if (daylight) .long_daylight else .long_standard, now);
+        if (name.len > 0) {
+            return writer.writeAll(name);
+        }
+    }
+    const offsets = offsets_at(zone, now);
+    var offset = offsets.raw;
+    if (daylight) {
+        // The saving of the zone's present rule, which half a year away holds when it does not now.
+        offset += @max(offsets.dst, offsets_at(zone, now + dst_check_range).dst);
+    }
+    try write_localized_gmt(writer, offset, false);
+}
+
+//
 // TimeZoneGenericNames' non-location name. Returns false when the zone has none.
 //
 fn write_generic(writer: *std.Io.Writer, index: u16, long: bool, time: f64, offsets: Offsets) std.Io.Writer.Error!bool {
@@ -889,11 +926,15 @@ fn write_partial_location(writer: *std.Io.Writer, index: u16, metazone: u8, name
 
 //
 // The localized GMT format: "GMT+5:30" (short) or "GMT+05:30" (long), with seconds when the
-// offset has them; "GMT+0" and "GMT+00:00" for zero.
+// offset has them; "GMT+0" and "GMT+00:00" for zero. An offset of a day or more, which only a TZ
+// such as "GMT+24" gives, is one ICU writes nothing for.
 //
 pub fn write_localized_gmt(writer: *std.Io.Writer, offset: f64, short: bool) std.Io.Writer.Error!void {
     const total_seconds: i64 = @intFromFloat(@trunc(offset / ms_per_second));
     const magnitude: u64 = @abs(total_seconds);
+    if (magnitude >= std.time.s_per_day) {
+        return;
+    }
     const hours = magnitude / 3600;
     const minutes = (magnitude / 60) % 60;
     const seconds = magnitude % 60;

@@ -20,7 +20,7 @@ fn first_match(comptime pattern: []const u8, comptime input: []const u8, expecte
     defer testing.allocator.free(captures);
     var position: usize = 0;
     while (position <= units(input).len) : (position += 1) {
-        if (engine.match_at(&program, units(input), position, captures)) {
+        if (try engine.match_at(&program, units(input), position, captures)) {
             try testing.expectEqualSlices(i64, expected, captures);
             return;
         }
@@ -54,7 +54,7 @@ fn unicode_match(comptime pattern: []const u8, comptime input: []const u8, flags
     defer testing.allocator.free(captures);
     var position: usize = 0;
     while (position <= units(input).len) : (position += 1) {
-        if (engine.match_at(&program, units(input), position, captures)) {
+        if (try engine.match_at(&program, units(input), position, captures)) {
             return true;
         }
     }
@@ -275,7 +275,7 @@ fn match_from(pattern: []const u16, input: []const u16, flags: engine.Flags, pos
     defer program.deinit(testing.allocator);
     const captures = try testing.allocator.alloc(i64, program.capture_count * 2);
     defer testing.allocator.free(captures);
-    try testing.expect(engine.match_at(&program, input, position, captures));
+    try testing.expect(try engine.match_at(&program, input, position, captures));
     try testing.expectEqualSlices(i64, expected, captures);
 }
 
@@ -390,7 +390,7 @@ test "a backreference to a duplicate name matches the group of that name that to
     try first_match("(?:(?<x>a)|(?<x>b)|c)\\k<x>d", "cd", &.{ 0, 2, -1, -1, -1, -1 });
 }
 
-test "repeats without groups past deep_repeat_count backtrack on the heap like the recursion" {
+test "long repeats without groups backtrack and keep their bounds" {
     const length = 200_000;
     const input = try testing.allocator.alloc(u16, length + 1);
     defer testing.allocator.free(input);
@@ -406,7 +406,7 @@ test "repeats without groups past deep_repeat_count backtrack on the heap like t
     @memset(&odd, 'a');
     try match_from(units("^(?:aa)*a$"), &odd, .{}, 0, &.{ 0, 301 });
     try match_from(units("^(?:aa)*?a$"), &odd, .{}, 0, &.{ 0, 301 });
-    // Bounds still hold past the deep count.
+    // Bounds still hold over many iterations.
     var pairs: [600]u16 = undefined;
     for (0..300) |index| {
         pairs[index * 2] = 'a';
@@ -418,12 +418,71 @@ test "repeats without groups past deep_repeat_count backtrack on the heap like t
     try match_from(units("^(?:a?)*$"), input[0..length], .{}, 0, &.{ 0, length });
 }
 
-test "repeat_deep lists every end of an iteration in the order the child prefers" {
+test "a long repeat in a lookbehind tries every end of an iteration" {
     // Repeated in the backward direction inside a lookbehind, too.
     var input: [401]u16 = undefined;
     @memset(input[0..400], 'a');
     input[400] = 'b';
     try match_from(units("(?<=^(?:a|aa)*)b"), &input, .{}, 400, &.{ 400, 401 });
+}
+
+test "a repeat with a group inside it takes no native stack" {
+    const pairs = 1_000_000;
+    const input = try testing.allocator.alloc(u16, pairs * 2);
+    defer testing.allocator.free(input);
+    for (input, 0..) |*unit, index| {
+        unit.* = if (index % 2 == 0) 'a' else 'b';
+    }
+    const length: i64 = @intCast(input.len);
+    try match_from(units("^(ab)*$"), input, .{}, 0, &.{ 0, length, length - 2, length });
+    try match_from(units("^(?:(a)|(b))*?$"), input, .{}, 0, &.{ 0, length, -1, -1, length - 1, length });
+    try match_from(units("(?=(?:(a)|b)*$)a"), input, .{}, 0, &.{ 0, 1, -1, -1 });
+}
+
+test "a match that needs more than the backtracking stack may hold is a StackOverflow" {
+    const pairs = 100_000;
+    const input = try testing.allocator.alloc(u16, pairs * 2);
+    defer testing.allocator.free(input);
+    for (input, 0..) |*unit, index| {
+        unit.* = if (index % 2 == 0) 'a' else 'b';
+    }
+    var message: []const u8 = "";
+    var program = try engine.compile(testing.allocator, units("(ab)*"), .{}, &message);
+    defer program.deinit(testing.allocator);
+    program.match_stack.largest = 1 << 20;
+    var captures: [4]i64 = undefined;
+    try testing.expectError(error.StackOverflow, engine.match_at(&program, input, 0, &captures));
+}
+
+test "a pattern that backtracks for more than 50 million steps still gives the right answer" {
+    // (a+)+b tries every way to split the letters, and the last alternative matches them.
+    try first_match("^(?:(a+)+b|a{23}c)", "aaaaaaaaaaaaaaaaaaaaaaac", &.{ 0, 24, -1, -1 });
+}
+
+test "a repeat and a lookaround put back every group inside them" {
+    // 70 groups that each match an "a", then a last iteration that fails after all of them.
+    const groups = "(a)" ** 70;
+    const row = "a" ** 70;
+    var expected: [142]i64 = undefined;
+    expected[0] = 0;
+    expected[1] = 140;
+    for (1..71) |index| {
+        expected[index * 2] = @intCast(70 + index - 1);
+        expected[index * 2 + 1] = @intCast(70 + index);
+    }
+    try first_match("(?:" ++ groups ++ "){2}", row ++ row, &expected);
+    expected[1] = 71;
+    for (1..71) |index| {
+        expected[index * 2] = @intCast(index - 1);
+        expected[index * 2 + 1] = @intCast(index);
+    }
+    try first_match("(?:" ++ groups ++ "b)*", row ++ "b" ++ row, &expected);
+    expected[1] = 70;
+    @memset(expected[2..], -1);
+    try first_match("(?:(?!" ++ groups ++ "b)a)*" ++ "|x", row, &expected);
+    // A lookahead that matched and is then given up for the other alternative.
+    expected[1] = 1;
+    try first_match("(?=" ++ groups ++ ")b|a", row, &expected);
 }
 
 test "a class whose ranges are in order is searched by halves, and others one by one, alike" {
