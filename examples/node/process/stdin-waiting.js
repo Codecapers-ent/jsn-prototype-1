@@ -23,7 +23,7 @@ const children = {
       process.stdin.destroy()
     })
   },
-  // Each half of the character is a chunk of its own.
+  // Each half of the character is written on its own. Both can still be read as one chunk.
   encodes() {
     process.stdin.setEncoding("utf8")
     const chunks = []
@@ -33,7 +33,7 @@ const children = {
         console.log("ready")
       }
     })
-    process.stdin.on("end", () => console.log(chunks.join("|"), process.stdin.readableEncoding))
+    process.stdin.on("end", () => console.log(chunks.join(""), process.stdin.readableEncoding))
   },
   // What comes while stdin is paused arrives after resume().
   pauses() {

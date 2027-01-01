@@ -11,6 +11,7 @@ These are not faults in existing code, so they are not on the list:
 - Features jsn doesn't have yet. [scope.md](docs/scope.md), [HANDOVER.md](docs/HANDOVER.md) and each module's own doc say what is missing.
 - Code that works but is not a port of its original, which [faithful-port-audit.md](docs/faithful-port-audit.md) lists.
 - Checks that don't run in CI, which [remaining-work.md](docs/remaining-work.md#checks-off-in-ci-on-windows-and-the-macs) lists, and the hardening in [TODO.md](TODO.md) and [security.md](docs/security.md).
+- Code that is to be replaced: jsn's SQL engine, which the real SQLite is to replace. [sqlite.md](docs/sqlite.md#what-differs-from-node) lists what it gets wrong.
 - Bun's standard library, and the npm packages still to be tested.
 
 ## Child processes
@@ -32,15 +33,6 @@ These are not faults in existing code, so they are not on the list:
 
 - **`createHash` with cSHAKE options:** `functionName` and `customization` are ignored for shake128 and shake256, so the digest is wrong with no error. [HANDOVER.md](docs/HANDOVER.md#known-problems)
 - **AES-CTR in Web Crypto:** the `length` option is ignored, so a counter that wraps within fewer bits gives wrong output. [crypto.md](docs/crypto.md#what-differs-from-node)
-
-## SQLite
-
-These come from jsn's own SQL engine, which the real SQLite is to replace.
-
-- **Writing the database file:** the whole file is written over in one pass, so a failure part way leaves a broken database. [sqlite.md](docs/sqlite.md)
-- **Two connections to one file:** they don't see each other's changes until one reopens, and there is no write-ahead log. [sqlite.md](docs/sqlite.md#what-differs-from-node)
-- **The authorizer:** it reports fewer actions than node, and `SQLITE_IGNORE` lets the action through. [sqlite.md](docs/sqlite.md#what-differs-from-node)
-- **`backup`:** misses changes made while it runs. [sqlite.md](docs/sqlite.md#what-differs-from-node)
 
 ## Other Node.js modules
 
