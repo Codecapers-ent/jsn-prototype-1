@@ -2,7 +2,7 @@
 // replaces with regular expressions, makes errors with stacks and joins and splits strings, none
 // of which anything keeps once the round ends, so the heap must stay the same size however many
 // rounds run.
-const rounds = Number(process.argv[2] ?? 20);
+const rounds = Number(process.argv.at(-1)) || 20;
 let checksum = 0;
 for (let round = 0; round < rounds; round += 1) {
   const data = Array.from({ length: 500 }, (_, i) => ({ id: i, name: `name ${i}`, tags: ["a", "b", String(i)] }));

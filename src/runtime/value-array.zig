@@ -21,6 +21,13 @@ const Value = value_module.Value;
 pub const capacity_max: u64 = 1 << 32;
 
 //
+// The kind bit of a value array whose owner holds its values weakly: the entries of a WeakMap or a
+// WeakSet and the cells of a FinalizationRegistry. The collector leaves the values alone when it
+// reaches such an array by any other way than its owner, as by a word left on the stack.
+//
+pub const kind_bit_weak: u6 = 1;
+
+//
 // Allocates a value array of `capacity` values, each undefined.
 //
 pub fn allocate_value_array(rt: *Runtime, capacity: u64) u64 {
@@ -73,6 +80,16 @@ pub fn grow_value_array(rt: *Runtime, cell: u64, count: u64, needed: u64) u64 {
         @memcpy(values_of(grown)[0..count], values_of(cell)[0..count]);
     }
     return grown;
+}
+
+//
+// Marks a value array as one whose owner holds its values weakly.
+//
+pub fn set_weak(cell: u64) void {
+    assert(cell != 0);
+    const header: *heap_module.CellHeader = @ptrFromInt(cell);
+    assert(header.kind == .value_array);
+    header.kind_bits |= kind_bit_weak;
 }
 
 //

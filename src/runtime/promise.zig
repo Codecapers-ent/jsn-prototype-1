@@ -507,6 +507,12 @@ pub fn run_jobs(rt: *Runtime) ?Value {
         run_job(rt, job) catch {
             return take_exception(rt);
         };
+        // An async loop can keep the queue from ever being empty, so the jobs that ran go once
+        // they are half of the list, which moves each job that waits once at most on average.
+        if (rt.job_queue_head >= 1024 and rt.job_queue_head * 2 >= rt.jobs.items.len) {
+            rt.jobs.replaceRangeAssumeCapacity(0, rt.job_queue_head, &.{});
+            rt.job_queue_head = 0;
+        }
     }
     rt.jobs.clearRetainingCapacity();
     rt.job_queue_head = 0;

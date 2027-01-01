@@ -1,7 +1,7 @@
 // Long program for scripts/perf-gc-flat-heap.sh: each round runs async functions, promise
 // chains, generators, async generators and timers whose values nothing keeps once the round
 // ends, so the heap must stay the same size however many rounds run.
-const rounds = Number(process.argv[2] ?? 20);
+const rounds = Number(process.argv.at(-1)) || 20;
 function* numbers(count) {
   for (let i = 0; i < count; i += 1) yield { i, label: `n${i}` };
 }

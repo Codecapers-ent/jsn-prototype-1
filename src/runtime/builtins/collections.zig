@@ -1257,6 +1257,7 @@ pub fn registry_register(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const registry = object_layout.layout_of(RegistryObject, call.this);
     const grown = value_array.grow_value_array(rt, registry.cells, registry.count * 3, (registry.count + 1) * 3);
     const after = object_layout.layout_of(RegistryObject, call.this);
+    value_array.set_weak(grown);
     after.cells = grown;
     const cell = value_array.values_of(grown)[after.count * 3 ..][0..3];
     cell[0] = target;

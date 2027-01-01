@@ -186,6 +186,10 @@ pub fn __reserve(rt: *Runtime, table_value: Value) void {
             compacted = true;
         }
         const grown = value_array.grow_value_array(rt, collection.entries, collection.used * 2, (collection.used + 1) * 2);
+        const class: object_layout.ObjectClass = @enumFromInt(table.collection.object.header.class);
+        if (class == .weak_map or class == .weak_set) {
+            value_array.set_weak(grown);
+        }
         table_of(table_value).collection.entries = grown;
     }
     const current = &table_of(table_value).collection;

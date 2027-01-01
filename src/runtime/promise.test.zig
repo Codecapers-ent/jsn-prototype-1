@@ -133,6 +133,32 @@ test "resolving functions run once, then reactions and capabilities" {
     try testing.expectEqual(@as(?Value, null), promise.run_jobs(rt));
 }
 
+//
+// How many more times `queues_itself` does so.
+//
+var requeues_left: u32 = 0;
+
+fn queues_itself(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
+    _ = .{ this, argument_count, arguments, new_target };
+    if (requeues_left > 0) {
+        requeues_left -= 1;
+        promise.enqueue_job(rt, .{ .kind = runtime_state.job_kind.callback, .first = callee, .second = undefined_value, .third = undefined_value });
+    }
+    return undefined_value;
+}
+
+test "a chain of jobs that each queue the next keeps only a few of those that ran" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    requeues_left = 20000;
+    promise.enqueue_job(rt, .{ .kind = runtime_state.job_kind.callback, .first = native(rt, &queues_itself), .second = undefined_value, .third = undefined_value });
+    try testing.expectEqual(@as(?Value, null), promise.run_jobs(rt));
+    try testing.expectEqual(0, requeues_left);
+    try testing.expect(rt.jobs.capacity < 4096);
+}
+
 test "a queued function job that throws stops run_jobs" {
     var harness: test_runtime.TestRuntime = undefined;
     harness.init();

@@ -105,7 +105,7 @@ A promise object holds its state, its result, and an array of reactions waiting 
 
 ### Jobs
 
-The job queue is one list, run from its head. A job is a promise reaction, a thenable resolution, or a plain callback: a `queueMicrotask` callback or a `FinalizationRegistry` cleanup. `run_jobs` runs them in order, including the jobs they queue, until the queue is empty, then clears the list. A callback that throws is an uncaught exception, while a reaction or thenable job that throws rejects its promise.
+The job queue is one list, run from its head. A job is a promise reaction, a thenable resolution, or a plain callback: a `queueMicrotask` callback or a `FinalizationRegistry` cleanup. `run_jobs` runs them in order, including the jobs they queue, until the queue is empty, then clears the list. An async loop can keep the queue from ever being empty, so the jobs that ran are also taken off the list whenever they are 1,024 or more and half of it. A callback that throws is an uncaught exception, while a reaction or thenable job that throws rejects its promise.
 
 ## The event loop
 

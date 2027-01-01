@@ -320,6 +320,35 @@ test "WeakMap entries die with their keys and values are marked through live key
 }
 
 //
+// The values array a weak container holds, which the test keeps on its stack.
+//
+noinline fn entries_of(container: Value) u64 {
+    return collection_table.table_of(container).collection.entries;
+}
+
+test "a word on the stack that points at a weak container's array keeps none of its values" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    rt.stack_base = test_runtime.stack_base_of_test();
+    const map = test_runtime.construct(rt, "WeakMap", &.{}).value;
+    const set = test_runtime.construct(rt, "WeakSet", &.{}).value;
+    const registry = test_runtime.construct(rt, "FinalizationRegistry", &.{test_runtime.lookup(rt, "String")}).value;
+    try add_garbage_entry(rt, map);
+    try add_garbage_member(rt, set);
+    try register_garbage_target(rt, registry, test_runtime.number(1), value_module.undefined_value);
+    const layout = object_layout.layout_of(collections.RegistryObject, registry);
+    var held = [3]u64{ entries_of(map), entries_of(set), layout.cells };
+    std.mem.doNotOptimizeAway(&held);
+    collect_clean(rt);
+    std.mem.doNotOptimizeAway(&held);
+    try testing.expectEqual(@as(u64, 0), collection_table.table_of(map).collection.size);
+    try testing.expectEqual(@as(u64, 0), collection_table.table_of(set).collection.size);
+    try testing.expectEqual(@as(u64, 0), layout.count);
+}
+
+//
 // The chain's tail: middle -> last, last -> 42, both reachable only through the head's value.
 // Kept in a global slot of this file until add_chain_head links it.
 //

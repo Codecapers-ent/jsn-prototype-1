@@ -1,7 +1,7 @@
 // Long program for scripts/perf-gc-flat-heap.sh: each round makes ArrayBuffers, typed arrays,
 // DataViews, Buffers and encoded text, whose memory outside the heap goes with their objects,
 // so memory must stay the same however many rounds run.
-const rounds = Number(process.argv[2] ?? 20);
+const rounds = Number(process.argv.at(-1)) || 20;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 let checksum = 0;

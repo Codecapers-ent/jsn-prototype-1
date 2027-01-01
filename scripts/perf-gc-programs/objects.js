@@ -1,7 +1,7 @@
 // Long program for scripts/perf-gc-flat-heap.sh: each round makes objects, arrays, closures,
 // strings, Maps, Sets, classes and symbols that nothing keeps once the round ends, so the heap
 // must stay the same size however many rounds run. The rounds come from the first argument.
-const rounds = Number(process.argv[2] ?? 20);
+const rounds = Number(process.argv.at(-1)) || 20;
 class Point {
   #secret;
   constructor(x, y) { this.x = x; this.y = y; this.#secret = { x, y }; }

@@ -462,6 +462,10 @@ pub fn trace_cell(rt: *Runtime, mark_stack: *MarkStack, cell: u64) void {
             scan_words(rt, mark_stack, words[0..object_layout.property_table_word_count(cell)][3..]);
         },
         .value_array => {
+            // Only its owner knows which values of a weak container's array live.
+            if (header.kind_bits & value_array.kind_bit_weak != 0) {
+                return;
+            }
             scan_words(rt, mark_stack, words[0 .. 2 + object_layout.value_array_capacity(cell)][2..]);
         },
         .environment => {

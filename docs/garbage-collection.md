@@ -217,7 +217,7 @@ Every root, stack word and traced word goes through `mark_word`. The only precis
 | --- | --- |
 | Every word of the `Runtime` | The pending exception, the intrinsic objects, the well-known symbols, the interned common names, `console.count`'s counters and every other value field. The whole struct is scanned word by word, so a new value field of the `Runtime` is a root without any change to the collector. |
 | `symbol_registry` | The symbols of `Symbol.for`, which never die. |
-| `jobs` | Every queued job's operands: promise reactions, thenable jobs, `queueMicrotask` callbacks and `FinalizationRegistry` cleanups. The list is cleared only when the whole queue has run, so the jobs already run are scanned too until then. |
+| `jobs` | Every queued job's operands: promise reactions, thenable jobs, `queueMicrotask` callbacks and `FinalizationRegistry` cleanups. The jobs already run are scanned too until they are taken off the list, at the latest when they are half of it ([async.md](async.md)). |
 | `timer_slots` | Every timer's callback, arguments and `Timeout` object. |
 | `descriptor_reads` | What each read of a descriptor gives its callback, and its async context. |
 | `immediates` | Every `setImmediate` callback, its arguments and its `Immediate` object. |
@@ -299,7 +299,7 @@ Four object classes hold some of their references weakly. `trace_object` hands e
 | `WeakRef` | Nothing past the four common words. | The target. |
 | `FinalizationRegistry` | The cleanup callback, the array of registrations and each held value. | Each target and each unregister token. |
 
-The entries array of a `WeakMap` or `WeakSet` is marked with `mark_without_tracing`, which sets its mark without pushing it, so its words are not traced. A `WeakMap` keys its hash index by the key's word, its address, which is safe because a key never moves and a dead key's entry is cleared in the same collection that frees the key, before its address can be reused.
+The entries array of a `WeakMap` or `WeakSet` is marked with `mark_without_tracing`, which sets its mark without pushing it, so its words are not traced. The array of each weak container also carries a bit in its header, `kind_bit_weak`, so its words are left alone too when a word on the stack points at the array, as it does while the array grows. Without it, one such word kept every key alive until a later collection. A `WeakMap` keys its hash index by the key's word, its address, which is safe because a key never moves and a dead key's entry is cleared in the same collection that frees the key, before its address can be reused.
 
 ### Ephemerons
 
