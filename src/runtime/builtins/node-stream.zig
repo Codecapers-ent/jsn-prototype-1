@@ -948,6 +948,38 @@ pub fn make_readable_state_object(rt: *Runtime, state: Value) Thrown!Value {
 }
 
 //
+// ReadableState.prototype.reading: whether a _read call is still to push something. The sources
+// under node's own streams clear it when they stop reading.
+//
+pub fn state_reading_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const record = try record_of_state(rt, call);
+    if (record == undefined_value) {
+        return undefined_value;
+    }
+    return value_module.from_boolean(field_bool(rt, record, "reading"));
+}
+
+pub fn state_reading_setter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const record = try record_of_state(rt, call);
+    if (record != undefined_value) {
+        set_field_bool(rt, record, "reading", conversions.to_boolean(argument(call, 0)));
+    }
+    return undefined_value;
+}
+
+//
+// The readable record of the _readableState object an accessor is called on, or undefined for
+// any other receiver.
+//
+fn record_of_state(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    if (!value_module.is_object(call.this)) {
+        return undefined_value;
+    }
+    const records = try node_shared.state_get(rt, node_shared.state_of(call), "stateRecords");
+    return node_shared.call_weak_map(rt, records, "get", &.{call.this});
+}
+
+//
 // Makes the _writableState object node exposes on a writable stream, with node's
 // fields in node's order and the WritableState prototype the shared state holds.
 // The onwrite function is the one node's state holds for its write completion,
@@ -1178,6 +1210,8 @@ pub fn init_stream(
         set_field(rt, holder, "readable", record);
         const exposed = field(rt, record, "stateObject");
         try set_property(rt, stream, "_readableState", exposed);
+        const records = try node_shared.state_get(rt, state, "stateRecords");
+        _ = try node_shared.call_weak_map(rt, records, "set", &.{ exposed, record });
         try sync_readable_state(rt, holder);
     } else {
         set_field(rt, holder, "readable", null_value);
@@ -8965,6 +8999,9 @@ pub fn create_stream_classes(rt: *Runtime, state: Value) Thrown!Value {
         state,
     );
     node_shared.state_set(rt, state, "ReadableState", readable_state);
+    node_shared.state_set(rt, state, "stateRecords", try node_shared.make_weak_map(rt));
+    const state_prototype = try property(rt, readable_state, "prototype");
+    define_state_accessor(rt, state_prototype, "reading", state_reading_getter, state_reading_setter, state);
     const writable_state = node_shared.make_plain_function(
         rt,
         state_constructor,

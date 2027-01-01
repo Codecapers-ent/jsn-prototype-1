@@ -47,7 +47,7 @@ pub fn install(rt: *Runtime) void {
     define.set_intrinsic(rt, .immediate_prototype, immediate_prototype);
     define.method(rt, immediate_prototype, "hasRef", immediate_has_ref, 0, @src());
     define.method(rt, immediate_prototype, "ref", immediate_ref, 0, @src());
-    define.method(rt, immediate_prototype, "unref", immediate_ref, 0, @src());
+    define.method(rt, immediate_prototype, "unref", immediate_unref, 0, @src());
     const global = runtime_state.intrinsic(rt, .global_object);
     define.method(rt, global, "setTimeout", set_timeout, 2, @src());
     define.method(rt, global, "setInterval", set_interval, 2, @src());
@@ -275,19 +275,28 @@ pub fn timeout_to_primitive(rt: *Runtime, call: *const NativeCall) Thrown!Value 
 }
 
 //
-// Immediate.prototype.hasRef(): an immediate always keeps the loop alive.
+// Immediate.prototype.hasRef(): whether the immediate waits to run and keeps the loop alive.
 //
 pub fn immediate_has_ref(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    _ = rt;
-    _ = call;
-    return value_module.true_value;
+    const immediate = event_loop.queued_immediate(rt, call.this) orelse return value_module.false_value;
+    return value_module.from_boolean(immediate.referenced != 0);
 }
 
 //
-// Immediate.prototype.ref() and unref(): return the immediate.
+// Immediate.prototype.ref() and unref(): say whether an immediate that waits to run keeps the
+// loop alive, and return it.
 //
 pub fn immediate_ref(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    _ = rt;
+    if (event_loop.queued_immediate(rt, call.this)) |immediate| {
+        immediate.referenced = 1;
+    }
+    return call.this;
+}
+
+pub fn immediate_unref(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    if (event_loop.queued_immediate(rt, call.this)) |immediate| {
+        immediate.referenced = 0;
+    }
     return call.this;
 }
 

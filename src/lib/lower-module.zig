@@ -45,6 +45,7 @@ const lower_builder = @import("lower-builder.zig");
 const lower_context = @import("lower-context.zig");
 const lower_functions = @import("lower-functions.zig");
 const lower_statements = @import("lower-statements.zig");
+const node_modules = @import("node-modules.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -738,7 +739,49 @@ fn finish_lowered_module(
     lowered.local_exports = try records.local_exports.toOwnedSlice(gpa);
     lowered.indirect_exports = try records.indirect_exports.toOwnedSlice(gpa);
     lowered.star_exports = try records.star_exports.toOwnedSlice(gpa);
+    if (may_read_standard_input(module, lowered)) {
+        lowered.global_modules |= node_modules.standard_input_mask;
+    }
     assert(module.functions.items.len == 0);
+}
+
+//
+// The methods that read every property of the object they get.
+//
+const property_readers = [_][]const u8{ "assign", "entries", "values" };
+
+//
+// Whether a module may read process.stdin: it names stdin as a property or an import, begins a
+// key that could be that name, or holds the process and reads properties by keys it works out or
+// every property of an object.
+//
+fn may_read_standard_input(module: *const ModuleLowering, lowered: *const LoweredModule) bool {
+    for (node_modules.standard_input_names) |name| {
+        for (lowered.string_names) |text| {
+            if (std.mem.eql(u8, text, name)) return true;
+        }
+        for (lowered.key_prefixes) |prefix| {
+            if (std.mem.startsWith(u8, name, prefix)) return true;
+        }
+        for (lowered.import_bindings) |binding| {
+            if (std.mem.eql(u8, binding.import_name orelse continue, name)) return true;
+        }
+        for (lowered.indirect_exports) |exported| {
+            if (std.mem.eql(u8, exported.import_name orelse continue, name)) return true;
+        }
+    }
+    var holds_process = lowered.global_modules & node_modules.global_module_mask("process") != 0;
+    for (lowered.requested_modules) |request| {
+        holds_process = holds_process or std.mem.eql(u8, request.specifier, "process") or std.mem.eql(u8, request.specifier, "node:process");
+    }
+    if (!holds_process) return false;
+    if (lowered.uses_computed_keys or module.copies_properties) return true;
+    for (property_readers) |reader| {
+        for (lowered.string_names) |text| {
+            if (std.mem.eql(u8, text, reader)) return true;
+        }
+    }
+    return false;
 }
 
 //

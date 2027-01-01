@@ -540,6 +540,10 @@ pub const macos_imports = [_]ImportedFunction{
         .library = libsystem_path,
         .name = "getrlimit",
     },
+    .{
+        .library = libsystem_path,
+        .name = "select",
+    },
 };
 
 //
@@ -876,6 +880,10 @@ pub const windows_imports = [_]ImportedFunction{
     .{
         .library = "kernel32.dll",
         .name = "SetNamedPipeHandleState",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "CreateThread",
     },
     .{
         .library = "ws2_32.dll",

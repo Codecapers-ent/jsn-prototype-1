@@ -70,7 +70,12 @@ test "a lowered module notes the modules that define the globals it names" {
                 node_modules.global_module_mask("atob"),
         },
         .{ .source = "const EventTarget = 1;\nEventTarget;\n", .mask = 0 },
-        .{ .source = "globalThis.Event;\n", .mask = node_modules.all_global_modules },
+        .{ .source = "globalThis.Event;\n", .mask = node_modules.all_globals_mask },
+        .{ .source = "process.stdin;\n", .mask = node_modules.global_module_mask("process") | node_modules.standard_input_mask },
+        .{ .source = "const { stdin } = process;\n", .mask = node_modules.global_module_mask("process") | node_modules.standard_input_mask },
+        .{ .source = "import { stdin } from \"node:process\";\nstdin;\n", .mask = node_modules.standard_input_mask },
+        .{ .source = "let name = \"\";\nname += process.argv[0];\nprocess[name];\n", .mask = node_modules.global_module_mask("process") | node_modules.standard_input_mask },
+        .{ .source = "process.stdout;\n", .mask = node_modules.global_module_mask("process") },
     };
     for (cases) |case| {
         var lowered: lower_module.LoweredModule = undefined;

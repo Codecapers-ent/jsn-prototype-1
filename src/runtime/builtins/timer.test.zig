@@ -3,6 +3,7 @@
 //
 
 const std = @import("std");
+const event_loop = @import("../event-loop.zig");
 const function = @import("../function.zig");
 const object = @import("../object.zig");
 const runtime_state = @import("../runtime-state.zig");
@@ -100,8 +101,13 @@ test "setImmediate, clearImmediate and queueMicrotask" {
     const immediate = try test_runtime.call_value(rt, "setImmediate", undefined_value, &.{ callback, one });
     try testing.expect(value_module.is_object(immediate));
     try test_runtime.expect_value(method(rt, immediate, "hasRef", &.{}), true_value);
-    try test_runtime.expect_value(method(rt, immediate, "ref", &.{}), immediate);
+    try testing.expect(event_loop.is_alive(rt));
     try test_runtime.expect_value(method(rt, immediate, "unref", &.{}), immediate);
+    try test_runtime.expect_value(method(rt, immediate, "hasRef", &.{}), false_value);
+    try testing.expect(!event_loop.is_alive(rt));
+    try test_runtime.expect_value(method(rt, immediate, "ref", &.{}), immediate);
+    try test_runtime.expect_value(method(rt, immediate, "hasRef", &.{}), true_value);
+    try testing.expect(event_loop.is_alive(rt));
     try test_runtime.expect_value(test_runtime.call(rt, "clearImmediate", undefined_value, &.{immediate}), undefined_value);
     try test_runtime.expect_value(test_runtime.call(rt, "queueMicrotask", undefined_value, &.{callback}), undefined_value);
 }

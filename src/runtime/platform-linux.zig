@@ -356,15 +356,24 @@ pub fn is_error(result: u64) bool {
 }
 
 //
-// Writes `bytes` to a file descriptor with one call. Returns whether every byte was written.
+// Writes `bytes` to a file descriptor, calling write again for the rest after a short write or an
+// interrupted one. Returns zero, or the negative errno of the write that failed.
 //
-pub fn write(descriptor: u32, bytes: []const u8) bool {
+pub fn write(descriptor: u32, bytes: []const u8) i32 {
     assert(descriptor < (1 << 31));
-    const result = system_call(numbers.write, descriptor, @intFromPtr(bytes.ptr), bytes.len, 0, 0, 0);
-    if (is_error(result)) {
-        return false;
+    var remaining = bytes;
+    while (remaining.len > 0) {
+        const result = system_call(numbers.write, descriptor, @intFromPtr(remaining.ptr), remaining.len, 0, 0, 0);
+        if (is_error(result)) {
+            if (error_number(result) == error_interrupted) {
+                continue;
+            }
+            return -error_number(result);
+        }
+        assert(result > 0);
+        remaining = remaining[result..];
     }
-    return result == bytes.len;
+    return 0;
 }
 
 //
@@ -2960,29 +2969,6 @@ pub fn resource_usage() platform.ResourceUsage {
 }
 
 //
-// Reads up to buffer.len bytes from file descriptor 0 with read, waiting for input.
-// Returns how many bytes were read, zero at the end of the input, or the negative of the
-// errno that stopped the read.
-//
-pub fn read_standard_input(buffer: []u8) i64 {
-    assert(buffer.len > 0);
-    const result = system_call(
-        numbers.read,
-        0,
-        @intFromPtr(buffer.ptr),
-        buffer.len,
-        0,
-        0,
-        0,
-    );
-    if (is_error(result)) {
-        return -@as(i64, error_number(result));
-    }
-    assert(result <= buffer.len);
-    return @intCast(result);
-}
-
-//
 // The TCGETS ioctl request, which reads a terminal's settings and fails on anything that
 // is not a terminal.
 //
@@ -3222,6 +3208,22 @@ pub fn install_signal_handler(signal: u32) bool {
         0,
     );
     return !is_error(result);
+}
+
+//
+// Sets what signal `signal` does when it arrives, with no handler of the program's: nothing at
+// all when `ignored` is true, and the kernel's own default action otherwise.
+//
+pub fn set_signal_ignored(signal: u32, ignored: bool) void {
+    assert(signal > 0);
+    assert(signal <= 64);
+    const action: KernelSigaction = .{
+        .handler = if (ignored) 1 else 0,
+        .flags = 0,
+        .restorer = 0,
+        .mask = 0,
+    };
+    _ = system_call(numbers.rt_sigaction, signal, @intFromPtr(&action), 0, 8, 0, 0);
 }
 
 //
@@ -5151,6 +5153,11 @@ pub fn __child_exec(
     assert(setup.error_write >= 0);
     assert(request.stdio.len <= platform.child_stdio_max);
     const error_write: u32 = @intCast(setup.error_write);
+    // An ignored signal stays ignored across exec, so libuv resets every one first.
+    var signal: u32 = 1;
+    while (signal < 32) : (signal += 1) {
+        set_signal_ignored(signal, false);
+    }
     if (request.detached) {
         _ = system_call(numbers.setsid, 0, 0, 0, 0, 0, 0);
     }
@@ -8062,6 +8069,23 @@ pub fn datagram_set_multicast_interface(
     return __datagram_set_bytes(descriptor, option_level_ipv6, option_ipv6_multicast_interface, &scope);
 }
 
+
+//
+// Waits with ppoll until one of the descriptors of `reads` has something to read, or its end, or
+// an error, as platform.wait_for_reads describes, and sets its place in `ready`.
+//
+pub fn wait_for_descriptors(reads: []const *platform.WaitingRead, ready: []bool, timeout_milliseconds: i32) void {
+    assert(reads.len == ready.len);
+    assert(reads.len <= 64);
+    var polls: [64]platform.SocketPoll = undefined;
+    for (reads, 0..) |read, index| {
+        polls[index] = .{ .handle = read.fd, .wanted = platform.socket_poll_read, .ready = 0 };
+    }
+    _ = socket_poll(polls[0..reads.len], timeout_milliseconds);
+    for (polls[0..reads.len], ready) |poll, *is_ready| {
+        is_ready.* = poll.ready != 0;
+    }
+}
 
 test {
     _ = @import("platform-linux.test.zig");

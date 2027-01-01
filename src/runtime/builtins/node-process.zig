@@ -10,7 +10,6 @@ const std = @import("std");
 const array = @import("../array.zig");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
-const console = @import("console.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
 const heap = @import("../heap.zig");
@@ -118,12 +117,20 @@ pub fn heap_usage(the_heap: *const heap.Heap) HeapUsage {
 //
 // writeStream(fd, chunk): writes `chunk`, a string as UTF-8 or the bytes of an ArrayBuffer view,
 // to standard output (1) or standard error (2), as process.stdout.write and process.stderr.write
-// do. Returns whether the write succeeded; the process global turns a failure into node's
-// 'error' event.
+// do. Returns whether the write succeeded.
 //
 pub fn write_stream(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const stream = try stream_of(rt, define.argument(call, 0));
-    const chunk = define.argument(call, 1);
+    const code = try write_chunk(rt, define.argument(call, 0), define.argument(call, 1));
+    return value_module.from_boolean(code == 0);
+}
+
+//
+// Writes `chunk` to the standard stream `fd` names, as write_stream does. Returns zero, or
+// libuv's negative error code for the write that failed, which the process global turns into
+// node's 'error' event.
+//
+pub fn write_chunk(rt: *Runtime, fd: Value, chunk: Value) Thrown!i32 {
+    const stream = try stream_of(rt, fd);
     var text: inspect.Text = .empty;
     defer text.deinit(runtime_state.system_allocator(rt));
     var bytes: []const u8 = undefined;
@@ -134,12 +141,9 @@ pub fn write_stream(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         bytes = try node_buffer.bytes_argument(rt, chunk);
     }
     if (bytes.len == 0) {
-        return value_module.true_value;
+        return 0;
     }
-    if (platform_module.write_bytes(&rt.platform, stream, bytes)) {
-        return value_module.true_value;
-    }
-    return value_module.false_value;
+    return platform_module.write_bytes_code(&rt.platform, stream, bytes);
 }
 
 //
@@ -177,16 +181,6 @@ pub fn exit_status(code: f64) u8 {
     }
     const whole: i64 = @intFromFloat(std.math.clamp(@trunc(code), -9.0e18, 9.0e18));
     return @truncate(@as(u64, @bitCast(whole)));
-}
-
-//
-// reportWriteError(): writes node's report of an 'error' event on standard output that nothing
-// listens for on standard error. The process global then ends the program, as node does.
-//
-pub fn report_write_error(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    _ = call;
-    _ = platform_module.write_bytes(&rt.platform, .standard_error, console.unhandled_write_error_text);
-    return undefined_value;
 }
 
 //
@@ -351,85 +345,6 @@ pub fn error_description(name: []const u8) []const u8 {
     }
     assert(name.len > 0);
     return "unknown error";
-}
-
-//
-// Returns whether `name` is an encoding process.stdin.setEncoding takes, in any of
-// node's spellings of it, as Buffer.isEncoding tells it.
-//
-pub fn is_encoding_name(name: []const u8) bool {
-    assert(name.len > 0);
-    const names = [_][]const u8{
-        "utf8",       "utf-8",      "utf16le",    "utf-16le",   "ucs2",
-        "ucs-2",      "latin1",     "binary",     "ascii",      "base64",
-        "base64url",  "hex",
-    };
-    for (names) |candidate| {
-        if (std.ascii.eqlIgnoreCase(name, candidate)) {
-            return true;
-        }
-    }
-    assert(name.len > 0);
-    return false;
-}
-
-//
-// Writes `bytes` into `output` as hexadecimal text, two lower-case digits per byte,
-// as a stdin chunk in the hex encoding is given. The caller owns `output`.
-//
-pub fn append_hex(output: *std.ArrayList(u8), gpa: std.mem.Allocator, bytes: []const u8) !void {
-    assert(bytes.len < (1 << 32));
-    const digits = "0123456789abcdef";
-    for (bytes) |byte| {
-        try output.append(gpa, digits[byte >> 4]);
-        try output.append(gpa, digits[byte & 0x0f]);
-    }
-    assert(output.items.len >= bytes.len * 2);
-}
-
-//
-// Writes `bytes` into `output` as base64 text, or base64url text when `url` is set,
-// as a stdin chunk in either encoding is given. The caller owns `output`.
-//
-pub fn append_base64(
-    output: *std.ArrayList(u8),
-    gpa: std.mem.Allocator,
-    bytes: []const u8,
-    url: bool,
-) !void {
-    assert(bytes.len < (1 << 32));
-    var alphabet: []const u8 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    if (url) {
-        alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    }
-    var index: usize = 0;
-    while (index + 3 <= bytes.len) : (index += 3) {
-        const group: u32 = (@as(u32, bytes[index]) << 16) |
-            (@as(u32, bytes[index + 1]) << 8) | bytes[index + 2];
-        try output.append(gpa, alphabet[(group >> 18) & 0x3f]);
-        try output.append(gpa, alphabet[(group >> 12) & 0x3f]);
-        try output.append(gpa, alphabet[(group >> 6) & 0x3f]);
-        try output.append(gpa, alphabet[group & 0x3f]);
-    }
-    const rest = bytes.len - index;
-    if (rest == 1) {
-        const group: u32 = @as(u32, bytes[index]) << 16;
-        try output.append(gpa, alphabet[(group >> 18) & 0x3f]);
-        try output.append(gpa, alphabet[(group >> 12) & 0x3f]);
-        if (!url) {
-            try output.appendSlice(gpa, "==");
-        }
-    }
-    if (rest == 2) {
-        const group: u32 = (@as(u32, bytes[index]) << 16) | (@as(u32, bytes[index + 1]) << 8);
-        try output.append(gpa, alphabet[(group >> 18) & 0x3f]);
-        try output.append(gpa, alphabet[(group >> 12) & 0x3f]);
-        try output.append(gpa, alphabet[(group >> 6) & 0x3f]);
-        if (!url) {
-            try output.append(gpa, '=');
-        }
-    }
-    assert(index <= bytes.len);
 }
 
 test {

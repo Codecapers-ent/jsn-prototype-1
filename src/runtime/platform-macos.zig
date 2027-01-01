@@ -107,17 +107,26 @@ pub fn imported(comptime Function: type, imports: [*]const u64, index: u32) Func
 }
 
 //
-// Writes `bytes` to a file descriptor with one call to write. Returns whether every byte was
-// written.
+// Writes `bytes` to a file descriptor, calling write again for the rest after a short write or an
+// interrupted one. Returns zero, or the negative errno of the write that failed.
 //
-pub fn write(imports: [*]const u64, descriptor: u32, bytes: []const u8) bool {
+pub fn write(imports: [*]const u64, descriptor: u32, bytes: []const u8) i32 {
     assert(descriptor < (1 << 31));
     const function = imported(WriteFunction, imports, macos_index.write);
-    const result = function(@intCast(descriptor), bytes.ptr, bytes.len);
-    if (result < 0) {
-        return false;
+    var remaining = bytes;
+    while (remaining.len > 0) {
+        const result = function(@intCast(descriptor), remaining.ptr, remaining.len);
+        if (result < 0) {
+            const errno = read_errno(imports);
+            if (errno == error_interrupted) {
+                continue;
+            }
+            return -errno;
+        }
+        assert(result > 0);
+        remaining = remaining[@intCast(result)..];
     }
-    return @as(u64, @intCast(result)) == bytes.len;
+    return 0;
 }
 
 //
@@ -1458,22 +1467,6 @@ pub fn resource_usage(imports: [*]const u64) platform.ResourceUsage {
 }
 
 //
-// Reads up to buffer.len bytes from file descriptor 0 with read, waiting for input.
-// Returns how many bytes were read, zero at the end of the input, or the negative of the
-// errno that stopped the read.
-//
-pub fn read_standard_input(imports: [*]const u64, buffer: []u8) i64 {
-    assert(buffer.len > 0);
-    const function = imported(ReadFunction, imports, macos_index.read);
-    const result = function(0, buffer.ptr, buffer.len);
-    if (result < 0) {
-        return -@as(i64, read_errno(imports));
-    }
-    assert(result <= buffer.len);
-    return result;
-}
-
-//
 // Returns whether file descriptor `descriptor` is a terminal, with isatty.
 //
 pub fn stream_is_tty(imports: [*]const u64, descriptor: u32) bool {
@@ -1638,6 +1631,22 @@ pub fn install_signal_handler(imports: [*]const u64, signal: u32) bool {
     };
     const function = imported(SigactionFunction, imports, macos_index.sigaction);
     return function(@intCast(signal), &action, null) == 0;
+}
+
+//
+// Sets what signal `signal` does when it arrives, with no handler of the program's: nothing at
+// all when `ignored` is true, and the system's own default action otherwise.
+//
+pub fn set_signal_ignored(imports: [*]const u64, signal: u32, ignored: bool) void {
+    assert(signal > 0);
+    assert(signal <= 64);
+    const action: Sigaction = .{
+        .handler = if (ignored) 1 else 0,
+        .mask = 0,
+        .flags = 0,
+    };
+    const function = imported(SigactionFunction, imports, macos_index.sigaction);
+    _ = function(@intCast(signal), &action, null);
 }
 
 //
@@ -3642,6 +3651,11 @@ pub fn __child_exec(
     assert(setup.error_write >= 0);
     assert(request.stdio.len <= platform.child_stdio_max);
     const error_write: i32 = @intCast(setup.error_write);
+    // An ignored signal stays ignored across exec, so libuv resets every one first.
+    var signal: u32 = 1;
+    while (signal < 32) : (signal += 1) {
+        set_signal_ignored(imports, signal, false);
+    }
     if (request.detached) {
         const setsid = imported(ForkFunction, imports, macos_index.setsid);
         _ = setsid();
@@ -5580,6 +5594,67 @@ pub fn interface_index(imports: [*]const u64, name: []const u8) u32 {
     return function(name_text);
 }
 
+
+//
+// The signature of select.
+//
+pub const SelectFunction = *const fn (i32, *DescriptorSet, ?*anyopaque, ?*anyopaque, ?*const TimeValue) callconv(.c) i32;
+
+//
+// The set of descriptors select takes: a bit for each descriptor below FD_SETSIZE, 1024.
+//
+pub const DescriptorSet = [32]u32;
+
+//
+// A struct timeval, which gives select its longest wait.
+//
+pub const TimeValue = extern struct {
+    seconds: i64,
+    microseconds: i32,
+};
+
+//
+// Waits with select until one of the descriptors of `reads` has something to read, or its end,
+// as platform.wait_for_reads describes, and sets its place in `ready`. libuv uses select for a
+// terminal too, since neither kqueue nor poll takes every device. A descriptor select can't
+// take counts as ready, so its read gives the error.
+//
+pub fn wait_for_descriptors(imports: [*]const u64, reads: []const *platform.WaitingRead, ready: []bool, timeout_milliseconds: i32) void {
+    assert(reads.len == ready.len);
+    var set: DescriptorSet = @splat(0);
+    var highest: i32 = -1;
+    for (reads, ready) |read, *is_ready| {
+        if (read.fd >= 1024) {
+            is_ready.* = true;
+            continue;
+        }
+        const fd: u32 = @intCast(read.fd);
+        set[fd / 32] |= @as(u32, 1) << @intCast(fd % 32);
+        highest = @max(highest, @as(i32, @intCast(fd)));
+    }
+    if (highest < 0) {
+        return;
+    }
+    const some_ready = std.mem.indexOfScalar(bool, ready, true) != null;
+    const wait: i32 = if (some_ready) 0 else timeout_milliseconds;
+    const limit: TimeValue = .{ .seconds = @divTrunc(@max(wait, 0), 1000), .microseconds = @rem(@max(wait, 0), 1000) * 1000 };
+    const function = imported(SelectFunction, imports, macos_index.select);
+    const found = function(highest + 1, &set, null, null, if (wait < 0) null else &limit);
+    const interrupted = 4;
+    if (found < 0) {
+        // A bad descriptor: each read finds its own error. An interrupted wait found nothing.
+        if (read_errno(imports) != interrupted) {
+            @memset(ready, true);
+        }
+        return;
+    }
+    for (reads, ready) |read, *is_ready| {
+        if (read.fd < 1024) {
+            const fd: u32 = @intCast(read.fd);
+            is_ready.* = set[fd / 32] & (@as(u32, 1) << @intCast(fd % 32)) != 0;
+        }
+    }
+}
 
 test {
     _ = @import("platform-macos.test.zig");

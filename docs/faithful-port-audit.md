@@ -129,7 +129,6 @@ Each line is a comment in the code that says jsn does something other than what 
 - [ ] `node-globals-process.zig:2468`: "jsn does not track them by kind, so it gives an empty array where node lists"
 - [ ] `node-globals-process.zig:3560`: "getBuiltinModule("...") or require("...") brings in. Where node would load a built-in"
 - [x] `node-globals-process.zig:3915`: "objects alive until then, where node holds them weakly." Done on 26 December 2026: process.finalization is lib/internal/process/finalization.js translated in node-process-finalization.zig, holding objects by WeakRef and calling back with the object and the event through exit and beforeExit listeners.
-- [ ] `node-globals-process.zig:4808`: "timers and other work wait with it, where node's stdin is read by the event"
 - [ ] `node-globals-process.zig:5183`: "where node's decoder holds it."
 - [ ] `node-globals-process.zig:5354`: "whole, where node's read gives at most size bytes."
 - [ ] `node-web-streams.zig:1154`: "Settles a stream's closedPromise record where node's readableStreamClose and"

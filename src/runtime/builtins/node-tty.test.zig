@@ -18,6 +18,7 @@ const node_shared = @import("node-shared.zig");
 const node_tty = @import("node-tty.zig");
 const object = @import("../object.zig");
 const property_table = @import("../property-table.zig");
+const descriptor_reads = @import("../descriptor-reads.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
 const test_runtime = @import("../test-runtime.zig");
@@ -1386,8 +1387,8 @@ test "a stream holds a tty handle" {
 //
 // Checks the read, write and destroy workings a stream's options hold: a
 // write of bytes and of an empty view calls back with null, a write of no
-// view calls back with ERR_INVALID_ARG_TYPE, a read queues one step and a
-// second read while it waits does no work, and destroy calls back with
+// view calls back with ERR_INVALID_ARG_TYPE, a read starts one read of
+// the descriptor and a second read while it waits does no work, and destroy calls back with
 // the error it was given.
 //
 test "the stream workings move bytes and call back" {
@@ -1395,8 +1396,7 @@ test "the stream workings move bytes and call back" {
     // The options hold read, write and destroy functions. Writing a
     // Uint8Array of no bytes and one of two bytes to the pipe calls
     // back with null and counts the bytes on the handle; writing a number
-    // calls back with the type error; reading queues a step through
-    // setImmediate, which the test holds back so no descriptor read runs;
+    // calls back with the type error; reading waits for the descriptor;
     // and destroying calls back with its error.
     //
     var host: test_runtime.TestRuntime = undefined;
@@ -1405,16 +1405,6 @@ test "the stream workings move bytes and call back" {
     const rt = host.rt;
     const state = try make_state(rt);
     _ = install_process(rt, state);
-    node_shared.state_set(rt, state, "immediateQueue", node_shared.make_array(rt));
-    const immediate = node_shared.make_plain_function(
-        rt,
-        next_immediate_body,
-        "setImmediate",
-        1,
-        state,
-    );
-    const global_object = try node_shared.read_global(rt, "globalThis");
-    try node_shared.set_property(rt, global_object, "setImmediate", immediate);
     const pipe = try make_pipe(rt);
     defer close_pipe(pipe);
     const made = try node_tty.create_tty_object(rt, state);
@@ -1475,27 +1465,19 @@ test "the stream workings move bytes and call back" {
     try expect_text(rt, try property(rt, write_failure, "code"), "ERR_INVALID_ARG_TYPE");
     const handle = try property(rt, stream, "_handle");
     try expect_number(try property(rt, handle, "bytesWritten"), 2);
+    // The first read starts a read of the descriptor in the event loop, the second adds none, and
+    // destroying the stream stops it.
     const read = try property(rt, options, "read");
     _ = try function.call(rt, read, stream, &.{value_module.from_number(65536)});
     _ = try function.call(rt, read, stream, &.{value_module.from_number(65536)});
-    const immediate_queue = try node_shared.state_get(rt, state, "immediateQueue");
-    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, immediate_queue));
+    try testing.expectEqual(@as(usize, 1), rt.descriptor_reads.items.len);
+    try testing.expect(descriptor_reads.is_waiting(rt));
     const destroy = try property(rt, options, "destroy");
     const failure = object.create_plain_object(rt);
     _ = try function.call(rt, destroy, stream, &.{ failure, callback });
     try testing.expectEqual(@as(u64, 4), try node_shared.array_length(rt, callback_args));
     try testing.expectEqual(failure, try entry_at(rt, callback_args, 3));
-}
-
-//
-// setImmediate for the tests: queues its callback in the state without
-// running it, so a queued descriptor read does not run.
-//
-fn next_immediate_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
-    const state = node_shared.state_of(call);
-    const queue = try node_shared.state_get(rt, state, "immediateQueue");
-    _ = try node_shared.array_push(rt, queue, define.argument(call, 0));
-    return undefined_value;
+    try testing.expect(!descriptor_reads.is_waiting(rt));
 }
 
 //

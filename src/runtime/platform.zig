@@ -1406,6 +1406,7 @@ pub const macos_index = struct {
     pub const getpwnam: u32 = 119;
     pub const getgrnam: u32 = 120;
     pub const getrlimit: u32 = 121;
+    pub const select: u32 = 122;
 };
 
 //
@@ -1898,6 +1899,10 @@ pub const macos_imports = [_]ImportedFunction{
         .library = libsystem_path,
         .name = "getrlimit",
     },
+    .{
+        .library = libsystem_path,
+        .name = "select",
+    },
 };
 
 //
@@ -1988,33 +1993,34 @@ pub const windows_index = struct {
     pub const WaitForSingleObject: u32 = 80;
     pub const DuplicateHandle: u32 = 81;
     pub const SetNamedPipeHandleState: u32 = 82;
-    pub const WSASocketW: u32 = 83;
-    pub const bind: u32 = 84;
-    pub const listen: u32 = 85;
-    pub const accept: u32 = 86;
-    pub const connect: u32 = 87;
-    pub const setsockopt: u32 = 88;
-    pub const getsockopt: u32 = 89;
-    pub const shutdown: u32 = 90;
-    pub const recv: u32 = 91;
-    pub const send: u32 = 92;
-    pub const getsockname: u32 = 93;
-    pub const getpeername: u32 = 94;
-    pub const WSAPoll: u32 = 95;
-    pub const ioctlsocket: u32 = 96;
-    pub const WSAIoctl: u32 = 97;
-    pub const GetAddrInfoW: u32 = 98;
-    pub const FreeAddrInfoW: u32 = 99;
-    pub const GetNameInfoW: u32 = 100;
-    pub const if_nametoindex: u32 = 101;
-    pub const CreateNamedPipeW: u32 = 102;
-    pub const GetStartupInfoW: u32 = 103;
-    pub const GetGeoInfoW: u32 = 104;
-    pub const RegOpenKeyExW: u32 = 105;
-    pub const RegQueryInfoKeyW: u32 = 106;
-    pub const RegEnumKeyExW: u32 = 107;
-    pub const RegQueryValueExW: u32 = 108;
-    pub const RegCloseKey: u32 = 109;
+    pub const CreateThread: u32 = 83;
+    pub const WSASocketW: u32 = 84;
+    pub const bind: u32 = 85;
+    pub const listen: u32 = 86;
+    pub const accept: u32 = 87;
+    pub const connect: u32 = 88;
+    pub const setsockopt: u32 = 89;
+    pub const getsockopt: u32 = 90;
+    pub const shutdown: u32 = 91;
+    pub const recv: u32 = 92;
+    pub const send: u32 = 93;
+    pub const getsockname: u32 = 94;
+    pub const getpeername: u32 = 95;
+    pub const WSAPoll: u32 = 96;
+    pub const ioctlsocket: u32 = 97;
+    pub const WSAIoctl: u32 = 98;
+    pub const GetAddrInfoW: u32 = 99;
+    pub const FreeAddrInfoW: u32 = 100;
+    pub const GetNameInfoW: u32 = 101;
+    pub const if_nametoindex: u32 = 102;
+    pub const CreateNamedPipeW: u32 = 103;
+    pub const GetStartupInfoW: u32 = 104;
+    pub const GetGeoInfoW: u32 = 105;
+    pub const RegOpenKeyExW: u32 = 106;
+    pub const RegQueryInfoKeyW: u32 = 107;
+    pub const RegEnumKeyExW: u32 = 108;
+    pub const RegQueryValueExW: u32 = 109;
+    pub const RegCloseKey: u32 = 110;
 };
 
 //
@@ -2354,6 +2360,10 @@ pub const windows_imports = [_]ImportedFunction{
         .name = "SetNamedPipeHandleState",
     },
     .{
+        .library = "kernel32.dll",
+        .name = "CreateThread",
+    },
+    .{
         .library = "ws2_32.dll",
         .name = "WSASocketW",
     },
@@ -2464,7 +2474,7 @@ pub const windows_imports = [_]ImportedFunction{
 };
 
 comptime {
-    assert(macos_imports.len == macos_index.getrlimit + 1);
+    assert(macos_imports.len == macos_index.select + 1);
     assert(windows_imports.len == windows_index.RegCloseKey + 1);
 }
 
@@ -2601,6 +2611,14 @@ pub fn init_platform_start(
 // or short write is reported the same way.
 //
 pub fn write_bytes(platform: *const Platform, stream: Stream, bytes: []const u8) bool {
+    return write_bytes_code(platform, stream, bytes) == 0;
+}
+
+//
+// Writes `bytes` to standard output or standard error, as write_bytes does. Returns zero, or
+// libuv's negative error code for the write that failed, such as -32 for EPIPE on Linux.
+//
+pub fn write_bytes_code(platform: *const Platform, stream: Stream, bytes: []const u8) i32 {
     assert(stream != .standard_input);
     assert(bytes.len < (1 << 32));
     var handle = platform.standard_output;
@@ -4454,34 +4472,6 @@ pub fn resource_usage(platform: *const Platform) ResourceUsage {
 }
 
 //
-// Reads up to buffer.len bytes from standard input, waiting until some arrive or the
-// input ends, for process.stdin. Returns how many bytes were read, zero at the end of
-// the input, or the negative of the error number that stopped the read: an errno on
-// Linux and macOS and a Windows error code on Windows. A signal can stop the read with
-// EINTR on Linux and macOS when its handler was installed without restart; the handlers
-// install_signal_handler installs restart the read, so a caller that wants the signal
-// delivered while it waits must not block here.
-//
-pub fn read_standard_input(platform: *const Platform, buffer: []u8) i64 {
-    assert(buffer.len > 0);
-    switch (platform.os) {
-        .linux => {
-            return platform_linux.read_standard_input(buffer);
-        },
-        .macos => {
-            return platform_macos.read_standard_input(platform.imports, buffer);
-        },
-        .windows => {
-            return platform_windows.read_standard_input(
-                platform.imports,
-                platform.standard_input,
-                buffer,
-            );
-        },
-    }
-}
-
-//
 // Returns whether `stream` is a terminal, for process.stdin.isTTY and its kin: a TCGETS
 // ioctl on Linux, isatty on macOS and GetConsoleMode on Windows.
 //
@@ -4667,6 +4657,92 @@ pub fn fd_read(
 }
 
 //
+// A read of a descriptor that the event loop waits for, as libuv reads a pipe or a terminal: the
+// program goes on while nothing has arrived. On Windows a thread of its own makes the read,
+// since a console or an anonymous pipe has nothing to wait on.
+//
+pub const WaitingRead = struct {
+    //
+    // The descriptor.
+    //
+    fd: i64,
+
+    //
+    // Whether the read has finished.
+    //
+    done: bool,
+
+    //
+    // The error number of a read that failed, as fd_read gives it, or zero.
+    //
+    failed: i32,
+
+    //
+    // The number of bytes read into `buffer`, zero at the end of the input.
+    //
+    count: u32,
+
+    //
+    // The handle of the thread that reads on Windows, or zero when none does.
+    //
+    thread: u64,
+
+    //
+    // The platform the thread reads through.
+    //
+    platform: *const Platform,
+
+    //
+    // The bytes read, as many at a time as libuv asks for.
+    //
+    buffer: [65536]u8,
+};
+
+//
+// Starts a waiting read of `fd`. The read must stay where it is in memory until it finishes.
+//
+pub fn start_waiting_read(platform: *const Platform, fd: i64, read: *WaitingRead) void {
+    assert(fd >= 0);
+    read.platform = platform;
+    read.fd = fd;
+    read.done = false;
+    read.failed = 0;
+    read.count = 0;
+    read.thread = 0;
+    if (platform.os == .windows) {
+        platform_windows.start_read_thread(read);
+    }
+}
+
+//
+// Waits until one of `reads` finishes, or for `timeout_milliseconds`, or for as long as it takes
+// when that is -1, and sets `done` in each one that finished. A signal can end the wait early.
+//
+pub fn wait_for_reads(platform: *const Platform, reads: []const *WaitingRead, timeout_milliseconds: i32) void {
+    assert(reads.len > 0);
+    assert(timeout_milliseconds >= -1);
+    if (platform.os == .windows) {
+        return platform_windows.wait_for_read_threads(platform.imports, reads, timeout_milliseconds);
+    }
+    var ready: [64]bool = @splat(false);
+    const count = @min(reads.len, ready.len);
+    if (platform.os == .macos) {
+        platform_macos.wait_for_descriptors(platform.imports, reads[0..count], ready[0..count], timeout_milliseconds);
+    } else {
+        platform_linux.wait_for_descriptors(reads[0..count], ready[0..count], timeout_milliseconds);
+    }
+    for (reads[0..count], ready[0..count]) |read, is_ready| {
+        if (!is_ready) {
+            continue;
+        }
+        read.failed = fd_read(platform, read.fd, &read.buffer, &read.count);
+        // A descriptor another program made non-blocking can have nothing after all.
+        const again: i32 = if (platform.os == .macos) 35 else 11;
+        read.done = read.failed != again;
+    }
+}
+
+//
 // Writes up to bytes.len bytes of `bytes` to descriptor `fd` and writes
 // how many were written to `out_count`, which can be fewer than
 // bytes.len, for node:tty's stream write. On Windows only the three
@@ -4719,6 +4795,21 @@ pub fn install_signal_handler(platform: *const Platform, signal: u32) bool {
         .windows => {
             return platform_windows.install_signal_handler(platform.imports, signal);
         },
+    }
+}
+
+//
+// Ignores SIGPIPE, 13, and SIGXFSZ, 25, as node's PlatformInit does when a program starts, so a
+// write to a pipe whose other end is closed fails with EPIPE and a write past the file size
+// limit with EFBIG, where the signal would have ended the program. Windows has neither signal.
+//
+pub fn ignore_write_signals(platform: *const Platform) void {
+    for ([_]u32{ 13, 25 }) |signal| {
+        switch (platform.os) {
+            .linux => platform_linux.set_signal_ignored(signal, true),
+            .macos => platform_macos.set_signal_ignored(platform.imports, signal, true),
+            .windows => {},
+        }
     }
 }
 

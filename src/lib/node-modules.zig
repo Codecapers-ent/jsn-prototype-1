@@ -451,7 +451,7 @@ pub const modules = [_]NodeModule{
     .{ .name = "internal/globals/messaging", .is_internal = true, .native = .{ .exports = &.{ "MessageChannel", "MessagePort", "BroadcastChannel", "NodeEventTarget", "markAsUncloneable", "moveMessagePortToContext", "receiveMessageOnPort" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/event-target", "node:internal/globals/dom-exception", "node:internal/globals/clone" } } },
     .{ .name = "internal/globals/navigator", .is_internal = true, .native = .{ .exports = &.{ "Navigator", "navigator", "Lock", "LockManager", "locks" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/dom-exception", "node:diagnostics_channel" } } },
     .{ .name = "internal/globals/performance", .is_internal = true, .native = .{ .exports = &.{ "Performance", "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver", "PerformanceObserverEntryList", "PerformanceResourceTiming", "monitorEventLoopDelay", "eventLoopUtilization", "timerify", "createHistogram", "createSlidingWindowHistogram", "importHistogram", "performance", "constants" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/event-target", "node:internal/globals/dom-exception", "node:internal/globals/clone", "node:internal/histogram" } } },
-    .{ .name = "internal/globals/process", .is_internal = true, .native = .{ .exports = &.{ "default", "getSourceMapsSupport", "setSourceMapsSupport" }, .dependencies = &.{ "node:events", "node:internal/errors", "node:internal/process/warning", "node:internal/process/finalization" } } },
+    .{ .name = "internal/globals/process", .is_internal = true, .native = .{ .exports = &.{ "default", "getSourceMapsSupport", "setSourceMapsSupport", "setGetStdin" }, .dependencies = &.{ "node:events", "node:internal/errors", "node:internal/process/warning", "node:internal/process/finalization" } } },
     .{ .name = "internal/globals/url", .is_internal = true, .native = .{ .exports = &.{ "URL", "URLPattern", "URLSearchParams" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/web-streams" } } },
     .{ .name = "internal/globals/webstorage", .is_internal = true, .native = .{ .exports = &.{"Storage"}, .dependencies = &.{ "node:internal/globals/dom-exception" } } },
     .{ .name = "internal/globals/web-streams", .is_internal = true, .native = .{ .exports = &web_stream_exports, .dependencies = &.{ "node:internal/errors", "node:internal/encoding", "node:internal/globals/abort" } } },
@@ -468,6 +468,7 @@ pub const modules = [_]NodeModule{
     .{ .name = "internal/util/throttle", .is_internal = true, .native = .{ .exports = &.{"default"}, .dependencies = &.{ "node:internal/errors", "node:events", "node:timers" } } },
     .{ .name = "internal/util/types", .is_internal = true, .native = .{ .exports = &.{ "default", "isArgumentsObject", "isArrayBuffer", "isAsyncFunction", "isBigIntObject", "isBooleanObject", "isDate", "isExternal", "isGeneratorFunction", "isGeneratorObject", "isMap", "isMapIterator", "isModuleNamespaceObject", "isNativeError", "isNumberObject", "isPromise", "isProxy", "isRegExp", "isSet", "isSetIterator", "isSharedArrayBuffer", "isStringObject", "isSymbolObject", "isWeakMap", "isWeakSet", "isAnyArrayBuffer", "isBoxedPrimitive", "isArrayBufferView", "isDataView", "isTypedArray", "isUint8Array", "isUint8ClampedArray", "isUint16Array", "isUint32Array", "isInt8Array", "isInt16Array", "isInt32Array", "isFloat16Array", "isFloat32Array", "isFloat64Array", "isBigInt64Array", "isBigUint64Array", "isKeyObject", "isCryptoKey" }, .dependencies = &.{} } },
     .{ .name = "internal/process/finalization", .is_internal = true, .native = .{ .exports = &.{"createFinalization"}, .dependencies = &.{"node:internal/errors"} } },
+    .{ .name = "internal/globals/stdin", .is_internal = true, .native = .{ .exports = &.{}, .dependencies = &.{ "node:internal/globals/process", "node:internal/errors", "node:buffer", "node:stream", "node:tty", "node:fs" } } },
     .{ .name = "internal/process/warning", .is_internal = true, .native = .{ .exports = &.{ "emitWarning", "emitWarningSync", "onWarning", "resetForSerialization" }, .dependencies = &.{ "node:internal/errors", "node:path" } } },
     .{ .name = "fs", .native = .{ .exports = &fs_exports, .dependencies = &.{ "node:internal/errors", "node:buffer", "node:stream", "node:events", "node:internal/globals/process", "node:url" }, .global_modules = global_module_mask("URL") | global_module_mask("ReadableStream") } },
     .{ .name = "fs/promises", .native = .{ .exports = &fs_promises_exports, .dependencies = &.{"node:fs"}, .global_modules = global_module_mask("URL") | global_module_mask("ReadableStream") } },
@@ -553,7 +554,20 @@ pub const global_modules = [_]GlobalModule{
     .{ .name = "internal/globals/url", .globals = &.{ "URL", "URLPattern", "URLSearchParams" } },
     .{ .name = "internal/globals/web-streams", .globals = &web_stream_global_names },
     .{ .name = "internal/globals/webstorage", .globals = &.{ "Storage", "sessionStorage", "localStorage" } },
+    .{ .name = "internal/globals/stdin", .globals = &.{} },
 };
+
+//
+// The names of the process object's properties that give process.stdin. A program holds
+// node:internal/globals/stdin when one of its modules names one (names_standard_input in
+// lower-module.zig).
+//
+pub const standard_input_names = [_][]const u8{ "stdin", "openStdin" };
+
+//
+// The bit of node:internal/globals/stdin in a mask over global_modules.
+//
+pub const standard_input_mask: u64 = 1 << (global_modules.len - 1);
 
 //
 // The path of node:internal/errors, which the compiler compiles into every program whose code
@@ -568,6 +582,11 @@ pub const internal_errors_path = "node:internal/errors";
 pub const all_global_modules: u64 = (1 << global_modules.len) - 1;
 
 //
+// The mask of the modules that define a global, which code can reach through globalThis.
+//
+pub const all_globals_mask: u64 = all_global_modules & ~standard_input_mask;
+
+//
 // Returns the mask of the modules a program needs when its code names the global `name`: the
 // bit of the module that defines it, every bit for globalThis and global, or 0 for a name none
 // defines.
@@ -577,7 +596,7 @@ pub fn global_module_mask(name: []const u8) u64 {
     // module's globals.
     @setEvalBranchQuota(100_000);
     if (std.mem.eql(u8, name, "globalThis") or std.mem.eql(u8, name, "global")) {
-        return all_global_modules;
+        return all_globals_mask;
     }
     for (global_modules, 0..) |global_module, index| {
         for (global_module.globals) |global_name| {

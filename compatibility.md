@@ -30,13 +30,14 @@ These lines were gathered on 31 December 2026 by reading the docs, the audits an
 - [ ] **`'rejectionHandled'`:** never emitted. [event-loop.md](docs/event-loop.md#where-it-differs-from-node)
 - [ ] **Child processes and message channels:** checked every millisecond, where node sleeps until one has something to say, so their events can come a turn late. [event-loop.md](docs/event-loop.md#where-it-differs-from-node), [child-process.md](docs/child-process.md#differences-from-node)
 - [ ] **Order of ready sockets:** events of independent sockets can come in another order than node's on a busy machine. [HANDOVER.md](docs/HANDOVER.md#known-problems)
+- [ ] **Slow work blocks:** file operations, name lookups, compression and slow cryptography run on the program's one thread, and their callbacks run with the immediates. [event-loop.md](docs/event-loop.md#where-it-differs-from-node)
 
 ## The process object
 
-- [ ] **Standard streams:** `process.stdin`, `stdout` and `stderr` are not `node:stream` or tty streams, so `process.stdout instanceof Writable` is false, and they have no `columns`, `rows`, `setRawMode` or `resize` event. [HANDOVER.md](docs/HANDOVER.md#known-problems), [tty.md](docs/tty.md#where-it-departs-from-node)
+- [ ] **Standard streams:** `process.stdout` and `stderr` are not `node:stream` or tty streams, so `process.stdout instanceof Writable` is false, and they have no `columns`, `rows`, `setRawMode` or `resize` event. [HANDOVER.md](docs/HANDOVER.md#known-problems), [tty.md](docs/tty.md#where-it-departs-from-node)
+- [ ] **`process.stdin` from a pipe:** is a `Readable` and not a `net.Socket`, so it has no `remoteAddress`, `setTimeout` and the like, and a `ReadStream` of a file on Windows is one too. [node-modules.md](docs/node-modules.md#the-process-global)
 - [ ] **Last signal listener removed:** the system's default action is not restored, so the program carries on where node ends. [node-modules.md](docs/node-modules.md#the-process-global)
 - [ ] **Listener added with `EventEmitter.prototype.on.call(process, ...)`:** it installs no signal handler. [node-modules.md](docs/node-modules.md#the-process-global)
-- [ ] **`process.stdin.read(size)`:** ignores the size and gives the whole chunk. [node-modules.md](docs/node-modules.md#the-process-global)
 - [ ] **`console.log(process.env)`:** prints a `Proxy` and its target, not the variables. [node-modules.md](docs/node-modules.md#the-process-global)
 - [ ] **`process.title`:** setting it doesn't change the name the system shows. [node-modules.md](docs/node-modules.md#the-process-global)
 - [ ] **`process.getActiveResourcesInfo()`:** always an empty array. [node-modules.md](docs/node-modules.md#the-process-global)

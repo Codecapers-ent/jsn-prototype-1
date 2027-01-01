@@ -439,7 +439,7 @@ test "evaluate_native_module fills module and util/types exports" {
 // evaluate in dependency order, each once, as a program importing all of them would run them.
 //
 pub const NativeModules = struct {
-    program: Program(79),
+    program: Program(81),
     exports: [][]ExportInfo,
     requested: [][]u64,
     globals: []u64,
@@ -456,7 +456,7 @@ pub const NativeModules = struct {
         // test runtime can reuse the address of an earlier test's, so the state is
         // dropped first.
         node_dns.shared_runtime = null;
-        comptime std.debug.assert(table_modules.len == 79);
+        comptime std.debug.assert(table_modules.len == 81);
         self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
         errdefer allocator.free(self.exports);
         self.requested = try allocator.alloc([]u64, table_modules.len);
@@ -726,9 +726,14 @@ const table_modules = [_]struct {
         "node:internal/globals/dom-exception", "node:internal/globals/clone",
         "node:internal/histogram" } },
     .{ .path = "node:internal/globals/process", .exports = &.{ "default", "getSourceMapsSupport",
-        "setSourceMapsSupport" }, .dependencies = &.{
+        "setSourceMapsSupport", "setGetStdin" }, .dependencies = &.{
         "node:events", "node:internal/errors", "node:internal/process/warning",
         "node:internal/process/finalization" } },
+    .{ .path = "node:internal/globals/stdin", .exports = &.{}, .dependencies = &.{
+        "node:internal/globals/process", "node:internal/errors", "node:buffer", "node:stream",
+        "node:tty", "node:fs" } },
+    .{ .path = "node:tty", .exports = &.{ "default", "isatty", "ReadStream", "WriteStream" },
+        .dependencies = &.{ "node:internal/errors", "node:stream", "node:buffer" } },
     .{ .path = "node:internal/globals/url", .exports = &.{ "URL", "URLPattern", "URLSearchParams" },
         .dependencies = &.{ "node:internal/errors", "node:internal/globals/web-streams" } },
     .{ .path = "node:internal/globals/web-streams", .exports = &.{ "ReadableStream",

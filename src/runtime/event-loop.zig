@@ -16,6 +16,7 @@ const array = @import("array.zig");
 const async_context = @import("async-context.zig");
 const console = @import("builtins/console.zig");
 const node_process = @import("builtins/node-process.zig");
+const descriptor_reads = @import("descriptor-reads.zig");
 const function = @import("function.zig");
 const object = @import("object.zig");
 const object_layout = @import("object-layout.zig");
@@ -620,26 +621,33 @@ pub fn queue_immediate(rt: *Runtime, callback: Value, arguments: Value) Value {
 // clearImmediate: drops a queued immediate.
 //
 pub fn clear_immediate(rt: *Runtime, handle: Value) void {
-    if (!value_module.is_object(handle) or object_layout.class_of(handle) != .immediate) {
-        return;
-    }
-    const slot = object_layout.layout_of(TimerObject, handle).slot;
-    if (slot < rt.immediate_head or slot >= rt.immediates.items.len) {
-        return;
-    }
-    const immediate = &rt.immediates.items[slot];
-    if (immediate.object == handle and immediate.callback != empty_value) {
-        immediate.callback = empty_value;
-        async_context.queue_destroy(rt, immediate.async_id);
-    }
+    const immediate = queued_immediate(rt, handle) orelse return;
+    immediate.callback = empty_value;
+    async_context.queue_destroy(rt, immediate.async_id);
 }
 
 //
-// Returns whether an immediate waits to run.
+// Returns the queued immediate `handle` is, or null for one that ran, runs or was cleared.
+//
+pub fn queued_immediate(rt: *Runtime, handle: Value) ?*runtime_state.Immediate {
+    if (!value_module.is_object(handle) or object_layout.class_of(handle) != .immediate) {
+        return null;
+    }
+    const slot = object_layout.layout_of(TimerObject, handle).slot;
+    if (slot < rt.immediate_head or slot >= rt.immediates.items.len) {
+        return null;
+    }
+    const immediate = &rt.immediates.items[slot];
+    return if (immediate.object == handle and immediate.callback != empty_value) immediate else null;
+}
+
+//
+// Returns whether an immediate that keeps the event loop alive waits to run. One whose unref()
+// was called runs with the others when something else brings the loop round, as node's do.
 //
 pub fn has_pending_immediates(rt: *const Runtime) bool {
     for (rt.immediates.items[rt.immediate_head..]) |immediate| {
-        if (immediate.callback != empty_value) {
+        if (immediate.callback != empty_value and immediate.referenced != 0) {
             return true;
         }
     }
@@ -750,8 +758,8 @@ pub fn wait_for_timers(rt: *Runtime) void {
 
 //
 // Returns whether the loop has more to do: a referenced timer, a queued immediate, a
-// signal listener, a referenced socket or server, or a referenced or closing message
-// port.
+// signal listener, a referenced socket or server, a referenced read of a descriptor, or a
+// referenced or closing message port.
 //
 pub fn is_alive(rt: *const Runtime) bool {
     if (async_context.destroy_queued(rt)) {
@@ -770,6 +778,9 @@ pub fn is_alive(rt: *const Runtime) bool {
         return true;
     }
     if (rt.io_closing > 0) {
+        return true;
+    }
+    if (descriptor_reads.is_referenced(rt)) {
         return true;
     }
     return has_pending_immediates(rt);
@@ -850,16 +861,12 @@ pub fn run_socket_closes(rt: *Runtime) Outcome {
 }
 
 //
-// Calls the socket poll hook with the longest it may wait for a socket to become
-// ready, in milliseconds: zero when an immediate waits or a timer is due, the time
-// until the earliest timer otherwise, capped while signal listeners exist as
-// wait_for_timers caps its wait, and -1 when no timer waits. Returns whether the
-// hook ran anything, and false when no hook is set.
+// Returns the longest the poll phase may wait for something to become ready, in milliseconds:
+// zero when an immediate waits or a timer is due, the time until the earliest timer otherwise,
+// capped while signal listeners exist as wait_for_timers caps its wait, and -1 when no timer
+// waits.
 //
-pub fn poll_io(rt: *Runtime) Outcome {
-    if (rt.io_hook == undefined_value) {
-        return .completed;
-    }
+pub fn poll_wait(rt: *const Runtime) f64 {
     var wait_milliseconds: f64 = -1;
     if (has_pending_immediates(rt) or has_port_work(rt)) {
         wait_milliseconds = 0;
@@ -872,6 +879,27 @@ pub fn poll_io(rt: *Runtime) Outcome {
         if (wait_milliseconds < 0 or wait_milliseconds > cap) {
             wait_milliseconds = cap;
         }
+    }
+    return wait_milliseconds;
+}
+
+//
+// The longest the loop waits for a socket while it also waits for a read of a descriptor, in
+// milliseconds: each has its own wait, so it looks at the two in turn.
+//
+pub const shared_wait_milliseconds: f64 = 1;
+
+//
+// Calls the socket poll hook with the longest it may wait for a socket to become ready. Returns
+// whether the hook ran anything, and false when no hook is set.
+//
+pub fn poll_io(rt: *Runtime) Outcome {
+    if (rt.io_hook == undefined_value) {
+        return .completed;
+    }
+    var wait_milliseconds = poll_wait(rt);
+    if (descriptor_reads.is_waiting(rt) and (wait_milliseconds < 0 or wait_milliseconds > shared_wait_milliseconds)) {
+        wait_milliseconds = shared_wait_milliseconds;
     }
     const argument = value_module.from_number(wait_milliseconds);
     _ = function.call(rt, rt.io_hook, undefined_value, &.{argument}) catch {
@@ -902,12 +930,22 @@ pub fn run_event_loop(rt: *Runtime) Outcome {
         if (!is_alive(rt)) {
             break;
         }
-        if (rt.io_hook != undefined_value and rt.io_referenced > 0) {
+        const reads = descriptor_reads.is_waiting(rt);
+        if (rt.io_hook != undefined_value and rt.io_open > 0) {
             // Sockets wait: the poll hook waits for one to become ready, for no
             // longer than the next timer or immediate allows, and runs what became
             // ready, as node's poll phase does.
             _ = update_loop_time(rt);
             outcome = poll_io(rt);
+            if (outcome == .completed and reads) {
+                outcome = descriptor_reads.poll(rt, 0);
+            }
+            if (outcome != .completed) {
+                break;
+            }
+        } else if (reads) {
+            _ = update_loop_time(rt);
+            outcome = descriptor_reads.poll(rt, @intFromFloat(@min(poll_wait(rt), std.math.maxInt(i32))));
             if (outcome != .completed) {
                 break;
             }

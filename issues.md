@@ -13,18 +13,9 @@ These are not faults in existing code, so they are not on the list:
 - Checks that don't run in CI, which [remaining-work.md](docs/remaining-work.md#checks-off-in-ci-on-windows-and-the-macs) lists, and the hardening in [TODO.md](TODO.md) and [security.md](docs/security.md).
 - Bun's standard library, and the npm packages still to be tested.
 
-## Event loop
+## Child processes
 
-- **Standard input blocks:** waiting for input stops timers, sockets and everything else. [event-loop.md](docs/event-loop.md#where-it-differs-from-node)
-- **Slow work blocks:** file operations, name lookups, compression and slow cryptography run on the program's one thread, and their callbacks run with the immediates. [event-loop.md](docs/event-loop.md#where-it-differs-from-node)
-- **`unref()` on a server or socket:** it accepts and receives nothing while only a timer keeps the program alive. [event-loop.md](docs/event-loop.md#where-it-differs-from-node)
-- **`unref()` on a child process:** its output and `'exit'` event don't arrive. [event-loop.md](docs/event-loop.md#where-it-differs-from-node)
-- **`immediate.unref()`:** does nothing, so the immediate keeps the program alive. [event-loop.md](docs/event-loop.md#where-it-differs-from-node)
-
-## The process object
-
-- **`process.stdin.setEncoding`:** a character split between two chunks comes out wrong. [node-modules.md](docs/node-modules.md#the-process-global)
-- **`process.stdin.pause()` and `pipe`:** a read already waiting still delivers its chunk, `pipe` ignores backpressure, and `unpipe` leaves the pipe's listeners on. [node-modules.md](docs/node-modules.md#the-process-global)
+- **Ticks between a child's events:** the events that are ready in one turn come one after another, and the `process.nextTick` callbacks and promise jobs that each queues run after them all, where node runs them before the next event. [node-child-process.zig](src/runtime/builtins/node-child-process.zig) (`poll_child`)
 
 ## Files and streams
 

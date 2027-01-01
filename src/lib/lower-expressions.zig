@@ -680,6 +680,7 @@ pub fn lower_object(
         switch (data) {
             .spread_element => |argument| {
                 try lower_expression(gpa, function, argument, value);
+                function.module.copies_properties = true;
                 try call(gpa, function, null, "jsn_copy_data_properties", &.{ object, value });
             },
             .property => |property| try __lower_object_property(

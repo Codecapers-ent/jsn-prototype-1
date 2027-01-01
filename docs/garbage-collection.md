@@ -219,6 +219,7 @@ Every root, stack word and traced word goes through `mark_word`. The only precis
 | `symbol_registry` | The symbols of `Symbol.for`, which never die. |
 | `jobs` | Every queued job's operands: promise reactions, thenable jobs, `queueMicrotask` callbacks and `FinalizationRegistry` cleanups. The list is cleared only when the whole queue has run, so the jobs already run are scanned too until then. |
 | `timer_slots` | Every timer's callback, arguments and `Timeout` object. |
+| `descriptor_reads` | What each read of a descriptor gives its callback, and its async context. |
 | `immediates` | Every `setImmediate` callback, its arguments and its `Immediate` object. |
 | `unhandled_rejections` | Promises rejected with no handler, waiting to be reported. |
 | `rooted_values` | The slices of values in system memory that native functions running now have registered with `runtime_state.root_values`, such as the matches of `RegExp.prototype[Symbol.replace]`, the objects `inspect` is formatting and the entries of a zip archive being read. |

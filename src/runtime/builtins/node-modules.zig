@@ -65,6 +65,7 @@ const node_readline = @import("node-readline.zig");
 const node_sqlite = @import("node-sqlite.zig");
 const node_source_map = @import("node-source-map.zig");
 const node_process_module = @import("node-process-module.zig");
+const node_process_stdin = @import("node-process-stdin.zig");
 const node_stream = @import("node-stream.zig");
 const node_string_decoder = @import("node-string-decoder.zig");
 const node_test = @import("node-test.zig");
@@ -135,6 +136,7 @@ pub const native_evaluators = [_]NativeEvaluator{
     .{ .path = "node:internal/globals/process", .evaluate = &node_globals_process.evaluate_process },
     .{ .path = "node:internal/primordials", .evaluate = &node_primordials.evaluate_primordials },
     .{ .path = "node:internal/process/finalization", .evaluate = &node_process_finalization.evaluate_finalization },
+    .{ .path = "node:internal/globals/stdin", .evaluate = &node_process_stdin.evaluate_process_stdin },
     .{ .path = "node:internal/process/warning", .evaluate = &node_warnings.evaluate_warning },
     .{ .path = "node:module", .evaluate = &evaluate_module },
     .{ .path = "node:buffer", .evaluate = &node_buffer_module.evaluate_buffer_module },

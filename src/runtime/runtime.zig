@@ -86,6 +86,7 @@ pub export fn jsn_runtime_start(
         arguments_or_stack,
         environment,
     );
+    platform_module.ignore_write_signals(&platform);
     const info: *const program_info.ProgramInfo = @ptrFromInt(program);
     program_info.apply_relocations(info, image_base);
     const rt = realm.create_runtime(&platform, @frameAddress());

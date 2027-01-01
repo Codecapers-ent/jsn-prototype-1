@@ -721,7 +721,7 @@ pub fn unref_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// Calls `method`, ref or unref, on the worker's process and its channel.
+// Calls `method`, ref or unref, on the worker's process, its output pipes and its channel.
 //
 pub fn set_referenced(rt: *Runtime, call: *const NativeCall, method: []const u8) Thrown!Value {
     const state = node_shared.state_of(call);
@@ -731,6 +731,12 @@ pub fn set_referenced(rt: *Runtime, call: *const NativeCall, method: []const u8)
         return undefined_value;
     }
     _ = try node_shared.call_method(rt, child, method, &.{});
+    for ([_][]const u8{ "stdout", "stderr" }) |name| {
+        const stream = try node_shared.property(rt, child, name);
+        if (value_module.is_object(stream)) {
+            _ = try node_shared.call_method(rt, stream, method, &.{});
+        }
+    }
     const channel = try node_shared.property(rt, child, "channel");
     if (to_boolean(channel)) {
         _ = try node_shared.call_method(rt, channel, method, &.{});

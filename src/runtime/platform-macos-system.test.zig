@@ -95,11 +95,14 @@ test "writes, memory, clocks, randomness and the local offset" {
             return @min(arguments[2], 3);
         }
     }.write;
-    try testing.expect(macos.write(&imports, 1, "abc"));
-    try testing.expect(!macos.write(&imports, 1, "abcdef"));
+    try testing.expectEqual(0, macos.write(&imports, 1, "abc"));
+    // A short write is finished with another.
+    try testing.expectEqual(0, macos.write(&imports, 1, "abcdef"));
+    try testing.expectEqual(3, fakes.calls[index.write]);
     fakes.handlers[index.write] = null;
     fakes.results[index.write] = minus_one;
-    try testing.expect(!macos.write(&imports, 1, "a"));
+    errno_value = 32;
+    try testing.expectEqual(-32, macos.write(&imports, 1, "a"));
 
     const memory = macos.map(&imports, 4096).?;
     try testing.expect(macos.protect_none(&imports, memory, 4096));
@@ -621,14 +624,55 @@ fn tcsetattr(arguments: *const fakes.Arguments) u64 {
     return 0;
 }
 
-test "standard input, terminals and signal handlers" {
+//
+// A select that finds `select_ready` of the descriptors asked for, a word of bits for each 32.
+//
+var select_ready: u32 = 0;
+
+fn select(arguments: *const fakes.Arguments) u64 {
+    const set = fakes.many(u32, arguments[1]);
+    set[0] &= select_ready;
+    return @popCount(set[0]);
+}
+
+test "waiting reads, terminals and signal handlers" {
     var imports = macos_table();
+    fakes.handlers[index.select] = select;
     fakes.results[index.read] = 4;
-    var buffer: [8]u8 = undefined;
-    try testing.expectEqual(@as(i64, 4), macos.read_standard_input(&imports, &buffer));
+    const host: platform.Platform = .{ .os = .macos, .imports = &imports, .standard_input = 0, .standard_output = 1, .standard_error = 2, .arguments = 0, .environment = 0 };
+    var first: platform.WaitingRead = undefined;
+    var second: platform.WaitingRead = undefined;
+    platform.start_waiting_read(&host, 0, &first);
+    platform.start_waiting_read(&host, 5, &second);
+    select_ready = 0;
+    platform.wait_for_reads(&host, &.{ &first, &second }, 10);
+    try testing.expect(!first.done and !second.done);
+    select_ready = 1 << 5;
+    platform.wait_for_reads(&host, &.{ &first, &second }, -1);
+    try testing.expect(!first.done and second.done);
+    try testing.expectEqual(@as(u32, 4), second.count);
+    // Nothing after all, then an error.
+    select_ready = 1;
     fakes.results[index.read] = minus_one;
+    errno_value = 35;
+    platform.wait_for_reads(&host, &.{&first}, -1);
+    try testing.expect(!first.done);
     errno_value = 9;
-    try testing.expectEqual(@as(i64, -9), macos.read_standard_input(&imports, &buffer));
+    platform.wait_for_reads(&host, &.{&first}, -1);
+    try testing.expect(first.done and first.failed == 9);
+    // A descriptor select can't take is read at once, and so is each when select fails.
+    platform.start_waiting_read(&host, 2000, &first);
+    platform.wait_for_reads(&host, &.{&first}, -1);
+    try testing.expect(first.done);
+    platform.start_waiting_read(&host, 0, &first);
+    fakes.handlers[index.select] = null;
+    fakes.results[index.select] = minus_one;
+    platform.wait_for_reads(&host, &.{&first}, -1);
+    try testing.expect(first.done);
+    errno_value = 4;
+    platform.start_waiting_read(&host, 0, &first);
+    platform.wait_for_reads(&host, &.{&first}, -1);
+    try testing.expect(!first.done);
     fakes.results[index.isatty] = 1;
     try testing.expect(macos.stream_is_tty(&imports, 0));
     fakes.results[index.isatty] = 0;
@@ -676,6 +720,10 @@ test "standard input, terminals and signal handlers" {
     try testing.expect(macos.install_signal_handler(&imports, 2));
     try testing.expect(!macos.install_signal_handler(&imports, 0));
     try testing.expect(!macos.install_signal_handler(&imports, 99));
+    fakes.calls[index.sigaction] = 0;
+    macos.set_signal_ignored(&imports, 13, true);
+    macos.set_signal_ignored(&imports, 13, false);
+    try testing.expectEqual(2, fakes.calls[index.sigaction]);
     _ = platform.take_pending_signals(undefined);
     macos.__signal_handler(15);
     macos.__signal_handler(0);

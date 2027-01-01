@@ -191,14 +191,35 @@ test "failed writes before a tick join one error, and the first error is ignored
     const rt = harness.rt;
     console.process_failed_writes(rt);
     try std.testing.expect(!rt.standard_output_error_emitted);
-    console.note_failed_write(rt);
-    console.note_failed_write(rt);
+    console.note_failed_write(rt, -28);
+    console.note_failed_write(rt, -28);
     try std.testing.expect(rt.standard_output_failed);
     console.process_failed_writes(rt);
     try std.testing.expect(!rt.standard_output_failed);
     try std.testing.expect(rt.standard_output_error_emitted);
     console.process_failed_writes(rt);
     try std.testing.expect(rt.standard_output_error_emitted);
+    try std.testing.expectEqual(-28, rt.standard_output_error);
+}
+
+test "a failed write's error has node's message for a file and for a pipe" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const windows = rt.platform.os == .windows;
+    var buffer: [128]u8 = undefined;
+    const pipe = console.describe_write_error(rt, .standard_output, if (windows) -4047 else -32, &buffer);
+    try std.testing.expectEqualStrings("EPIPE", pipe.name);
+    try std.testing.expectEqualStrings("write EPIPE", pipe.message);
+    try std.testing.expect(pipe.through_stream);
+    const file = console.describe_write_error(rt, .standard_output, if (windows) -4055 else -28, &buffer);
+    try std.testing.expectEqualStrings("ENOSPC", file.name);
+    if (!file.through_stream) {
+        try std.testing.expectEqualStrings("ENOSPC: no space left on device, write", file.message);
+    }
+    const other = console.describe_write_error(rt, .standard_output, -122, &buffer);
+    try std.testing.expectEqualStrings("Unknown system error -122", other.name);
 }
 
 test "note_failed_write calls the process's hook instead of noting the failure once it is set" {
@@ -207,11 +228,11 @@ test "note_failed_write calls the process's hook instead of noting the failure o
     defer harness.deinit();
     const rt = harness.rt;
     rt.write_failed_hook = test_runtime.lookup(rt, "Object.is");
-    console.note_failed_write(rt);
+    console.note_failed_write(rt, -28);
     try std.testing.expect(!rt.standard_output_failed);
     // A hook that throws loses its exception rather than passing it to console.log's caller.
     rt.write_failed_hook = test_runtime.lookup(rt, "Symbol.prototype.toString");
-    console.note_failed_write(rt);
+    console.note_failed_write(rt, -28);
     try std.testing.expect(!rt.standard_output_failed);
     try std.testing.expectEqual(value_module.undefined_value, rt.pending_exception);
     rt.write_failed_hook = value_module.undefined_value;

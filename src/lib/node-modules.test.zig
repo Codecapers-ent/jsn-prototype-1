@@ -106,8 +106,8 @@ test "global_module_mask finds the module that defines a global" {
     try expectEqual(@as(u64, 1), @popCount(abort_mask));
     const index = @ctz(abort_mask);
     try expectEqualStrings("node:internal/globals/abort", node_modules.global_module_path(index));
-    try expectEqual(node_modules.all_global_modules, node_modules.global_module_mask("globalThis"));
-    try expectEqual(node_modules.all_global_modules, node_modules.global_module_mask("global"));
+    try expectEqual(node_modules.all_globals_mask, node_modules.global_module_mask("globalThis"));
+    try expectEqual(node_modules.all_globals_mask, node_modules.global_module_mask("global"));
     const performance_mask = node_modules.global_module_mask("performance");
     try expectEqual(performance_mask, node_modules.global_module_mask("PerformanceObserver"));
     try expectEqual(@as(u64, 1), @popCount(performance_mask));
@@ -124,7 +124,9 @@ test "every global module is an internal module that defines globals" {
         const path = node_modules.global_module_path(index);
         try expect(node_modules.defines_globals(path));
         try expectEqualStrings(path, node_modules.internal_module_path(path).?);
-        try expect(global_module.globals.len > 0);
+        // Only the module of process.stdin, which is no global of its own, defines none.
+        const is_standard_input = @as(u64, 1) << @intCast(index) == node_modules.standard_input_mask;
+        try expectEqual(is_standard_input, global_module.globals.len == 0);
         for (global_module.globals) |name| {
             try expectEqual(@as(u64, 1) << @intCast(index), node_modules.global_module_mask(name));
         }

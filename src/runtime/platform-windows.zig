@@ -211,10 +211,10 @@ pub fn standard_handle(imports: [*]const u64, stream: platform.Stream) u64 {
 // Writes `bytes` to a handle with WriteFile, calling it again for the rest after a short write.
 // A call that fails or writes nothing is tried again after a millisecond, up to write_attempts
 // times in all, since a file that another process holds open for a moment, such as a virus
-// scanner, can refuse a write that succeeds an instant later. Returns whether every byte was
-// written.
+// scanner, can refuse a write that succeeds an instant later. Returns zero, or libuv's negative
+// error code for the write that failed.
 //
-pub fn write(imports: [*]const u64, handle: u64, bytes: []const u8) bool {
+pub fn write(imports: [*]const u64, handle: u64, bytes: []const u8) i32 {
     const function = imported(WriteFileFunction, imports, windows_index.WriteFile);
     var remaining = bytes;
     var failed_attempts: u32 = 0;
@@ -224,7 +224,9 @@ pub fn write(imports: [*]const u64, handle: u64, bytes: []const u8) bool {
         if (succeeded == 0 or written == 0) {
             failed_attempts += 1;
             if (failed_attempts == write_attempts) {
-                return false;
+                // A disk with no room left can also take nothing without failing.
+                const code = if (succeeded == 0) last_error(imports) else 112;
+                return uv_error_of_write(code);
             }
             sleep(imports, std.time.ns_per_ms);
             continue;
@@ -232,7 +234,23 @@ pub fn write(imports: [*]const u64, handle: u64, bytes: []const u8) bool {
         assert(written <= remaining.len);
         remaining = remaining[written..];
     }
-    return true;
+    return 0;
+}
+
+//
+// libuv's error code for the Windows error `code` of a failed WriteFile, as its
+// uv_translate_sys_error maps it: EPERM, EBADF, ENOSPC, EOF, EPIPE or UNKNOWN.
+//
+fn uv_error_of_write(code: i32) i32 {
+    assert(code != 0);
+    return switch (code) {
+        5 => -4048,
+        6 => -4083,
+        112 => -4055,
+        109 => -4095,
+        230, 232, 233 => -4047,
+        else => -4094,
+    };
 }
 
 //
@@ -2395,37 +2413,6 @@ pub fn resource_usage(imports: [*]const u64) platform.ResourceUsage {
         usage.minor_page_faults = counters.page_fault_count;
     }
     return usage;
-}
-
-//
-// Reads up to buffer.len bytes from the standard input `handle` with ReadFile, waiting
-// for input. Returns how many bytes were read, zero at the end of the input, which
-// ReadFile reports as ERROR_HANDLE_EOF, 38, or ERROR_BROKEN_PIPE, 109, for a closed
-// pipe, or the negative of the Windows error code that stopped the read.
-//
-pub fn read_standard_input(imports: [*]const u64, handle: u64, buffer: []u8) i64 {
-    assert(buffer.len > 0);
-    assert(buffer.len <= std.math.maxInt(u32));
-    var read_count: u32 = 0;
-    const function = imported(ReadFileFunction, imports, windows_index.ReadFile);
-    const succeeded = function(
-        handle,
-        buffer.ptr,
-        @intCast(buffer.len),
-        &read_count,
-        null,
-    );
-    if (succeeded == 0) {
-        const get_error = imported(GetLastErrorFunction, imports, windows_index.GetLastError);
-        const code = get_error();
-        if (code == 38 or code == 109) {
-            return 0;
-        }
-        assert(code != 0);
-        return -@as(i64, @intCast(code));
-    }
-    assert(read_count <= buffer.len);
-    return read_count;
 }
 
 //
@@ -9096,6 +9083,72 @@ pub fn datagram_set_multicast_interface(
     );
 }
 
+
+//
+// The signature of CreateThread. The thread's function is passed as its address.
+//
+pub const CreateThreadFunction = *const fn (?*anyopaque, u64, u64, *anyopaque, u32, ?*u32) callconv(windows_call) u64;
+
+//
+// Makes the thread that makes a waiting read, as platform.start_waiting_read describes. When the
+// system gives no thread, the read is done with the error that stopped it.
+//
+pub fn start_read_thread(read: *platform.WaitingRead) void {
+    assert(read.thread == 0);
+    const imports = read.platform.imports;
+    const function = imported(CreateThreadFunction, imports, windows_index.CreateThread);
+    read.thread = function(null, 0, @intFromPtr(&read_thread), read, 0, null);
+    if (read.thread == 0) {
+        read.failed = __file_last_error(imports);
+        read.done = true;
+    }
+}
+
+//
+// What the thread of a waiting read runs: the read, whose result the main thread takes once the
+// thread has ended. It touches nothing else of the program's.
+//
+fn read_thread(read: *platform.WaitingRead) callconv(windows_call) u32 {
+    read.failed = platform.fd_read(read.platform, read.fd, &read.buffer, &read.count);
+    return 0;
+}
+
+//
+// Waits for the threads of `reads`, as platform.wait_for_reads describes. With more than one, it
+// looks at each in turn a millisecond at a time.
+//
+pub fn wait_for_read_threads(imports: [*]const u64, reads: []const *platform.WaitingRead, timeout_milliseconds: i32) void {
+    const wait_function = imported(WaitForSingleObjectFunction, imports, windows_index.WaitForSingleObject);
+    const infinite: u32 = 0xFFFFFFFF;
+    var left = timeout_milliseconds;
+    while (true) {
+        var some_done = false;
+        for (reads, 0..) |read, index| {
+            if (!read.done) {
+                var wait: u32 = 0;
+                if (index == 0 and !some_done) {
+                    if (reads.len == 1) {
+                        wait = if (left < 0) infinite else @intCast(left);
+                        left = 0;
+                    } else if (left != 0) {
+                        wait = 1;
+                        left = if (left < 0) left else left - 1;
+                    }
+                }
+                if (wait_function(read.thread, wait) != 0) {
+                    continue;
+                }
+                _ = __file_close_handle(imports, read.thread);
+                read.thread = 0;
+                read.done = true;
+            }
+            some_done = true;
+        }
+        if (some_done or left == 0) {
+            return;
+        }
+    }
+}
 
 test {
     _ = @import("platform-windows.test.zig");

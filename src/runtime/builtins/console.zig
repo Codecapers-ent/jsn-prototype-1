@@ -17,6 +17,7 @@ const function = @import("../function.zig");
 const inspect = @import("../inspect.zig");
 const intern = @import("../intern.zig");
 const json = @import("json.zig");
+const node_uv_errors = @import("node-uv-errors.zig");
 const number_format = @import("../number-format.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
@@ -1031,10 +1032,9 @@ pub fn write_console_bytes(
     assert(bytes.len > 0);
     const target = try stream_of(rt, instance, stream);
     if (is_global_console(rt, instance) and is_process_stream(rt, stream, target)) {
-        if (!platform_module.write_bytes(&rt.platform, stream, bytes)) {
-            if (stream == .standard_output) {
-                note_failed_write(rt);
-            }
+        const code = platform_module.write_bytes_code(&rt.platform, stream, bytes);
+        if (code != 0 and stream == .standard_output) {
+            note_failed_write(rt, code);
         }
         return;
     }
@@ -1885,29 +1885,100 @@ pub fn write_line(
 }
 
 //
-// What Node prints on standard error when a failed write ends the program.
+// The errors a write to a standard stream gives, from libuv's table: a program that only writes
+// with console.log holds these and not the whole table.
 //
-pub const unhandled_write_error_text =
-    \\node:events:505
-    \\    throw er; // Unhandled 'error' event
-    \\    ^
-    \\
-    \\Error: ENOSPC: no space left on device, write
-    \\
-;
+const write_errors = blk: {
+    const names = [_][]const u8{
+        "EAGAIN", "EBADF", "EFBIG", "EINVAL", "EIO", "ENOSPC", "ENXIO", "EOF", "EPERM", "EPIPE",
+    };
+    @setEvalBranchQuota(20_000);
+    var found: [names.len]node_uv_errors.UvError = undefined;
+    for (names, &found) |name, *entry| {
+        entry.* = for (node_uv_errors.uv_errors) |known| {
+            if (std.mem.eql(u8, known.name, name)) {
+                break known;
+            }
+        } else unreachable;
+    }
+    break :blk found;
+};
 
 //
-// Records a failed write to standard output. In node the write marks process.stdout errored and
+// The name and message of a failed write's error, whose bytes the caller's buffer holds, and
+// whether a libuv stream made it, which sets its properties in another order than fs.writeSync.
+//
+pub const WriteError = struct {
+    name: []const u8,
+    message: []const u8,
+    through_stream: bool,
+};
+
+//
+// Returns the name and message node gives the error of a write to standard output or standard
+// error that failed with libuv's error code `code`. node writes to a file with fs.writeSync, whose
+// error holds libuv's message, and to a pipe or a terminal through a libuv stream, whose error
+// holds the name alone. Only a pipe or a terminal gives EPIPE, EAGAIN and EOF.
+//
+pub fn describe_write_error(
+    rt: *Runtime,
+    stream: platform_module.Stream,
+    code: i32,
+    buffer: *[128]u8,
+) WriteError {
+    assert(code < 0);
+    // libuv's name and message for a code it doesn't know, such as Linux's EDQUOT.
+    const unknown = std.fmt.bufPrint(buffer[0..32], "Unknown system error {d}", .{code}) catch unreachable;
+    const known: node_uv_errors.UvError = for (write_errors) |entry| {
+        if (node_uv_errors.code_on(entry, rt.platform.os) == code) {
+            break entry;
+        }
+    } else .{ .name = unknown, .message = unknown, .linux = code, .macos = code, .windows = code };
+    const through_stream = for ([_][]const u8{ "EPIPE", "EAGAIN", "EOF" }) |name| {
+        if (std.mem.eql(u8, known.name, name)) {
+            break true;
+        }
+    } else platform_module.stream_is_tty(&rt.platform, stream);
+    const message = if (through_stream)
+        std.fmt.bufPrint(buffer[32..], "write {s}", .{known.name}) catch unreachable
+    else
+        std.fmt.bufPrint(buffer[32..], "{s}: {s}, write", .{ known.name, known.message }) catch unreachable;
+    return .{ .name = known.name, .message = message, .through_stream = through_stream };
+}
+
+//
+// Writes on standard error what node prints when a failed write with libuv's error code `code`
+// ends the program.
+//
+pub fn report_unhandled_write_error(rt: *Runtime, stream: platform_module.Stream, code: i32) void {
+    var buffer: [128]u8 = undefined;
+    const described = describe_write_error(rt, stream, code, &buffer);
+    const parts = [_][]const u8{
+        "node:events:505\n    throw er; // Unhandled 'error' event\n    ^\n\nError: ",
+        described.message,
+        "\n",
+    };
+    for (parts) |part| {
+        _ = platform_module.write_bytes(&rt.platform, .standard_error, part);
+    }
+}
+
+//
+// Records a write to standard output that failed with libuv's error code `code`. In node the write marks process.stdout errored and
 // queues the 'error' event on the next tick, so further writes before that tick join the same
 // error (see process_failed_writes).
 //
-pub fn note_failed_write(rt: *Runtime) void {
+pub fn note_failed_write(rt: *Runtime, code: i32) void {
+    assert(code < 0);
     // Once the process global has loaded, process.stdout keeps the stream's state, as in node.
     if (rt.write_failed_hook != value_module.undefined_value) {
-        _ = function.call(rt, rt.write_failed_hook, value_module.undefined_value, &.{}) catch {
+        _ = function.call(rt, rt.write_failed_hook, value_module.undefined_value, &.{value_module.from_number(@floatFromInt(code))}) catch {
             _ = promise.take_exception(rt);
         };
         return;
+    }
+    if (!rt.standard_output_failed) {
+        rt.standard_output_error = code;
     }
     rt.standard_output_failed = true;
 }
@@ -1925,7 +1996,7 @@ pub fn process_failed_writes(rt: *Runtime) void {
     }
     rt.standard_output_failed = false;
     if (rt.standard_output_error_emitted) {
-        _ = platform_module.write_bytes(&rt.platform, .standard_error, unhandled_write_error_text);
+        report_unhandled_write_error(rt, .standard_output, rt.standard_output_error);
         platform_module.exit_process(&rt.platform, 1);
     }
     rt.standard_output_error_emitted = true;

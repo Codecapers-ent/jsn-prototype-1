@@ -15,6 +15,7 @@ const array = @import("../array.zig");
 const async_context = @import("../async-context.zig");
 const builtin = @import("builtin");
 const conversions = @import("../conversions.zig");
+const console = @import("console.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
@@ -73,8 +74,6 @@ pub fn evaluate_process(rt: *Runtime, index: u64) Thrown!void {
     node_shared.state_set(rt, state, "stdout", stdout);
     const stderr = try make_stream(rt, state, 2);
     node_shared.state_set(rt, state, "stderr", stderr);
-    const stdin = try make_stdin(rt, state);
-    node_shared.state_set(rt, state, "stdin", stdin);
     try define_process_properties(rt, state, process);
     try install_process_hooks(rt, state);
     try setup_warning_handler(rt, state, process);
@@ -97,6 +96,8 @@ pub fn evaluate_process(rt: *Runtime, index: u64) Thrown!void {
         state,
     );
     try node_modules.set_export(rt, index, "setSourceMapsSupport", set_support);
+    const set_get_stdin = node_shared.make_plain_function(rt, set_get_stdin_body, "setGetStdin", 1, state);
+    try node_modules.set_export(rt, index, "setGetStdin", set_get_stdin);
     assert(value_module.is_object(process));
 }
 
@@ -187,7 +188,7 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
     node_shared.state_set(rt, state, "EventEmitter", event_emitter);
     const error_names = [_][]const u8{
         "ERR_INVALID_ARG_TYPE",  "ERR_INVALID_ARG_VALUE", "ERR_OUT_OF_RANGE",
-        "ERR_UNKNOWN_ENCODING",  "validateFunction",      "validateInteger",
+        "validateFunction",      "validateInteger",
         "validateNumber",        "validateString",        "validateArray",
         "validateObject",        "validateBoolean",
     };
@@ -2041,13 +2042,30 @@ pub fn stdout_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// The stdin getter, as stdout_getter gives standard output.
+// The stdin getter: the stream node:internal/globals/stdin makes the first time, which a program
+// holds when it names stdin.
 //
 pub fn stdin_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    const stream = try node_shared.state_get(rt, state, "stdin");
-    assert(value_module.is_object(stream));
+    return stdin_of(rt, node_shared.state_of(call));
+}
+
+pub fn stdin_of(rt: *Runtime, state: Value) Thrown!Value {
+    const made = try node_shared.state_get(rt, state, "stdin");
+    const get_stdin = try node_shared.state_get(rt, state, "getStdin");
+    if (made != undefined_value or get_stdin == undefined_value) {
+        return made;
+    }
+    const stream = try function.call(rt, get_stdin, undefined_value, &.{});
+    node_shared.state_set(rt, state, "stdin", stream);
     return stream;
+}
+
+//
+// Takes the function that makes stdin from node:internal/globals/stdin.
+//
+pub fn set_get_stdin_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    node_shared.state_set(rt, node_shared.state_of(call), "getStdin", argument(call, 0));
+    return undefined_value;
 }
 
 //
@@ -2066,9 +2084,7 @@ pub fn stderr_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn process_open_stdin(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const made = try node_shared.begin_construct(rt, call);
     const state = node_shared.state_of(call);
-    const stream = try node_shared.state_get(rt, state, "stdin");
-    assert(value_module.is_object(stream));
-    return node_shared.finish_construct(made, stream);
+    return node_shared.finish_construct(made, try stdin_of(rt, state));
 }
 
 //
@@ -4551,698 +4567,6 @@ pub fn report_environment(rt: *Runtime, state: Value) Thrown!Value {
 }
 
 //
-// Makes process.stdin: an EventEmitter with fd 0, readable, isTTY where standard
-// input is a terminal, setEncoding, pause, resume, isPaused, read, destroy, pipe
-// and unpipe, and 'data', 'readable', 'end', 'close' and 'error' events. It is not
-// a node:stream stream, as stdout and stderr are not. Reading blocks in the
-// platform layer, so a flowing stdin waits for input inside its read turn and
-// timers and other work wait with it, where node's stdin is read by the event
-// loop without blocking it; at the end of the input the 'end' and 'close' events
-// follow the last chunk, as node's do.
-//
-pub fn make_stdin(rt: *Runtime, state: Value) Thrown!Value {
-    assert(value_module.is_object(state));
-    const event_emitter = try node_shared.state_get(rt, state, "EventEmitter");
-    const prototype = try node_shared.property(rt, event_emitter, "prototype");
-    const stream = object.create_object(rt, prototype);
-    _ = try function.call(rt, event_emitter, stream, &.{});
-    const held = object.create_plain_object(rt);
-    node_shared.define_data(rt, held, "stream", stream, attribute.default_data);
-    node_shared.define_data(rt, held, "fd", value_module.from_number(0), attribute.default_data);
-    node_shared.define_data(rt, held, "encoding", value_module.null_value, attribute.default_data);
-    node_shared.define_data(rt, held, "flowing", value_module.null_value, attribute.default_data);
-    node_shared.define_data(rt, held, "ended", value_module.false_value, attribute.default_data);
-    node_shared.define_data(rt, held, "destroyed", value_module.false_value,
-        attribute.default_data);
-    node_shared.define_data(rt, held, "reading", value_module.false_value, attribute.default_data);
-    node_shared.define_data(rt, held, "buffered", value_module.null_value, attribute.default_data);
-    try node_shared.set_property(rt, stream, "fd", value_module.from_number(0));
-    try node_shared.set_property(rt, stream, "readable", value_module.true_value);
-    try node_shared.set_property(rt, stream, "readableFlowing", value_module.null_value);
-    try node_shared.set_property(rt, stream, "readableEnded", value_module.false_value);
-    try node_shared.set_property(rt, stream, "destroyed", value_module.false_value);
-    if (platform_module.stream_is_tty(&rt.platform, .standard_input)) {
-        try node_shared.set_property(rt, stream, "isTTY", value_module.true_value);
-    }
-    const methods = [_]struct { name: []const u8, body: define.NativeBody, length: u32 }{
-        .{ .name = "setEncoding", .body = stdin_set_encoding, .length = 1 },
-        .{ .name = "pause", .body = stdin_pause, .length = 0 },
-        .{ .name = "resume", .body = stdin_resume, .length = 0 },
-        .{ .name = "isPaused", .body = stdin_is_paused, .length = 0 },
-        .{ .name = "read", .body = stdin_read, .length = 1 },
-        .{ .name = "destroy", .body = stdin_destroy, .length = 2 },
-        .{ .name = "pipe", .body = stdin_pipe, .length = 2 },
-        .{ .name = "unpipe", .body = stdin_unpipe, .length = 1 },
-        .{ .name = "on", .body = stdin_on, .length = 2 },
-        .{ .name = "addListener", .body = stdin_on, .length = 2 },
-        .{ .name = "once", .body = stdin_once, .length = 2 },
-        .{ .name = "prependListener", .body = stdin_prepend, .length = 2 },
-        .{ .name = "prependOnceListener", .body = stdin_prepend_once, .length = 2 },
-    };
-    inline for (methods) |method| {
-        const made = make_stream_function(rt, method.body, method.name, method.length, state, held);
-        try node_shared.set_property(rt, stream, method.name, made);
-    }
-    assert(value_module.is_object(stream));
-    return stream;
-}
-
-//
-// Returns whether stdin's held state flag `name` is set.
-//
-pub fn stdin_flag(rt: *Runtime, held: Value, name: []const u8) Thrown!bool {
-    assert(name.len > 0);
-    const value = try node_shared.property(rt, held, name);
-    assert(value == value_module.true_value or value == value_module.false_value);
-    return conversions.to_boolean(value);
-}
-
-//
-// Sets stdin's flowing state in its held state and on the stream itself, where
-// readableFlowing gives it: true flowing, false paused and null neither yet.
-//
-pub fn stdin_set_flowing(rt: *Runtime, held: Value, flowing: Value) Thrown!void {
-    assert(value_module.is_object(held));
-    try node_shared.set_property(rt, held, "flowing", flowing);
-    const stream = try node_shared.property(rt, held, "stream");
-    try node_shared.set_property(rt, stream, "readableFlowing", flowing);
-    assert(flowing != value_module.empty_value);
-}
-
-//
-// on(event, listener) and addListener on stdin: registers the listener through
-// EventEmitter, then a 'data' listener starts the flow and a 'readable' listener
-// starts a read turn, as node's stream does, unless stdin is paused or ended.
-//
-pub fn stdin_on(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    return stdin_add_listener(rt, call, "on");
-}
-
-//
-// once(event, listener) on stdin, as stdin_on does for on.
-//
-pub fn stdin_once(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    return stdin_add_listener(rt, call, "once");
-}
-
-//
-// prependListener(event, listener) on stdin, as stdin_on does for on.
-//
-pub fn stdin_prepend(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    return stdin_add_listener(rt, call, "prependListener");
-}
-
-//
-// prependOnceListener(event, listener) on stdin, as stdin_on does for on.
-//
-pub fn stdin_prepend_once(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    return stdin_add_listener(rt, call, "prependOnceListener");
-}
-
-//
-// Registers a listener on stdin through the EventEmitter method `name` and
-// starts reading where the event calls for it, giving stdin back as node's
-// listener methods do.
-//
-pub fn stdin_add_listener(
-    rt: *Runtime,
-    call: *const NativeCall,
-    name: []const u8,
-) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
-    const held = stream_state_of(call);
-    const stream = try node_shared.property(rt, held, "stream");
-    _ = try call_event_emitter_method(rt, state, stream, name, call.arguments);
-    const event = argument(call, 0);
-    if (value_module.is_string(event)) {
-        if (string.equals_latin1(rt, event, "data")) {
-            const flowing = try node_shared.property(rt, held, "flowing");
-            if (flowing != value_module.false_value) {
-                try stdin_start_flowing(rt, state, held);
-            }
-        }
-        if (string.equals_latin1(rt, event, "readable")) {
-            try stdin_schedule_read(rt, state, held);
-        }
-    }
-    assert(value_module.is_object(stream));
-    return node_shared.finish_construct(made, stream);
-}
-
-//
-// Starts stdin flowing where it is not ended or destroyed: readableFlowing
-// becomes true, a 'resume' event is emitted on the change, and a read turn is
-// scheduled on the next immediate, as node's resume does in its own turn order.
-//
-pub fn stdin_start_flowing(rt: *Runtime, state: Value, held: Value) Thrown!void {
-    assert(value_module.is_object(held));
-    if (try stdin_flag(rt, held, "ended")) {
-        return;
-    }
-    if (try stdin_flag(rt, held, "destroyed")) {
-        return;
-    }
-    const flowing = try node_shared.property(rt, held, "flowing");
-    try stdin_set_flowing(rt, held, value_module.true_value);
-    if (flowing != value_module.true_value) {
-        const stream = try node_shared.property(rt, held, "stream");
-        _ = try call_event_emitter_method(
-            rt,
-            state,
-            stream,
-            "emit",
-            &.{node_shared.text_value(rt, "resume")},
-        );
-    }
-    try stdin_schedule_read(rt, state, held);
-}
-
-//
-// Schedules one stdin read turn on the next immediate, where no turn is already
-// scheduled and stdin is not ended or destroyed. The turn blocks reading, so it
-// runs after the work already queued, as node's flowing read does.
-//
-pub fn stdin_schedule_read(rt: *Runtime, state: Value, held: Value) Thrown!void {
-    assert(value_module.is_object(held));
-    if (try stdin_flag(rt, held, "reading")) {
-        return;
-    }
-    if (try stdin_flag(rt, held, "ended")) {
-        return;
-    }
-    if (try stdin_flag(rt, held, "destroyed")) {
-        return;
-    }
-    try node_shared.set_property(rt, held, "reading", value_module.true_value);
-    const turn = make_stream_function(rt, stdin_read_turn, "readStdin", 0, state, held);
-    const set_immediate = try node_shared.read_global(rt, "setImmediate");
-    _ = try function.call(rt, set_immediate, undefined_value, &.{turn});
-    assert(object.is_callable(turn));
-}
-
-//
-// One stdin read turn: reads one chunk, blocking until input or its end, and
-// gives it to the 'data' listeners where stdin is flowing, or holds it and
-// emits 'readable' where it is not. At the end of the input stdin finishes,
-// with 'end' and 'close'; a failed read emits 'error' and finishes. A flowing
-// stdin schedules the next turn, so chunks keep coming until pause, destroy or
-// the end.
-//
-pub fn stdin_read_turn(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
-    const held = stream_state_of(call);
-    try node_shared.set_property(rt, held, "reading", value_module.false_value);
-    if (try stdin_flag(rt, held, "destroyed")) {
-        return node_shared.finish_construct(made, undefined_value);
-    }
-    if (try stdin_flag(rt, held, "ended")) {
-        return node_shared.finish_construct(made, undefined_value);
-    }
-    const chunk = stdin_read_chunk(rt, held) catch {
-        const failure = rt.pending_exception;
-        rt.pending_exception = undefined_value;
-        const stream = try node_shared.property(rt, held, "stream");
-        const listeners = try call_event_emitter_method(
-            rt,
-            state,
-            stream,
-            "listenerCount",
-            &.{node_shared.text_value(rt, "error")},
-        );
-        if (value_module.to_number_unchecked(listeners) == 0) {
-            return runtime_state.throw_value(rt, failure);
-        }
-        _ = try call_event_emitter_method(
-            rt,
-            state,
-            stream,
-            "emit",
-            &.{ node_shared.text_value(rt, "error"), failure },
-        );
-        try stdin_finish(rt, state, held);
-        return node_shared.finish_construct(made, undefined_value);
-    };
-    if (chunk == value_module.null_value) {
-        try stdin_finish(rt, state, held);
-        return node_shared.finish_construct(made, undefined_value);
-    }
-    const flowing = try node_shared.property(rt, held, "flowing");
-    const stream = try node_shared.property(rt, held, "stream");
-    if (flowing == value_module.true_value) {
-        _ = try call_event_emitter_method(
-            rt,
-            state,
-            stream,
-            "emit",
-            &.{ node_shared.text_value(rt, "data"), chunk },
-        );
-        const still_flowing = try node_shared.property(rt, held, "flowing");
-        if (still_flowing == value_module.true_value) {
-            try stdin_schedule_read(rt, state, held);
-        }
-    } else {
-        try node_shared.set_property(rt, held, "buffered", chunk);
-        _ = try call_event_emitter_method(
-            rt,
-            state,
-            stream,
-            "emit",
-            &.{node_shared.text_value(rt, "readable")},
-        );
-    }
-    assert(value_module.is_object(stream));
-    return node_shared.finish_construct(made, undefined_value);
-}
-
-//
-// Reads one chunk from standard input through the platform layer, blocking, and
-// gives it in stdin's encoding, or null at the end of the input. A failed read
-// throws node's read error, which the read turn's caller lets end the program
-// where no 'error' listener takes it, as an uncaught error there does in node.
-//
-pub fn stdin_read_chunk(rt: *Runtime, held: Value) Thrown!Value {
-    assert(value_module.is_object(held));
-    const gpa = runtime_state.system_allocator(rt);
-    const buffer = gpa.alloc(u8, 65536) catch {
-        return throw_out_of_memory(rt);
-    };
-    defer gpa.free(buffer);
-    const count = platform_module.read_standard_input(&rt.platform, buffer);
-    if (count == 0) {
-        return value_module.null_value;
-    }
-    if (count < 0) {
-        const code: i32 = @intCast(count);
-        const name = error_name_of(rt, code);
-        const description = node_process.error_description(name);
-        var message_buffer: [256]u8 = undefined;
-        const message = std.fmt.bufPrint(
-            &message_buffer,
-            "{s}: {s}, read",
-            .{ name, description },
-        ) catch unreachable;
-        return throw_system_error(rt, code, "read", message);
-    }
-    assert(count > 0);
-    const bytes = buffer[0..@intCast(count)];
-    return stdin_chunk_value(rt, held, bytes);
-}
-
-//
-// Gives a chunk of bytes in stdin's encoding: a Buffer where no encoding is set,
-// as node's data chunks are, and a string in the encoding where one is.
-//
-pub fn stdin_chunk_value(rt: *Runtime, held: Value, bytes: []const u8) Thrown!Value {
-    assert(bytes.len > 0);
-    const encoding = try node_shared.property(rt, held, "encoding");
-    if (encoding == value_module.null_value) {
-        return bytes_value(rt, bytes);
-    }
-    assert(value_module.is_string(encoding));
-    var name_buffer: [32]u8 = undefined;
-    const name = try text_into_buffer(rt, encoding, &name_buffer) orelse {
-        return bytes_value(rt, bytes);
-    };
-    if (std.ascii.eqlIgnoreCase(name, "utf8") or std.ascii.eqlIgnoreCase(name, "utf-8")) {
-        return text_from_platform(rt, bytes);
-    }
-    if (std.ascii.eqlIgnoreCase(name, "hex")) {
-        return encoded_text_value(rt, bytes, .hex);
-    }
-    if (std.ascii.eqlIgnoreCase(name, "base64")) {
-        return encoded_text_value(rt, bytes, .base64);
-    }
-    if (std.ascii.eqlIgnoreCase(name, "base64url")) {
-        return encoded_text_value(rt, bytes, .base64url);
-    }
-    if (std.ascii.eqlIgnoreCase(name, "utf16le") or std.ascii.eqlIgnoreCase(name, "utf-16le")) {
-        return utf16_text_value(rt, bytes);
-    }
-    if (std.ascii.eqlIgnoreCase(name, "ucs2") or std.ascii.eqlIgnoreCase(name, "ucs-2")) {
-        return utf16_text_value(rt, bytes);
-    }
-    if (std.ascii.eqlIgnoreCase(name, "ascii")) {
-        return ascii_text_value(rt, bytes);
-    }
-    assert(name.len > 0);
-    return string.string_from_latin1(rt, bytes);
-}
-
-//
-// Which text encoding a chunk is written in, for encoded_text_value.
-//
-pub const ChunkEncoding = enum {
-    hex,
-    base64,
-    base64url,
-};
-
-//
-// Gives bytes as hex or base64 text, as a chunk in either encoding is given.
-//
-pub fn encoded_text_value(rt: *Runtime, bytes: []const u8, encoding: ChunkEncoding) Thrown!Value {
-    assert(bytes.len > 0);
-    const gpa = runtime_state.system_allocator(rt);
-    var text: std.ArrayList(u8) = .empty;
-    defer text.deinit(gpa);
-    switch (encoding) {
-        .hex => {
-            node_process.append_hex(&text, gpa, bytes) catch {
-                return throw_out_of_memory(rt);
-            };
-        },
-        .base64 => {
-            node_process.append_base64(&text, gpa, bytes, false) catch {
-                return throw_out_of_memory(rt);
-            };
-        },
-        .base64url => {
-            node_process.append_base64(&text, gpa, bytes, true) catch {
-                return throw_out_of_memory(rt);
-            };
-        },
-    }
-    assert(text.items.len > 0);
-    return string.string_from_latin1(rt, text.items);
-}
-
-//
-// Gives bytes as UTF-16LE text, a trailing odd byte left out, as a chunk in the
-// utf16le encoding is given. A character split between chunks is not held over,
-// where node's decoder holds it.
-//
-pub fn utf16_text_value(rt: *Runtime, bytes: []const u8) Thrown!Value {
-    assert(bytes.len > 0);
-    const gpa = runtime_state.system_allocator(rt);
-    const units = gpa.alloc(u16, bytes.len / 2) catch {
-        return throw_out_of_memory(rt);
-    };
-    defer gpa.free(units);
-    for (units, 0..) |*unit, index| {
-        unit.* = @as(u16, bytes[index * 2]) | (@as(u16, bytes[index * 2 + 1]) << 8);
-    }
-    assert(units.len == bytes.len / 2);
-    return string.string_from_utf16(rt, units);
-}
-
-//
-// Gives bytes as ASCII text, each byte's high bit cleared, as a chunk in the
-// ascii encoding is given.
-//
-pub fn ascii_text_value(rt: *Runtime, bytes: []const u8) Thrown!Value {
-    assert(bytes.len > 0);
-    const gpa = runtime_state.system_allocator(rt);
-    const masked = gpa.alloc(u8, bytes.len) catch {
-        return throw_out_of_memory(rt);
-    };
-    defer gpa.free(masked);
-    for (bytes, 0..) |byte, index| {
-        masked[index] = byte & 0x7f;
-    }
-    assert(masked.len == bytes.len);
-    return string.string_from_latin1(rt, masked);
-}
-
-//
-// Gives bytes as a Buffer, through Buffer.from where Buffer is loaded, and as a
-// Uint8Array where it is not, since a program that never names Buffer does not
-// hold the buffer module.
-//
-pub fn bytes_value(rt: *Runtime, bytes: []const u8) Thrown!Value {
-    assert(bytes.len > 0);
-    const numbers = node_shared.make_array(rt);
-    for (bytes) |byte| {
-        _ = try node_shared.array_push(rt, numbers, value_module.from_number(@floatFromInt(byte)));
-    }
-    const buffer = node_shared.read_global(rt, "Buffer") catch blk: {
-        rt.pending_exception = undefined_value;
-        break :blk undefined_value;
-    };
-    if (object.is_callable(buffer)) {
-        return node_shared.call_method(rt, buffer, "from", &.{numbers});
-    }
-    const uint8_array = try node_shared.read_global(rt, "Uint8Array");
-    const made = try node_shared.call_method(rt, uint8_array, "from", &.{numbers});
-    assert(value_module.is_object(made));
-    return made;
-}
-
-//
-// Finishes stdin at the end of its input: readable becomes false, readableEnded
-// true, and 'end' then 'close' are emitted, as node's are.
-//
-pub fn stdin_finish(rt: *Runtime, state: Value, held: Value) Thrown!void {
-    assert(value_module.is_object(held));
-    if (try stdin_flag(rt, held, "ended")) {
-        return;
-    }
-    try node_shared.set_property(rt, held, "ended", value_module.true_value);
-    const stream = try node_shared.property(rt, held, "stream");
-    try node_shared.set_property(rt, stream, "readable", value_module.false_value);
-    try node_shared.set_property(rt, stream, "readableEnded", value_module.true_value);
-    _ = try call_event_emitter_method(
-        rt,
-        state,
-        stream,
-        "emit",
-        &.{node_shared.text_value(rt, "end")},
-    );
-    _ = try call_event_emitter_method(
-        rt,
-        state,
-        stream,
-        "emit",
-        &.{node_shared.text_value(rt, "close")},
-    );
-    assert(value_module.is_object(stream));
-}
-
-//
-// setEncoding(encoding): sets the encoding data chunks are given in, validated
-// as node validates it, and gives stdin back.
-//
-pub fn stdin_set_encoding(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
-    const held = stream_state_of(call);
-    const encoding = argument(call, 0);
-    var valid = value_module.is_string(encoding);
-    if (valid) {
-        var buffer: [32]u8 = undefined;
-        if (try text_into_buffer(rt, encoding, &buffer)) |name| {
-            valid = node_process.is_encoding_name(name);
-        } else {
-            valid = false;
-        }
-    }
-    if (!valid) {
-        const constructor = try node_shared.state_get(rt, state, "ERR_UNKNOWN_ENCODING");
-        return node_shared.throw_node_error(rt, constructor, &.{encoding});
-    }
-    try node_shared.set_property(rt, held, "encoding", encoding);
-    const stream = try node_shared.property(rt, held, "stream");
-    assert(value_module.is_object(stream));
-    return node_shared.finish_construct(made, stream);
-}
-
-//
-// pause(): stops the flow, readableFlowing becoming false with a 'pause' event
-// on the change, and gives stdin back. A read already waiting for input still
-// gives its chunk when input comes, since the platform layer's read cannot be
-// called off.
-//
-pub fn stdin_pause(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
-    const held = stream_state_of(call);
-    const flowing = try node_shared.property(rt, held, "flowing");
-    try stdin_set_flowing(rt, held, value_module.false_value);
-    const stream = try node_shared.property(rt, held, "stream");
-    if (flowing == value_module.true_value) {
-        _ = try call_event_emitter_method(
-            rt,
-            state,
-            stream,
-            "emit",
-            &.{node_shared.text_value(rt, "pause")},
-        );
-    }
-    assert(value_module.is_object(stream));
-    return node_shared.finish_construct(made, stream);
-}
-
-//
-// resume(): starts the flow and gives stdin back, as node's does.
-//
-pub fn stdin_resume(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
-    const held = stream_state_of(call);
-    try stdin_start_flowing(rt, state, held);
-    const stream = try node_shared.property(rt, held, "stream");
-    assert(value_module.is_object(stream));
-    return node_shared.finish_construct(made, stream);
-}
-
-//
-// isPaused(): whether stdin is paused, readableFlowing being false.
-//
-pub fn stdin_is_paused(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const held = stream_state_of(call);
-    const flowing = try node_shared.property(rt, held, "flowing");
-    const paused = value_module.from_boolean(flowing == value_module.false_value);
-    assert(paused == value_module.true_value or paused == value_module.false_value);
-    return node_shared.finish_construct(made, paused);
-}
-
-//
-// read(size): gives the chunk a 'readable' turn held, or reads one chunk now,
-// blocking, and gives it, or null at the end of the input, where stdin finishes
-// with 'end' and 'close'. The size is left out of account: a chunk is given
-// whole, where node's read gives at most size bytes.
-//
-pub fn stdin_read(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
-    const held = stream_state_of(call);
-    const buffered = try node_shared.property(rt, held, "buffered");
-    if (buffered != value_module.null_value) {
-        try node_shared.set_property(rt, held, "buffered", value_module.null_value);
-        try stdin_schedule_read(rt, state, held);
-        return node_shared.finish_construct(made, buffered);
-    }
-    if (try stdin_flag(rt, held, "ended")) {
-        return node_shared.finish_construct(made, value_module.null_value);
-    }
-    if (try stdin_flag(rt, held, "destroyed")) {
-        return node_shared.finish_construct(made, value_module.null_value);
-    }
-    const chunk = try stdin_read_chunk(rt, held);
-    if (chunk == value_module.null_value) {
-        try stdin_finish(rt, state, held);
-        return node_shared.finish_construct(made, value_module.null_value);
-    }
-    assert(chunk != value_module.empty_value);
-    return node_shared.finish_construct(made, chunk);
-}
-
-//
-// destroy(error): ends stdin at once, destroyed becoming true and readable
-// false, emits 'error' where an error is given and then 'close', and gives
-// stdin back, as node's stream destroy does.
-//
-pub fn stdin_destroy(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
-    const held = stream_state_of(call);
-    const stream = try node_shared.property(rt, held, "stream");
-    const already = try stdin_flag(rt, held, "destroyed");
-    try node_shared.set_property(rt, held, "destroyed", value_module.true_value);
-    try node_shared.set_property(rt, stream, "destroyed", value_module.true_value);
-    try node_shared.set_property(rt, stream, "readable", value_module.false_value);
-    if (!already) {
-        const given = argument(call, 0);
-        if (given != undefined_value and given != value_module.null_value) {
-            _ = try call_event_emitter_method(
-                rt,
-                state,
-                stream,
-                "emit",
-                &.{ node_shared.text_value(rt, "error"), given },
-            );
-        }
-        _ = try call_event_emitter_method(
-            rt,
-            state,
-            stream,
-            "emit",
-            &.{node_shared.text_value(rt, "close")},
-        );
-    }
-    assert(value_module.is_object(stream));
-    return node_shared.finish_construct(made, stream);
-}
-
-//
-// pipe(destination): writes each chunk to the destination and ends it at the
-// end of the input, giving the destination back, as node's pipe does. The
-// destination's backpressure is left out of account.
-//
-pub fn stdin_pipe(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
-    const held = stream_state_of(call);
-    const stream = try node_shared.property(rt, held, "stream");
-    const destination = argument(call, 0);
-    const on_data = make_stream_function(rt, stdin_pipe_data, "ondata", 1, state, held);
-    const held_destination = object.create_plain_object(rt);
-    node_shared.define_data(rt, held_destination, "destination", destination,
-        attribute.default_data);
-    node_shared.define_data(rt, held_destination, "held", held, attribute.default_data);
-    define.slots_of(on_data)[1] = held_destination;
-    _ = try node_shared.call_method(
-        rt, stream, "on",
-        &.{ node_shared.text_value(rt, "data"), on_data },
-    );
-    const on_end = node_shared.make_plain_function(rt, stdin_pipe_end, "onend", 0, state);
-    define.slots_of(on_end)[1] = held_destination;
-    _ = try node_shared.call_method(
-        rt, stream, "on",
-        &.{ node_shared.text_value(rt, "end"), on_end },
-    );
-    assert(destination != value_module.empty_value);
-    return node_shared.finish_construct(made, destination);
-}
-
-//
-// A pipe's data listener: writes the chunk to the destination its second slot
-// holds.
-//
-pub fn stdin_pipe_data(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const held = define.slots_of(call.callee)[1];
-    assert(value_module.is_object(held));
-    const destination = try node_shared.property(rt, held, "destination");
-    const result = try node_shared.call_method(rt, destination, "write", &.{argument(call, 0)});
-    assert(result != value_module.empty_value);
-    return undefined_value;
-}
-
-//
-// A pipe's end listener: ends the destination its second slot holds, where it
-// has an end method.
-//
-pub fn stdin_pipe_end(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const held = define.slots_of(call.callee)[1];
-    assert(value_module.is_object(held));
-    const destination = try node_shared.property(rt, held, "destination");
-    if (value_module.is_object(destination)) {
-        const end = try node_shared.property(rt, destination, "end");
-        if (object.is_callable(end)) {
-            _ = try function.call(rt, end, destination, &.{});
-        }
-    }
-    assert(value_module.is_object(held));
-    return undefined_value;
-}
-
-//
-// unpipe(destination): pauses stdin, giving it back. Which destination is
-// unpiped is left out of account: the pipe's listeners stay, and resume starts
-// the flow to them again.
-//
-pub fn stdin_unpipe(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const held = stream_state_of(call);
-    try stdin_set_flowing(rt, held, value_module.false_value);
-    const stream = try node_shared.property(rt, held, "stream");
-    assert(value_module.is_object(stream));
-    return node_shared.finish_construct(made, stream);
-}
-
-//
 // Makes one standard stream: an EventEmitter with node's write, which takes a string in
 // an encoding or a Buffer and calls its callback on the next tick, and end. A write that
 // fails passes the error to its callback, and the writes that fail in one turn of the
@@ -5332,23 +4656,34 @@ pub fn stream_state_of(call: *const NativeCall) Value {
 }
 
 //
-// Makes the error a failed stream write reports: node's ENOSPC write error, with its
-// errno, syscall and code assigned as the JavaScript assigned them.
+// The platform's name for the standard stream a stream's state `held` belongs to.
 //
-pub fn write_error(rt: *Runtime) Thrown!Value {
+fn stream_kind_of(rt: *Runtime, held: Value) Thrown!platform_module.Stream {
+    return node_process.stream_of(rt, try node_shared.property(rt, held, "fd"));
+}
+
+//
+// Makes the error a stream write that failed with libuv's error code `code` reports, with the
+// message, errno, code and syscall node gives it.
+//
+pub fn write_error(rt: *Runtime, held: Value, code: i32) Thrown!Value {
+    var buffer: [128]u8 = undefined;
+    const described = console.describe_write_error(rt, try stream_kind_of(rt, held), code, &buffer);
     const error_constructor = try node_shared.read_global(rt, "Error");
-    const message = node_shared.text_value(rt, "ENOSPC: no space left on device, write");
+    const message = node_shared.text_value(rt, described.message);
     const made = try function.construct(rt, error_constructor, &.{message}, error_constructor);
-    try node_shared.set_property(rt, made, "errno", value_module.from_number(-28));
-    const syscall = node_shared.text_value(rt, "write");
-    try node_shared.set_property(rt, made, "syscall", syscall);
-    try node_shared.set_property(rt, made, "code", node_shared.text_value(rt, "ENOSPC"));
+    try node_shared.set_property(rt, made, "errno", value_module.from_number(@floatFromInt(code)));
+    const names: [2][]const u8 = if (described.through_stream) .{ "code", "syscall" } else .{ "syscall", "code" };
+    for (names) |name| {
+        const text = if (std.mem.eql(u8, name, "code")) described.name else "write";
+        try node_shared.set_property(rt, made, name, node_shared.text_value(rt, text));
+    }
     assert(value_module.is_object(made));
     return made;
 }
 
 //
-// Records a failed write on a stream, with its callback, and queues the turn that
+// Records a write on a stream that failed with libuv's error code `code`, with its callback, and queues the turn that
 // reports the failures on the next tick. Writes that fail before the error is emitted,
 // also from its callbacks, join the same report.
 //
@@ -5357,12 +4692,13 @@ pub fn record_write_failure(
     state: Value,
     held: Value,
     callback: Value,
+    code: i32,
 ) Thrown!void {
     assert(value_module.is_object(held));
     var failed = try node_shared.property(rt, held, "failed");
     if (failed == value_module.null_value) {
         failed = object.create_plain_object(rt);
-        node_shared.define_data(rt, failed, "error", try write_error(rt), attribute.default_data);
+        node_shared.define_data(rt, failed, "error", try write_error(rt, held, code), attribute.default_data);
         const callbacks = node_shared.make_array(rt);
         node_shared.define_data(rt, failed, "callbacks", callbacks, attribute.default_data);
         try node_shared.set_property(rt, held, "failed", failed);
@@ -5412,7 +4748,8 @@ pub fn report_write_failure(rt: *Runtime, call: *const NativeCall) Thrown!Value 
         &.{node_shared.text_value(rt, "error")},
     );
     if (value_module.to_number_unchecked(listeners) == 0) {
-        _ = try node_process.report_write_error(rt, call);
+        const errno = value_module.to_number_unchecked(try node_shared.property(rt, error_value, "errno"));
+        console.report_unhandled_write_error(rt, try stream_kind_of(rt, held), @intFromFloat(errno));
         const code = try emit_exit_status(rt, state, value_module.from_number(1));
         platform_module.exit_process(
             &rt.platform,
@@ -5454,7 +4791,8 @@ pub fn stream_console_write_failed(rt: *Runtime, call: *const NativeCall) Thrown
             &.{ node_shared.text_value(rt, "error"), noop },
         );
     }
-    try record_write_failure(rt, state, held, undefined_value);
+    const code: i32 = @intFromFloat(value_module.to_number_unchecked(argument(call, 0)));
+    try record_write_failure(rt, state, held, undefined_value, code);
     return node_shared.finish_construct(made, undefined_value);
 }
 
@@ -5508,15 +4846,15 @@ pub fn stream_uncork(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         const entry = try node_shared.array_at(rt, queue, index);
         const chunk = try node_shared.property(rt, entry, "chunk");
         const callback = try node_shared.property(rt, entry, "callback");
-        const written = try write_chunk(rt, fd, chunk);
-        if (written) {
+        const code = try node_process.write_chunk(rt, fd, chunk);
+        if (code == 0) {
             if (node_shared.is_function_value(rt, callback)) {
                 const process = try node_shared.state_get(rt, state, "process");
                 const next_tick = try node_shared.property(rt, process, "nextTick");
                 _ = try function.call(rt, next_tick, process, &.{ callback, value_module.null_value });
             }
         } else {
-            try record_write_failure(rt, state, held, callback);
+            try record_write_failure(rt, state, held, callback, code);
         }
     }
     assert(length <= 0x7fff_ffff);
@@ -5561,15 +4899,15 @@ pub fn stream_write(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         return node_shared.finish_construct(made, value_module.true_value);
     }
     const fd = try node_shared.property(rt, held, "fd");
-    const written = try write_chunk(rt, fd, chunk);
-    if (written) {
+    const code = try node_process.write_chunk(rt, fd, chunk);
+    if (code == 0) {
         if (node_shared.is_function_value(rt, callback)) {
             const process = try node_shared.state_get(rt, state, "process");
             const next_tick = try node_shared.property(rt, process, "nextTick");
             _ = try function.call(rt, next_tick, process, &.{ callback, value_module.null_value });
         }
     } else {
-        try record_write_failure(rt, state, held, callback);
+        try record_write_failure(rt, state, held, callback, code);
     }
     return node_shared.finish_construct(made, value_module.true_value);
 }
@@ -5613,28 +4951,6 @@ pub fn is_view_value(rt: *Runtime, value: Value) Thrown!bool {
 }
 
 //
-// Writes `chunk` to the stream `fd` names through the native node-process.zig gives,
-// and returns whether the write succeeded.
-//
-pub fn write_chunk(rt: *Runtime, fd: Value, chunk: Value) Thrown!bool {
-    assert(value_module.is_number(fd));
-    const callee = define.create_function(
-        rt,
-        node_process.write_stream,
-        node_shared.text_value(rt, "writeStream"),
-        2,
-    );
-    const call: NativeCall = .{
-        .callee = callee,
-        .this = undefined_value,
-        .arguments = &.{ fd, chunk },
-        .new_target = undefined_value,
-    };
-    const written = try node_process.write_stream(rt, &call);
-    return conversions.to_boolean(written);
-}
-
-//
 // end(chunk, encoding, callback): writes `chunk` when one is given, calls `callback` on
 // the next tick, and returns the stream, as node's stream end does here.
 //
@@ -5671,7 +4987,7 @@ pub fn console_write_failed(rt: *Runtime, call: *const NativeCall) Thrown!Value 
     const stdout = try node_shared.state_get(rt, state, "stdout");
     const symbol = try node_shared.state_get(rt, state, "kConsoleWriteFailed");
     const handler = try object.get(rt, stdout, symbol, stdout);
-    _ = try function.call(rt, handler, stdout, &.{});
+    _ = try function.call(rt, handler, stdout, &.{argument(call, 0)});
     return node_shared.finish_construct(made, undefined_value);
 }
 

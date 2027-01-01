@@ -107,11 +107,12 @@ test "standard handles, writes, memory, clocks and randomness call through the i
     fakes.handlers[index.WriteFile] = write_file;
     written_count = 0;
     write_limit = 3;
-    try testing.expect(platform_windows.write(&imports, 7, "hello"));
+    try testing.expectEqual(0, platform_windows.write(&imports, 7, "hello"));
     try testing.expectEqualStrings("hello", written_bytes[0..written_count]);
     try testing.expectEqual(@as(u32, 2), fakes.calls[index.WriteFile]);
     write_limit = 0;
-    try testing.expect(!platform_windows.write(&imports, 7, "x"));
+    fakes.results[index.GetLastError] = 232;
+    try testing.expectEqual(-4047, platform_windows.write(&imports, 7, "x"));
     try testing.expectEqual(@as(u32, 2), fakes.calls[index.Sleep]);
 
     const memory = platform_windows.map(&imports, 4096).?;
@@ -858,18 +859,39 @@ fn set_console_mode(arguments: *const fakes.Arguments) u64 {
     return 1;
 }
 
-test "standard input reads and the console" {
+test "a thread makes a waiting read" {
+    var imports = windows_table();
+    fakes.handlers[index.GetLastError] = get_last_error;
+    const host: platform.Platform = .{ .os = .windows, .imports = &imports, .standard_input = 1, .standard_output = 0, .standard_error = 0, .arguments = 0, .environment = 0 };
+    var read: platform.WaitingRead = undefined;
+    // No thread: the read has ended with the system's error.
+    fakes.results[index.CreateThread] = 0;
+    environment_error = 8;
+    platform.start_waiting_read(&host, 0, &read);
+    try testing.expect(read.done and read.failed == 8);
+    platform.wait_for_reads(&host, &.{&read}, -1);
+    // The wait for a thread ends with its time, and then with the thread.
+    fakes.results[index.CreateThread] = 70;
+    fakes.results[index.CloseHandle] = 1;
+    platform.start_waiting_read(&host, 0, &read);
+    try testing.expect(!read.done and read.thread == 70);
+    fakes.results[index.WaitForSingleObject] = 0x102;
+    platform.wait_for_reads(&host, &.{&read}, 5);
+    try testing.expect(!read.done);
+    var other: platform.WaitingRead = undefined;
+    platform.start_waiting_read(&host, 0, &other);
+    platform.wait_for_reads(&host, &.{ &read, &other }, 2);
+    try testing.expect(!read.done and !other.done);
+    fakes.results[index.WaitForSingleObject] = 0;
+    platform.wait_for_reads(&host, &.{&read}, 5);
+    try testing.expect(read.done and read.thread == 0);
+}
+
+test "the console" {
     var imports = windows_table();
     fakes.handlers[index.GetLastError] = get_last_error;
     fakes.handlers[index.ReadFile] = read_file;
-    var buffer: [8]u8 = undefined;
-    read_error = 0;
-    try testing.expectEqual(@as(i64, 3), platform_windows.read_standard_input(&imports, 1, &buffer));
-    read_error = 109;
-    try testing.expectEqual(@as(i64, 0), platform_windows.read_standard_input(&imports, 1, &buffer));
     read_error = 6;
-    try testing.expectEqual(@as(i64, -6), platform_windows.read_standard_input(&imports, 1, &buffer));
-
     fakes.handlers[index.GetConsoleMode] = get_console_mode;
     fakes.handlers[index.SetConsoleMode] = set_console_mode;
     console_refuses = false;

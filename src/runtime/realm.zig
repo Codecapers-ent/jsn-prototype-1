@@ -6,6 +6,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const coroutine = @import("coroutine.zig");
+const descriptor_reads = @import("descriptor-reads.zig");
 const heap = @import("heap.zig");
 const intern = @import("intern.zig");
 const module_records = @import("module-records.zig");
@@ -157,6 +158,7 @@ pub fn destroy_runtime(rt: *Runtime) u64 {
     rt.rooted_values.deinit(gpa);
     rt.unhandled_rejections.deinit(gpa);
     rt.kept_objects.deinit(gpa);
+    descriptor_reads.deinit(rt);
     heap.deinit_heap(rt);
     intern.deinit_intern_table(rt);
     coroutine.release_pooled_stacks(rt);

@@ -656,6 +656,36 @@ test "install_signal_handler records a delivered signal" {
 }
 
 //
+// Checks that an ignored signal does nothing when it arrives, and that set_signal_ignored puts
+// the kernel's default action back: a write to a pipe with its reading end closed raises
+// SIGPIPE, 13, which would end the test process, and fails with EPIPE, 32, while it is ignored.
+//
+test "set_signal_ignored ignores a signal and restores its default" {
+    if (builtin.os.tag != .linux) {
+        return error.SkipZigTest;
+    }
+    const linux = std.os.linux;
+    var before: linux.Sigaction = undefined;
+    _ = linux.sigaction(.PIPE, null, &before);
+    defer _ = linux.sigaction(.PIPE, &before, null);
+    var platform_record: platform.Platform = undefined;
+    platform.init_platform(&platform_record, .linux, @ptrFromInt(@alignOf(u64)));
+    platform.ignore_write_signals(&platform_record);
+    var ends: [2]i32 = undefined;
+    try testing.expectEqual(@as(usize, 0), linux.pipe2(&ends, .{}));
+    _ = linux.close(ends[0]);
+    const written = linux.write(ends[1], "x", 1);
+    try testing.expectEqual(linux.E.PIPE, linux.errno(written));
+    _ = linux.close(ends[1]);
+    var action: linux.Sigaction = undefined;
+    _ = linux.sigaction(.XFSZ, null, &action);
+    try testing.expectEqual(linux.SIG.IGN, action.handler.handler);
+    platform_linux.set_signal_ignored(25, false);
+    _ = linux.sigaction(.XFSZ, null, &action);
+    try testing.expectEqual(linux.SIG.DFL, action.handler.handler);
+}
+
+//
 // Checks the open flag translation: reading, writing and both together, every other
 // bit in its kernel value with O_CLOEXEC always set, and a refusal for no access, an
 // unknown bit and exclusive without create.

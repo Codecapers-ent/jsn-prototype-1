@@ -211,30 +211,3 @@ test "octal masks, cpu differences and error descriptions" {
     );
     try testing.expectEqualStrings("unknown error", node_process.error_description("EWHAT"));
 }
-
-test "encoding names and chunk text" {
-    //
-    // Node's encoding spellings are taken in any case, and bytes become the hex and
-    // base64 text a stdin chunk in those encodings holds.
-    //
-    try testing.expect(node_process.is_encoding_name("utf8"));
-    try testing.expect(node_process.is_encoding_name("UTF-8"));
-    try testing.expect(node_process.is_encoding_name("base64url"));
-    try testing.expect(!node_process.is_encoding_name("bogus"));
-    var hex: std.ArrayList(u8) = .empty;
-    defer hex.deinit(testing.allocator);
-    try node_process.append_hex(&hex, testing.allocator, &.{ 0x00, 0xab, 0xff });
-    try testing.expectEqualStrings("00abff", hex.items);
-    var base64: std.ArrayList(u8) = .empty;
-    defer base64.deinit(testing.allocator);
-    try node_process.append_base64(&base64, testing.allocator, "hello", false);
-    try testing.expectEqualStrings("aGVsbG8=", base64.items);
-    var url: std.ArrayList(u8) = .empty;
-    defer url.deinit(testing.allocator);
-    try node_process.append_base64(&url, testing.allocator, &.{ 0xfb, 0xff }, true);
-    try testing.expectEqualStrings("-_8", url.items);
-    var empty: std.ArrayList(u8) = .empty;
-    defer empty.deinit(testing.allocator);
-    try node_process.append_base64(&empty, testing.allocator, "", false);
-    try testing.expectEqualStrings("", empty.items);
-}

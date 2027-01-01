@@ -754,7 +754,8 @@ pub fn register_holder(rt: *Runtime, state: Value, holder: Value) Thrown!void {
     assert(value_module.is_object(holder));
     const holders = try node_shared.state_get(rt, state, "holders");
     _ = try node_shared.array_push(rt, holders, holder);
-    assert(try node_shared.array_length(rt, holders) > 0);
+    rt.io_open = @intCast(try node_shared.array_length(rt, holders));
+    assert(rt.io_open > 0);
 }
 
 //
@@ -778,7 +779,8 @@ pub fn unregister_holder(rt: *Runtime, state: Value, holder: Value) Thrown!void 
 
 //
 // Recounts the referenced open sockets and listening servers into
-// rt.io_referenced, which the event loop reads to stay alive.
+// rt.io_referenced, which the event loop reads to stay alive, and all of
+// them into rt.io_open, which it polls while anything keeps it alive.
 //
 pub fn recount_io(rt: *Runtime, state: Value) Thrown!void {
     assert(value_module.is_object(state));
@@ -794,6 +796,7 @@ pub fn recount_io(rt: *Runtime, state: Value) Thrown!void {
         index += 1;
     }
     rt.io_referenced = total;
+    rt.io_open = @intCast(length);
     assert(rt.io_referenced == total);
 }
 

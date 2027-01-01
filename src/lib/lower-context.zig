@@ -339,6 +339,12 @@ pub const ModuleLowering = struct {
     // node:internal/errors.
     //
     uses_dynamic_import: bool = false,
+
+    //
+    // Whether the module's code spreads an object into another, which reads every property it
+    // has.
+    //
+    copies_properties: bool = false,
 };
 
 //

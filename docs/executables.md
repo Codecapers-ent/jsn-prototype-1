@@ -110,7 +110,7 @@ The addresses are fixups that the linker patches like any other relocation.
 
 `jsn_runtime_start` in `runtime.zig`:
 
-1. Fills the `Platform` record with the operating system, the imports table and the argument and environment table addresses, deriving the two tables from the initial stack on Linux. On Windows it fetches the standard input, output and error handles once, and the argument and environment addresses stay zero because the platform reads the command line and environment through its imports when they are asked for.
+1. Fills the `Platform` record with the operating system, the imports table and the argument and environment table addresses, deriving the two tables from the initial stack on Linux. On Windows it fetches the standard input, output and error handles once, and the argument and environment addresses stay zero because the platform reads the command line and environment through its imports when they are asked for. Then it ignores SIGPIPE and SIGXFSZ on Linux and macOS, as node's `PlatformInit` does, so a write to a pipe nothing reads fails with `EPIPE` instead of ending the program.
 2. Calls `apply_relocations` from `program-info.zig`. The slide is the placed runtime base minus the base the linker linked it at. On Linux and Windows the executable loads where it was linked, so the slide is 0 and nothing happens. On macOS the executable is position independent and may load anywhere, so the linker wrote a relocation table in the data segment that lists every slot holding an absolute address, the runtime image's relocated slots and the program's own, and this step adds the slide to each one.
 3. Creates the runtime with `@frameAddress()` as the base of the main stack, which [stack-limits.md](stack-limits.md) measures the stack's depth from.
 4. Links and evaluates the module graph, runs the event loop and exits with its status: 0, 1 after an uncaught exception or unhandled rejection, or 13 when the entry module's top-level await never settled.
@@ -213,7 +213,7 @@ The import data sits at the start of the data segment: the import directory, one
 | `executable_path`, `parent_process_id`, `process_ids`, `set_user_id`, `set_group_id` | `process.execPath`, `process.ppid` and the id functions |
 | `change_directory`, `file_mode_mask`, `kill_process` | `process.chdir`, `process.umask` and `process.kill` |
 | `cpu_usage`, `resource_usage` | `process.cpuUsage` and `process.resourceUsage` |
-| `read_standard_input`, `stream_is_tty` | `process.stdin` and the streams' `isTTY` |
+| `start_waiting_read`, `wait_for_reads`, `stream_is_tty` | `process.stdin`, a terminal's `ReadStream` and the streams' `isTTY` |
 | `install_signal_handler`, `take_pending_signals` | signal events such as `process.on('SIGINT')` |
 
 Every mapping is a multiple of 64 KiB and aligned to it, because Windows reserves address space in 64 KiB granules and 64 KiB is a multiple of every page size Linux and macOS use.

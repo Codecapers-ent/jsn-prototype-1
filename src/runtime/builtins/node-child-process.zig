@@ -1969,9 +1969,79 @@ pub fn make_read_stream(rt: *Runtime, state: Value, record: Value, index: u32) T
     const options = object.create_plain_object(rt);
     const read = make_closure(rt, stream_read_body, "read", 1, state, record, @floatFromInt(index));
     set_field(rt, options, "read", read);
+    const destroy = make_closure(rt, stream_destroy_body, "destroy", 2, state, record, @floatFromInt(index));
+    set_field(rt, options, "destroy", destroy);
     const made = try function.construct(rt, readable, &.{options}, readable);
     assert(value_module.is_object(made));
+    define_stream_references(rt, state, record, index, made);
     return made;
+}
+
+//
+// The destroy of a child's stream: closes this end of the pipe, as net.Socket's _destroy closes
+// its handle, so the child's reads end and its writes fail.
+//
+pub fn stream_destroy_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const record = define.slots_of(call.callee)[1];
+    const index: u32 = @intFromFloat(value_module.to_number_unchecked(define.slots_of(call.callee)[2]));
+    try close_pipe(rt, record, index);
+    if (index == 0) {
+        set_field(rt, record, "stdinQueue", node_shared.make_array(rt));
+    }
+    return call_value(rt, argument(call, 1), undefined_value, &.{argument(call, 0)});
+}
+
+//
+// Closes this end of the child's pipe `index` when it is open.
+//
+fn close_pipe(rt: *Runtime, record: Value, index: u32) Thrown!void {
+    const descriptors = field(rt, record, "descriptors");
+    const held = try node_shared.array_at(rt, descriptors, index);
+    if (!value_module.is_number(held)) {
+        return;
+    }
+    const descriptor: i64 = @intFromFloat(value_module.to_number_unchecked(held));
+    if (descriptor >= 0) {
+        _ = platform_module.file_close(&rt.platform, descriptor);
+        try node_shared.array_set(rt, descriptors, index, value_module.from_number(-1));
+    }
+}
+
+//
+// Gives a child's stream ref and unref, which node's pipe streams have as sockets: whether the
+// pipe keeps the event loop alive.
+//
+fn define_stream_references(rt: *Runtime, state: Value, record: Value, index: u32, stream: Value) void {
+    const held: f64 = @floatFromInt(index);
+    set_field(rt, stream, "ref", make_closure(rt, stream_ref_body, "ref", 0, state, record, held));
+    set_field(rt, stream, "unref", make_closure(rt, stream_unref_body, "unref", 0, state, record, held));
+}
+
+//
+// stream.ref() and stream.unref() on a child's stream.
+//
+pub fn stream_ref_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return set_stream_referenced(rt, call, true);
+}
+
+pub fn stream_unref_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return set_stream_referenced(rt, call, false);
+}
+
+fn set_stream_referenced(rt: *Runtime, call: *const NativeCall, referenced: bool) Thrown!Value {
+    const slots = define.slots_of(call.callee);
+    const index: u32 = @intFromFloat(value_module.to_number_unchecked(slots[2]));
+    var name: [32]u8 = undefined;
+    set_field_bool(rt, slots[1], unreferenced_field(&name, index), !referenced);
+    reschedule_poll(rt, slots[0]);
+    return call.this;
+}
+
+//
+// The name of the record's field that says whether the program unreferenced stream `index`.
+//
+fn unreferenced_field(buffer: *[32]u8, index: u32) []const u8 {
+    return std.fmt.bufPrint(buffer, "unreferenced{d}", .{index}) catch unreachable;
 }
 
 //
@@ -1985,8 +2055,11 @@ pub fn make_write_stream(rt: *Runtime, state: Value, record: Value) Thrown!Value
     set_field(rt, options, "write", write);
     const final = make_closure(rt, stream_final_body, "final", 1, state, record, 0);
     set_field(rt, options, "final", final);
+    const destroy = make_closure(rt, stream_destroy_body, "destroy", 2, state, record, 0);
+    set_field(rt, options, "destroy", destroy);
     const made = try function.construct(rt, writable, &.{options}, writable);
     assert(value_module.is_object(made));
+    define_stream_references(rt, state, record, 0, made);
     return made;
 }
 
@@ -2138,7 +2211,7 @@ pub fn child_ref_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
     const record = try child_record(rt, state, call.this);
     set_field_bool(rt, record, "refed", true);
-    schedule_poll(rt, state);
+    reschedule_poll(rt, state);
     assert(value_module.is_object(record));
     return undefined_value;
 }
@@ -2354,6 +2427,44 @@ pub fn add_child(rt: *Runtime, state: Value, record: Value) Thrown!void {
 }
 
 //
+// Queues the poll step again, on the immediate queue, where it waits on a timer that doesn't
+// keep the event loop alive: something has been referenced, so the next step decides anew.
+//
+pub fn reschedule_poll(rt: *Runtime, state: Value) void {
+    const timer = field(rt, state, "pollTimer");
+    if (timer != undefined_value) {
+        event_loop.clear_timer(rt, timer);
+        set_field(rt, state, "pollTimer", undefined_value);
+        set_field_bool(rt, state, "pollScheduled", false);
+        schedule_poll(rt, state);
+    }
+}
+
+//
+// Whether a running child keeps the event loop alive, as its process handle does in node until
+// its unref(), and as each of its output pipes does until its end or its own unref().
+//
+pub fn keeps_loop_alive(rt: *Runtime, record: Value) Thrown!bool {
+    if (field_bool(rt, record, "refed")) {
+        return true;
+    }
+    const stdio = try property(rt, field(rt, record, "child"), "stdio");
+    const count: u32 = @intFromFloat(field_number(rt, record, "stdioCount"));
+    var index: u32 = 1;
+    while (index < count) : (index += 1) {
+        var name: [32]u8 = undefined;
+        if (!value_module.is_object(try node_shared.array_at(rt, stdio, index)) or field_bool(rt, record, unreferenced_field(&name, index))) {
+            continue;
+        }
+        const ended = std.fmt.bufPrint(&name, "ended{d}", .{index}) catch unreachable;
+        if (!field_bool(rt, record, ended)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+//
 // Queues the poll step on the immediate queue when children are running and no
 // step is queued, so pipe data and exits are delivered between callbacks.
 //
@@ -2370,31 +2481,40 @@ pub fn schedule_poll(rt: *Runtime, state: Value) void {
 //
 // One poll step: reads every running child's pipes, writes its queued stdin and
 // IPC bytes, checks timeouts and exits, emits the events that are due, and
-// queues the next step while a referenced child is still running.
+// queues the next step while a child is still running: on the immediate queue
+// when one keeps the event loop alive, and otherwise on a timer that doesn't,
+// so that the children are still looked at while something else does.
 //
 pub fn poll_step_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = define.slots_of(call.callee)[0];
     set_field_bool(rt, state, "pollScheduled", false);
+    set_field(rt, state, "pollTimer", undefined_value);
     const children = try node_shared.state_get(rt, state, "children");
     var any_active = false;
-    var any_refed = false;
+    var any_alive = false;
     var index: u64 = 0;
     while (index < try node_shared.array_length(rt, children)) {
         const record = try node_shared.array_at(rt, children, index);
         const active = try poll_child(rt, state, record);
         if (active) {
             any_active = true;
-            if (field_bool(rt, record, "refed")) {
-                any_refed = true;
+            if (try keeps_loop_alive(rt, record)) {
+                any_alive = true;
             }
             index += 1;
         } else {
             _ = try node_shared.array_remove_at(rt, children, index);
         }
     }
-    if (any_active and any_refed) {
+    if (any_alive) {
         platform_module.sleep_nanoseconds(&rt.platform, 1_000_000);
         schedule_poll(rt, state);
+    } else if (any_active and !field_bool(rt, state, "pollScheduled")) {
+        set_field_bool(rt, state, "pollScheduled", true);
+        const step = make_closure(rt, poll_step_body, "", 0, state, state, 0);
+        const timer = event_loop.start_timer(rt, step, 1, undefined_value, false);
+        event_loop.set_timer_referenced(rt, timer, false);
+        set_field(rt, state, "pollTimer", timer);
     }
     assert(value_module.is_object(state));
     return undefined_value;
@@ -2541,7 +2661,7 @@ pub fn poll_child(rt: *Runtime, state: Value, record: Value) Thrown!bool {
         !channel_open)
     {
         set_field_bool(rt, record, "closeEmitted", true);
-        close_descriptors(rt, record);
+        try close_descriptors(rt, record);
         const code_value = field(rt, record, "exitCode");
         var code = null_value;
         if (value_module.is_number(code_value)) {
@@ -2605,19 +2725,12 @@ pub fn check_abort(rt: *Runtime, state: Value, record: Value) Thrown!void {
 //
 // Closes the parent pipe descriptors a record holds.
 //
-pub fn close_descriptors(rt: *Runtime, record: Value) void {
+pub fn close_descriptors(rt: *Runtime, record: Value) Thrown!void {
     assert(value_module.is_object(record));
-    const descriptors = field(rt, record, "descriptors");
     const count: u32 = @intFromFloat(field_number(rt, record, "stdioCount"));
     var index: u32 = 0;
     while (index < count) : (index += 1) {
-        const held = node_shared.array_at(rt, descriptors, index) catch continue;
-        if (value_module.is_number(held)) {
-            const descriptor: i64 = @intFromFloat(value_module.to_number_unchecked(held));
-            if (descriptor >= 0) {
-                _ = platform_module.file_close(&rt.platform, descriptor);
-            }
-        }
+        try close_pipe(rt, record, index);
     }
 }
 
@@ -2795,15 +2908,7 @@ pub fn finish_stdin(rt: *Runtime, state: Value, record: Value) Thrown!void {
         return;
     }
     set_field_bool(rt, record, "stdinEnded", true);
-    const descriptors = field(rt, record, "descriptors");
-    const held = try node_shared.array_at(rt, descriptors, 0);
-    if (value_module.is_number(held)) {
-        const descriptor: i64 = @intFromFloat(value_module.to_number_unchecked(held));
-        if (descriptor >= 0) {
-            _ = platform_module.file_close(&rt.platform, descriptor);
-            try node_shared.array_set(rt, descriptors, 0, value_module.from_number(-1));
-        }
-    }
+    try close_pipe(rt, record, 0);
     const callback = field(rt, record, "stdinFinalCallback");
     if (object.is_callable(callback)) {
         _ = try call_value(rt, callback, undefined_value, &.{});

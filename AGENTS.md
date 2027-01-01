@@ -10,6 +10,8 @@ Something becomes a rule in this file only when the maintainer says it is a rule
 
 The maintainer's rule, 31 December 2026: "you don't come up with any rules by yourself. You don't come up with any random bullshit and tell it to the worker."
 
+Never put the source of a rule in this file.
+
 ## Follow the maintainer's global rules
 
 The maintainer's rule, 31 December 2026: "add a reference to it from claude.md so I know you will follow the rules from now on. Prior to commit you must check that your changes follow the rules." The rules are in the maintainer's [agent-config](https://github.com/ashleydavis/agent-config) repository.
@@ -143,6 +145,10 @@ jsn has two parsers: the JavaScript parser (`src/lib/parser.zig` and the `src/li
 
 Every feature added to jsn needs its implementation documented in `docs/`, in the same change: how it works, where the code is and what a person about to change it must know. A change to how an existing feature works updates its documentation too. [docs/how-it-works.md](docs/how-it-works.md) and [docs/runtime.md](docs/runtime.md) link to every doc that explains part of the implementation.
 
+## No dates
+
+Never put a date in any doc, code or file.
+
 ## Docs that describe planned features
 
 The maintainer plans features by documenting them first, 28 December 2026: the README, the getting started guides and various docs describe features that don't exist yet, as if they worked. [docs/future-features.md](docs/future-features.md) lists every one, with the docs that describe it and where jsn stands today.
@@ -218,6 +224,10 @@ The maintainer's rule, 31 December 2026: "You may start your next task (same rep
 ## Don't check GitHub frequently
 
 The maintainer's rule, 31 December 2026: "if the agent checks github frequently, the agent gets rate limited, severely limiting their ability to work."
+
+## Never block on a CI wait
+
+Run CI waits in the background, so they don't block work or messages. Carry on with the next work while CI runs. If there is nothing else to do, end the turn instead of sleeping, so a new message is read straight away.
 
 ## One build per push
 

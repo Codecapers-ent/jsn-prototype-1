@@ -13,7 +13,7 @@ flowchart TB
     start([Entry module evaluated]) --> first["Run the ticks and microtasks,<br>then the due timers"]
     first --> alive{"Anything keeping<br>the program alive?"}
     alive -- no --> done([Return to run_program])
-    alive -- yes --> wait["1. Wait for sockets and run their callbacks,<br>or sleep until the next timer"]
+    alive -- yes --> wait["1. Wait for sockets, standard input and terminals<br>and run their callbacks,<br>or sleep until the next timer"]
     wait --> ports["2. Deliver MessagePort messages"]
     ports --> immediates["3. Run the immediates queued before this step"]
     immediates --> closes["4. Run the close callbacks<br>of message ports, then of sockets"]
@@ -57,8 +57,8 @@ A module joins the loop in one of two ways. It either sets a hook, a function in
 | `MessagePort` and `BroadcastChannel` | 2, and 4 for closing | `message_hook`, set in `node-messaging.zig` |
 | Asynchronous `node:fs`, `node:dns`, `node:crypto` and `node:zlib` calls | 3 | Immediates |
 | `fs.watch`, `fs.watchFile` | 5 | Timers that check the file again |
-| Standard input and terminal streams | 3 | Immediates |
-| Child processes | 3 | An immediate that looks at every child, a millisecond apart |
+| Standard input and terminal streams | 1 | `descriptor-reads.zig` |
+| Child processes | 3, or 5 | An immediate that looks at every child, a millisecond apart, or a timer when none keeps the program alive |
 | Messages to and from a `Worker`, a fork or a cluster worker | 3 and 5 | A one-millisecond timer on each end; the parent also reads them when it looks at the child |
 
 ### Timers
@@ -72,11 +72,17 @@ Timers of the same duration wait in one list, in the order they started. The lis
 
 ### Immediates
 
-`run_immediates` runs only the immediates that were queued when it started. One that an immediate adds waits for the next turn.
+`run_immediates` runs only the immediates that were queued when it started. One that an immediate adds waits for the next turn. An `unref()`ed one doesn't keep the program alive, and runs with the others when something else does.
 
 ### Sockets
 
 `poll_io` calls the hook, `poll_hook_body` in `node-net.zig`, with the longest it may wait. The hook starts pending listens and connects, asks the operating system which sockets are ready, and reads, writes, accepts or connects on each. It runs the ticks and microtasks after each socket's callbacks, and after each listen it starts, whose 'listening' listeners node runs from a tick: a promise such a listener resolves resumes before the poll waits, and a turn that started a listen does not wait at all, since its listeners may have queued a timer or an immediate the wait did not count (`start_pending`). A destroyed socket waits for step 4 to emit `'close'`. [networking.md](networking.md#how-a-socket-runs) and [dgram.md](dgram.md) explain the rest.
+
+### Reads of a descriptor
+
+`process.stdin` and `node:tty`'s `ReadStream` read a pipe, a terminal or a file that is not a socket. `start` in `src/runtime/descriptor-reads.zig` adds a read to `rt.descriptor_reads`, and step 1 waits for it (`poll`) and then runs its callback with the bytes, with the ticks and microtasks after it. A read runs its callback once, so a stream that wants more starts another. `stop` takes a read back, and `set_referenced` says whether it keeps the program alive.
+
+The platform waits with `ppoll` on Linux and with `select` on macOS, which libuv uses for terminals too, and reads once something is there (`wait_for_reads` in `platform.zig`). On Windows nothing waits for a console or an anonymous pipe, so a thread makes each read, as libuv's does, and the loop waits for the thread to end. The thread touches only the read's own `WaitingRead`. It can't be called off, so what it reads after `stop` waits for the next `start`.
 
 ### Files and other work node does on other threads
 
@@ -84,7 +90,7 @@ node hands file operations, name lookups, compression and slow cryptography to a
 
 ### Child processes and workers
 
-A `Worker`, a fork and a cluster worker are each a process of their own, with an event loop of its own. While a child runs that hasn't been `unref()`ed, `poll_step_body` in `node-child-process.zig` reads its pipes, checks whether it has ended, sleeps a millisecond and queues itself again, so the parent's loop goes round about once a millisecond. `node-ipc-channel.zig` carries the messages. See [child-process.md](child-process.md) and [worker-threads.md](worker-threads.md).
+A `Worker`, a fork and a cluster worker are each a process of their own, with an event loop of its own. While a child runs, `poll_step_body` in `node-child-process.zig` reads its pipes, checks whether it has ended, sleeps a millisecond and queues itself again, so the parent's loop goes round about once a millisecond. A child keeps the program alive until its `unref()`, and so does each of its output pipes until its end or its own `unref()` (`keeps_loop_alive`). When no child does, the step waits on an unreferenced timer in place of the immediate. `node-ipc-channel.zig` carries the messages. See [child-process.md](child-process.md) and [worker-threads.md](worker-threads.md).
 
 ### Signals
 
@@ -96,9 +102,10 @@ Step 1 picks the first of these that fits. "Referenced" means that it counts tow
 
 | When | What it does |
 | --- | --- |
-| A referenced socket or server is open | Polls the sockets until one is ready or the next timer is due. Doesn't wait if an immediate, a port message or a close callback is waiting. |
+| A socket or server is open | Polls the sockets until one is ready or the next timer is due. Doesn't wait if an immediate, a port message or a close callback is waiting. With a read of a descriptor waiting too, polls for a millisecond at most and then looks at the read. |
+| A read of a descriptor is waiting | Waits for it, for as long as for a socket. |
 | A port message or a close callback is waiting | Doesn't wait. |
-| A timer is set and no immediate is waiting | Sleeps until the timer is due (`wait_for_timers`). |
+| A timer is set and no immediate that keeps the program alive is waiting | Sleeps until the timer is due (`wait_for_timers`). |
 | An immediate is waiting | Doesn't wait. |
 | Only signal listeners or message ports are left | Sleeps 10 ms (`sleep_idle`). |
 
@@ -120,14 +127,15 @@ The time spent waiting is added up for `performance.nodeTiming.idleTime` and `pe
 The loop goes on while `is_alive` finds any of these:
 
 - a referenced timer;
-- an immediate;
+- an immediate that hasn't been `unref()`ed;
 - a listener for a signal;
 - a referenced open socket or listening server;
+- a referenced read of standard input or a terminal;
 - a referenced `BroadcastChannel`, or a `MessagePort` that something listens to for messages;
 - a port or socket whose close callback hasn't run;
 - a queued `async_hooks` `destroy` callback.
 
-A running child counts through its immediate, and a message channel through its timer. Each stops counting after its own `unref()`. In a worker or fork, the channel counts only while something listens for its messages or its end.
+A running child, or an open pipe of its output, counts through its immediate, and a message channel through its timer. Each stops counting after its own `unref()`. In a worker or fork, the channel counts only while something listens for its messages or its end.
 
 A pending promise does not keep a program alive.
 
@@ -147,11 +155,7 @@ Otherwise the exit code is 0. `run_program` then emits `'exit'`, whose listeners
 
 The order of the steps is node's. These differ:
 
-- **Standard input blocks.** Reading standard input or a terminal stops the whole loop until input arrives. Timers and sockets wait too.
 - **Slow work blocks.** File operations, name lookups, compression and slow cryptography run on the loop's own thread, as [explained above](#files-and-other-work-node-does-on-other-threads). Their callbacks run with the immediates, where node runs them in step 1.
-- **Unreferenced sockets can be missed.** Sockets are polled only while at least one is referenced. If a timer is all that keeps the program alive, an `unref()`ed server accepts no connections. In node it does.
-- **Unreferenced children can be missed.** After `child.unref()`, the child's output and `'exit'` event don't arrive, even while something else keeps the program alive, unless that is another child.
-- **`immediate.unref()` does nothing.** The immediate still keeps the program alive.
 - **Signals can come sooner.** They are delivered between two immediates or two timers, where node waits for step 1.
 - **After an exception in an immediate,** the due timers run before the immediates that are left. node runs the immediates first.
 - **`'rejectionHandled'` is never emitted** when a handler is added to a rejection already reported.

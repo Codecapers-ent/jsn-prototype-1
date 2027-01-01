@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const descriptor_reads = @import("descriptor-reads.zig");
 const heap_module = @import("heap.zig");
 const host_time_zone = @import("builtins/host-time-zone.zig");
 const platform_module = @import("platform.zig");
@@ -468,6 +469,11 @@ pub const Immediate = struct {
     //
     async_id: i64 = 0,
     async_trigger_id: i64 = 0,
+
+    //
+    // 1 while the immediate keeps the event loop alive, 0 after its unref().
+    //
+    referenced: u64 = 1,
 };
 
 //
@@ -625,6 +631,11 @@ pub const Runtime = struct {
     // 'error' event waits to be emitted (see console.process_failed_writes).
     //
     standard_output_failed: bool = false,
+
+    //
+    // libuv's error code for that write, the first of those that wait.
+    //
+    standard_output_error: i32 = 0,
 
     //
     // Whether console has already had an 'error' event on standard output, which makes the next
@@ -814,6 +825,19 @@ pub const Runtime = struct {
     // It has a default so the Runtime literal in realm.zig need not name it.
     //
     io_referenced: u32 = 0,
+
+    //
+    // How many sockets and servers are open, whether they keep the event loop alive or not: the
+    // loop polls them for as long as something keeps it going. It has a default so the Runtime
+    // literal in realm.zig need not name it.
+    //
+    io_open: u32 = 0,
+
+    //
+    // The descriptors the event loop reads (descriptor-reads.zig). It has a default so the
+    // Runtime literal in realm.zig need not name it.
+    //
+    descriptor_reads: std.ArrayList(*descriptor_reads.DescriptorRead) = .empty,
 
     //
     // The socket close hook, set by node:net when it loads: the event loop calls it in the

@@ -284,6 +284,9 @@ pub fn mark_roots(rt: *Runtime, mark_stack: *MarkStack) void {
     scan_words(rt, mark_stack, immediate_words[0..immediate_word_count]);
     scan_words(rt, mark_stack, rt.unhandled_rejections.items);
     scan_words(rt, mark_stack, rt.kept_objects.items);
+    for (rt.descriptor_reads.items) |read| {
+        scan_words(rt, mark_stack, &.{ read.held, read.frame.context, read.frame.resource });
+    }
     for (rt.rooted_values.items) |values| {
         scan_words(rt, mark_stack, values.*);
     }

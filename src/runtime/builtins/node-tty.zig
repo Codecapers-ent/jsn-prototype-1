@@ -16,6 +16,7 @@
 const std = @import("std");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
+const descriptor_reads = @import("../descriptor-reads.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
 const node_modules = @import("node-modules.zig");
@@ -1411,6 +1412,8 @@ pub fn make_tty_handle_prototype(rt: *Runtime, state: Value) Thrown!Value {
         "hasPendingRead",
         0,
     );
+    _ = define_tty_method(rt, prototype, state, "readStart", handle_read_start_body, "readStart", 0);
+    _ = define_tty_method(rt, prototype, state, "readStop", handle_read_stop_body, "readStop", 0);
     node_shared.define_data(rt, prototype, "isStreamBase", true_value, attribute.default_data);
     define_handle_reading(rt, prototype, state, "fd", handle_fd_body);
     define_handle_reading(rt, prototype, state, "bytesRead", handle_bytes_read_body);
@@ -1612,9 +1615,8 @@ pub fn handle_set_blocking_body(rt: *Runtime, call: *const NativeCall) Thrown!Va
 }
 
 //
-// hasPendingRead() on a tty handle: false, because a descriptor read in
-// jsn is queued on the immediate queue and waits there, holding no pending
-// read in the handle.
+// hasPendingRead() on a tty handle: false, because a read that waits is the
+// event loop's (descriptor-reads.zig), and the handle holds none.
 //
 pub fn handle_has_pending_read_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
@@ -1931,74 +1933,69 @@ pub fn take_exception(rt: *Runtime) Value {
 }
 
 //
-// The read working of a tty stream: queues one descriptor read on the
-// immediate queue, as node's stream reads without blocking the turn that
-// asked. The read itself waits for bytes in the platform layer, so a flowing
-// terminal stream holds later turns until input arrives, as process.stdin
-// does in jsn.
+// The read working of a tty stream: starts reading when the handle doesn't read yet, as
+// net.Socket's _read does.
 //
 pub fn tty_read_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const holder = held_of(call);
-    assert(value_module.is_object(holder));
-    if (field_bool(rt, holder, "reading")) {
-        return undefined_value;
+    const handle = field(rt, holder, "handle");
+    if (!conversions.to_boolean(try node_shared.property(rt, handle, "reading"))) {
+        try node_shared.set_property(rt, handle, "reading", true_value);
+        start_reading(rt, holder);
     }
-    set_field_bool(rt, holder, "reading", true);
-    var size: f64 = 65536;
-    if (value_module.is_number(argument(call, 0))) {
-        size = value_module.to_number_unchecked(argument(call, 0));
-    }
-    set_field_number(rt, holder, "readSize", size);
-    const state = field(rt, holder, "state");
-    const step = make_closure(rt, tty_read_step_body, "readTty", 0, state, holder);
-    const set_immediate = try node_shared.read_global(rt, "setImmediate");
-    _ = try call_value(rt, set_immediate, undefined_value, &.{step});
-    assert(object.is_callable(step));
     return undefined_value;
 }
 
 //
-// One queued descriptor read: reads up to the size the stream asked for and
-// pushes the bytes as a Buffer, pushes null at the end of the input, and
-// destroys the stream with the error a failed read gives.
+// Starts a read of the stream's descriptor in the event loop, unless the stream is closed.
 //
-pub fn tty_read_step_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const holder = held_of(call);
-    set_field_bool(rt, holder, "reading", false);
-    const stream = field(rt, holder, "stream");
+fn start_reading(rt: *Runtime, holder: Value) void {
     if (field_bool(rt, holder, "closed")) {
-        return undefined_value;
+        return;
     }
-    var size: u32 = 65536;
-    const asked = field_number(rt, holder, "readSize");
-    if (asked > 0 and asked < 65536) {
-        size = @intFromFloat(asked);
-    }
-    const gpa = runtime_state.system_allocator(rt);
-    const buffer = gpa.alloc(u8, size) catch {
-        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-    };
-    defer gpa.free(buffer);
     const fd: i64 = @intFromFloat(field_number(rt, holder, "fd"));
-    var count: u32 = 0;
-    const failed = platform_module.fd_read(&rt.platform, fd, buffer, &count);
-    if (failed != 0) {
-        const state = field(rt, holder, "state");
-        const made = try make_system_error(rt, state, failed, "read");
-        _ = try call_method(rt, stream, "destroy", &.{made});
-        return undefined_value;
-    }
-    if (count == 0) {
-        _ = try call_method(rt, stream, "push", &.{null_value});
-        return undefined_value;
-    }
-    const read_count = field_number(rt, holder, "bytesRead") + @as(f64, @floatFromInt(count));
-    set_field_number(rt, holder, "bytesRead", read_count);
+    descriptor_reads.start(rt, fd, holder, on_stream_read);
+}
+
+//
+// readStart() and readStop() on a tty handle.
+//
+pub fn handle_read_start_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    start_reading(rt, try holder_of_handle(rt, node_shared.state_of(call), call.this));
+    return value_module.from_number(0);
+}
+
+pub fn handle_read_stop_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const holder = try holder_of_handle(rt, node_shared.state_of(call), call.this);
+    descriptor_reads.stop(rt, @intFromFloat(field_number(rt, holder, "fd")));
+    return value_module.from_number(0);
+}
+
+//
+// What a read of a terminal gives the stream, as net.Socket's onStreamRead does: the bytes as a
+// Buffer, null at the end of the input, and the error that destroys the stream when the read
+// failed. It reads on until the stream has enough.
+//
+fn on_stream_read(rt: *Runtime, holder: Value, failed: i32, bytes: []const u8) Thrown!void {
+    const stream = field(rt, holder, "stream");
+    const handle = field(rt, holder, "handle");
     const state = field(rt, holder, "state");
-    const chunk = try buffer_from_bytes(rt, state, buffer[0..count]);
-    _ = try call_method(rt, stream, "push", &.{chunk});
-    assert(count <= size);
-    return undefined_value;
+    if (failed != 0) {
+        _ = try call_method(rt, stream, "destroy", &.{try make_system_error(rt, state, failed, "read")});
+        return;
+    }
+    if (bytes.len == 0) {
+        _ = try call_method(rt, stream, "push", &.{null_value});
+        _ = try call_method(rt, stream, "read", &.{value_module.from_number(0)});
+        return;
+    }
+    set_field_number(rt, holder, "bytesRead", field_number(rt, holder, "bytesRead") + @as(f64, @floatFromInt(bytes.len)));
+    const pushed = try call_method(rt, stream, "push", &.{try buffer_from_bytes(rt, state, bytes)});
+    if (!conversions.to_boolean(pushed)) {
+        try node_shared.set_property(rt, handle, "reading", false_value);
+    } else if (conversions.to_boolean(try node_shared.property(rt, handle, "reading"))) {
+        start_reading(rt, holder);
+    }
 }
 
 //
@@ -2076,6 +2073,7 @@ pub fn tty_destroy_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!field_bool(rt, holder, "closed")) {
         set_field_bool(rt, holder, "closed", true);
         const fd: i64 = @intFromFloat(field_number(rt, holder, "fd"));
+        descriptor_reads.stop(rt, fd);
         if (fd > 2) {
             _ = platform_module.file_close(&rt.platform, fd);
         }
