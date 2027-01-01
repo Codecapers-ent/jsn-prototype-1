@@ -1740,14 +1740,11 @@ pub fn free_environment_pairs(gpa: std.mem.Allocator, pairs: *std.ArrayList(Envi
 //
 // Returns the value of the environment variable `name` as a string, or null where
 // no variable of that name is set. Names compare without letter case on Windows,
-// as node's process.env reads them there.
+// as node's process.env reads them there, and a name such as `=C:` gives the drive's
+// own current directory.
 //
 pub fn environment_lookup(rt: *Runtime, name: []const u8) Thrown!?Value {
     assert(name.len > 0);
-    if (std.mem.indexOfScalar(u8, name, '=') != null) {
-        // No variable's name holds '=', which ends a name in the environment.
-        return null;
-    }
     // The platform layer looks the one name up, so reading every variable, as
     // spreading process.env does, takes time in proportion to the variables
     // rather than to their square.

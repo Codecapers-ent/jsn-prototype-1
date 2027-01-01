@@ -6,6 +6,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const define = @import("define.zig");
 const function = @import("../function.zig");
 const node_shared = @import("node-shared.zig");
@@ -294,6 +295,21 @@ test "env reads, writes and deletes through the proxy traps" {
     );
     try testing.expectError(error.Thrown, set_outcome);
     rt.pending_exception = value_module.undefined_value;
+}
+
+test "env reads a name that starts with an equals sign, such as a drive's directory on Windows" {
+    if (builtin.os.tag != .linux) {
+        return error.SkipZigTest;
+    }
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var table = [_:null]?[*:0]const u8{"=Q:=Q:\\place"};
+    rt.platform.environment = @intFromPtr(&table);
+    const found = (try process_module.environment_lookup(rt, "=Q:")).?;
+    try mod_expect_text(rt, found, "Q:\\place");
+    try testing.expectEqual(null, try process_module.environment_lookup(rt, "=R:"));
 }
 
 test "cpuUsage, resourceUsage, kill, chdir and umask" {
