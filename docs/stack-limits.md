@@ -102,4 +102,5 @@ Only the paths above check the stack, and `inspect`, which checks it at each obj
 ## Tests
 
 - `stack-limit.test.zig` checks the budgets, the limit on the main stack and on a coroutine, and that `check_stack` and `enter_native` throw past the limit.
+- `inspect.test.zig` inspects objects, arrays, maps, sets and class instances nested past the limit and checks the text that stands in for the rest. No example does, because node's own outcome depends on the stack its build has: node on Windows can end the program there with an uncaught error. `examples/node/util/deep-values.js` compares values nested 300 levels deep with node.
 - `examples/language/error-propagation/stack-overflow.js` overflows through plain recursion, through recursion with a `finally` block and through a getter that reads itself, catches each `RangeError` and shows the program carries on. The smoke tests run it on every target and compare its output with node's.

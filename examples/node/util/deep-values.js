@@ -1,18 +1,17 @@
 //
-// Printing a value nested more deeply than the stack allows stops at the object where the stack
-// runs out and says so, in place of ending the program.
+// A value nested hundreds of levels deep prints every level when the depth option allows it, and
+// stops at the depth limit otherwise.
 //
 import { inspect } from "node:util"
 
 function nest(wrap) {
   let value = 1
-  for (let index = 0; index < 100000; index++) {
+  for (let index = 0; index < 300; index++) {
     value = wrap(value)
   }
   return value
 }
 
-const interrupted = /\[([A-Za-z]+): Inspection interrupted prematurely\. Maximum call stack size exceeded\.\]/
 class Box {
   constructor(value) {
     this.value = value
@@ -26,10 +25,16 @@ const wraps = [
   (value) => new Box(value),
 ]
 for (const wrap of wraps) {
-  const text = inspect(nest(wrap), { depth: Infinity })
-  console.log(interrupted.exec(text)?.[1])
+  const value = nest(wrap)
+  console.log(inspect(value, { depth: Infinity }))
+  console.log(inspect({ before: 1, value, after: [1, 2] }))
 }
-console.log(inspect(nest((value) => [value])))
 
-// The same value prints again, and a deep value beside others leaves them whole.
-console.log(inspect({ before: 1, deep: nest((value) => [value]), after: [1, 2] }, { depth: Infinity }).endsWith("after: [ 1, 2 ]\n}"))
+// Every level of a chain linked both ways refers back to the level outside it.
+const first = { name: "first" }
+let last = first
+for (let index = 0; index < 50; index++) {
+  last.next = { previous: last }
+  last = last.next
+}
+console.log(inspect(first, { depth: Infinity }))

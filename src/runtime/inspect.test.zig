@@ -617,19 +617,62 @@ test "identicalSequenceRange finds more than three entries in a row that b also 
     try testing.expectEqual(number(0), try node_shared.array_at(rt, try inspect.identical_sequence_range(rt, a, three), 0));
 }
 
+//
+// The body of the class Box, which the test below never calls.
+//
+fn box_body(_: *Runtime, _: *const define.NativeCall) runtime_state.Thrown!Value {
+    return undefined_value;
+}
+
+//
+// Wraps a value in an object of one kind: what the test below nests.
+//
+fn wrap_in(rt: *Runtime, name: []const u8, class_prototype: Value, value: Value) !Value {
+    const array = @import("array.zig");
+    const node_shared = @import("builtins/node-shared.zig");
+    if (std.mem.eql(u8, name, "Array")) {
+        return array.create_array_from(rt, &.{value});
+    }
+    if (std.mem.eql(u8, name, "Map")) {
+        const map = try make(rt, "Map", &.{});
+        _ = try test_runtime.call_value(rt, "Map.prototype.set", map, &.{ number(1), value });
+        return map;
+    }
+    if (std.mem.eql(u8, name, "Set")) {
+        const set = try make(rt, "Set", &.{});
+        _ = try test_runtime.call_value(rt, "Set.prototype.add", set, &.{value});
+        return set;
+    }
+    const plain = std.mem.eql(u8, name, "Object");
+    const made = if (plain) object.create_plain_object(rt) else object.create_object(rt, class_prototype);
+    try node_shared.set_property(rt, made, "value", value);
+    return made;
+}
+
 test "a value nested too deeply for the stack is interrupted where the stack runs out" {
     var host: test_runtime.TestRuntime = undefined;
     host.init();
     defer host.deinit();
     const rt = host.rt;
     const array = @import("array.zig");
-    var value = number(1);
-    for (0..100_000) |_| {
-        value = array.create_array_from(rt, &.{value});
+    // The prototype of a class named Box.
+    const box = object.create_plain_object(rt);
+    _ = define.create_constructor(rt, box_body, "Box", 1, box, runtime_state.intrinsic(rt, .function_prototype));
+    for ([_][]const u8{ "Object", "Array", "Map", "Set", "Box" }) |name| {
+        var value = number(1);
+        for (0..20_000) |_| {
+            value = try wrap_in(rt, name, box, value);
+        }
+        var written: inspect.Text = .empty;
+        defer written.deinit(runtime_state.system_allocator(rt));
+        // The entries beside the deep value are whole.
+        const beside = array.create_array_from(rt, &.{ number(1), value, number(2) });
+        try inspect.inspect_with_depth(rt, &written, beside, std.math.maxInt(u64));
+        var expected: [128]u8 = undefined;
+        const message = try std.fmt.bufPrint(&expected, "[{s}: Inspection interrupted prematurely. Maximum call stack size exceeded.]", .{name});
+        try testing.expect(std.mem.indexOf(u8, written.items, message) != null);
+        try testing.expect(std.mem.startsWith(u8, written.items, "[\n  1,\n  "));
+        try testing.expect(std.mem.endsWith(u8, written.items, ",\n  2\n]"));
+        try testing.expectEqual(value_module.undefined_value, rt.pending_exception);
     }
-    var written: inspect.Text = .empty;
-    defer written.deinit(runtime_state.system_allocator(rt));
-    try inspect.inspect_with_depth(rt, &written, value, std.math.maxInt(u64));
-    try testing.expect(std.mem.indexOf(u8, written.items, "[Array: Inspection interrupted prematurely. Maximum call stack size exceeded.]") != null);
-    try testing.expectEqual(value_module.undefined_value, rt.pending_exception);
 }
