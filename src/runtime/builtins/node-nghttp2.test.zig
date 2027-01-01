@@ -1594,6 +1594,30 @@ test "RST_STREAM floods trip the rate limit with GOAWAY" {
     try client.expect("error=2");
 }
 
+test "the rate limit refills as the clock goes on" {
+    const clock = struct {
+        var now: u64 = 1;
+        fn seconds(context: *const anyopaque) u64 {
+            return @as(*const u64, @ptrCast(@alignCast(context))).*;
+        }
+    };
+    clock.now = 1;
+    var client = Peer{};
+    var server = Peer{};
+    try start(&client, &server, .{}, .{ .stream_reset_burst = 2, .stream_reset_rate = 1, .clock = .{ .context = &clock.now, .seconds = clock.seconds } });
+    defer client.deinit();
+    defer server.deinit();
+    var stream_id: i32 = 1;
+    while (stream_id <= 15) : (stream_id += 2) {
+        try testing.expectEqual(stream_id, client.session.submit_request(null, &get_request, null, null));
+        try pump(&client, &server);
+        try testing.expectEqual(@as(i32, 0), client.session.submit_rst_stream(h2.flag_none, stream_id, h2.cancel));
+        try pump(&client, &server);
+        try client.expect_not("recv GOAWAY");
+        clock.now += 1;
+    }
+}
+
 test "set_next_stream_id, set_stream_user_data and window getters follow nghttp2" {
     var client = Peer{};
     var server = Peer{};

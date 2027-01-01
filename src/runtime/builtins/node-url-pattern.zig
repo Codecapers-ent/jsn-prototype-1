@@ -10,6 +10,7 @@
 //
 
 const std = @import("std");
+const url_parser = @import("node-url-parser.zig");
 
 const assert = std.debug.assert;
 
@@ -1092,7 +1093,6 @@ pub fn __decode_code_point(text: []const u8, offset: u32) __Decoded {
 //
 pub fn __is_name_start(code_point: u21) bool {
     assert(code_point <= 0x10ffff);
-    assert(code_point != 0x200c or true);
     if (code_point >= 'A' and code_point <= 'Z') {
         return true;
     }
@@ -1151,7 +1151,6 @@ pub fn __is_name_start(code_point: u21) bool {
 //
 pub fn __is_name_continue(code_point: u21) bool {
     assert(code_point <= 0x10ffff);
-    assert(code_point != 0x200c or true);
     if (__is_name_start(code_point)) {
         return true;
     }
@@ -1309,291 +1308,14 @@ pub fn __canonicalise_port(
 }
 
 //
-// Canonicalises a hostname fragment into ASCII form. Text from the first hash,
-// slash, backslash or question mark onward comes off, as it does in Node, a
-// forbidden host code point refuses the fragment, letters lowercase, fullwidth
-// code points and dot equivalents map to their ASCII forms, and a label with
-// non-ASCII code points becomes a punycode label. Returns null for a fragment a
-// host cannot hold.
+// Canonicalises a hostname fragment as canonicalize_hostname of ada's URLPattern does: as the
+// hostname a URL takes from it, or null when it takes none.
 //
 pub fn __canonicalise_hostname(
     allocator: std.mem.Allocator,
     text: []const u8,
 ) std.mem.Allocator.Error!?[]u8 {
-    assert(std.unicode.utf8ValidateSlice(text));
-    assert(text.len <= 0x7fff_ffff);
-    var end_index: u32 = @intCast(text.len);
-    var scan_index: u32 = 0;
-    while (scan_index < text.len) {
-        const byte = text[scan_index];
-        if (byte == '#' or byte == '/' or byte == '\\' or byte == '?') {
-            end_index = scan_index;
-            break;
-        }
-        scan_index += 1;
-    }
-    const kept_text = text[0..end_index];
-    if (kept_text.len == 0 and text.len > 0) {
-        return null;
-    }
-    var mapped: std.ArrayList(u8) = .empty;
-    defer mapped.deinit(allocator);
-    var offset: u32 = 0;
-    while (offset < kept_text.len) {
-        const decoded = __decode_code_point(kept_text, offset);
-        offset += decoded.length;
-        if (__is_forbidden_host_code_point(decoded.code_point)) {
-            return null;
-        }
-        const mapped_code_point = __map_host_code_point(decoded.code_point);
-        var encoded_buffer: [4]u8 = undefined;
-        const encoded_length = std.unicode.utf8Encode(
-            mapped_code_point,
-            &encoded_buffer,
-        ) catch unreachable;
-        try mapped.appendSlice(allocator, encoded_buffer[0..encoded_length]);
-    }
-    var output: std.ArrayList(u8) = .empty;
-    errdefer output.deinit(allocator);
-    var label_start: u32 = 0;
-    var label_index: u32 = 0;
-    while (label_index <= mapped.items.len) {
-        const at_end = label_index == mapped.items.len;
-        if (at_end or mapped.items[label_index] == '.') {
-            const label = mapped.items[label_start..label_index];
-            const written = try __append_host_label(allocator, &output, label);
-            if (!written) {
-                output.deinit(allocator);
-                return null;
-            }
-            if (!at_end) {
-                try output.append(allocator, '.');
-            }
-            label_start = label_index + 1;
-        }
-        label_index += 1;
-    }
-    const result = try output.toOwnedSlice(allocator);
-    assert(std.unicode.utf8ValidateSlice(result));
-    return result;
-}
-
-//
-// Checks whether a code point is forbidden in a host fragment. Controls, the
-// space and the authority punctuation a host cannot hold refuse the fragment,
-// while the hash, slash, backslash and question mark end it earlier instead.
-//
-pub fn __is_forbidden_host_code_point(code_point: u21) bool {
-    assert(code_point <= 0x10ffff);
-    assert(code_point != '\t' or true);
-    if (code_point <= 0x1f or code_point == 0x7f) {
-        return true;
-    }
-    if (code_point >= 0x80 and code_point <= 0x9f) {
-        return true;
-    }
-    switch (code_point) {
-        ' ', '%', ':', '<', '>', '@', '[', ']', '^', '|' => {
-            return true;
-        },
-        else => {
-            return false;
-        },
-    }
-}
-
-//
-// Maps one hostname code point to the form domain processing gives it before
-// punycode: fullwidth code points become ASCII, dot equivalents become dots and
-// common uppercase letters lowercase.
-//
-pub fn __map_host_code_point(code_point: u21) u21 {
-    assert(code_point <= 0x10ffff);
-    assert(code_point != 0x3002 or true);
-    if (code_point >= 0xff01 and code_point <= 0xff5e) {
-        return code_point - 0xfee0;
-    }
-    if (code_point == 0x3002 or code_point == 0xff0e or code_point == 0xff61) {
-        return '.';
-    }
-    if (code_point >= 'A' and code_point <= 'Z') {
-        return code_point + 32;
-    }
-    if (code_point >= 0xc0 and code_point <= 0xde and code_point != 0xd7) {
-        return code_point + 32;
-    }
-    if (code_point >= 0x391 and code_point <= 0x3a1) {
-        return code_point + 32;
-    }
-    if (code_point >= 0x3a3 and code_point <= 0x3ab) {
-        return code_point + 32;
-    }
-    if (code_point >= 0x400 and code_point <= 0x40f) {
-        return code_point + 80;
-    }
-    if (code_point >= 0x410 and code_point <= 0x42f) {
-        return code_point + 32;
-    }
-    return code_point;
-}
-
-//
-// Appends one hostname label to the output, copying an ASCII label as it stands
-// and writing a label with non-ASCII code points as a punycode label. Returns
-// false when the label cannot be encoded, which refuses the whole fragment.
-//
-pub fn __append_host_label(
-    allocator: std.mem.Allocator,
-    output: *std.ArrayList(u8),
-    label: []const u8,
-) std.mem.Allocator.Error!bool {
-    assert(std.unicode.utf8ValidateSlice(label));
-    assert(label.len <= 0x7fff_ffff);
-    var has_non_ascii = false;
-    for (label) |byte| {
-        if (byte >= 0x80) {
-            has_non_ascii = true;
-        }
-    }
-    if (!has_non_ascii) {
-        try output.appendSlice(allocator, label);
-        return true;
-    }
-    const encoded = try __punycode_encode(allocator, label);
-    if (encoded == null) {
-        return false;
-    }
-    defer allocator.free(encoded.?);
-    try output.appendSlice(allocator, "xn--");
-    try output.appendSlice(allocator, encoded.?);
-    return true;
-}
-
-//
-// Encodes one hostname label with punycode, as domain processing does for a
-// label with non-ASCII code points, so "münchen" becomes "mnchen-3ya". Returns
-// null when the label is too long for the encoding arithmetic.
-//
-pub fn __punycode_encode(
-    allocator: std.mem.Allocator,
-    label: []const u8,
-) std.mem.Allocator.Error!?[]u8 {
-    assert(std.unicode.utf8ValidateSlice(label));
-    assert(label.len > 0);
-    var code_points: std.ArrayList(u21) = .empty;
-    defer code_points.deinit(allocator);
-    var offset: u32 = 0;
-    while (offset < label.len) {
-        const decoded = __decode_code_point(label, offset);
-        try code_points.append(allocator, decoded.code_point);
-        offset += decoded.length;
-    }
-    var output: std.ArrayList(u8) = .empty;
-    errdefer output.deinit(allocator);
-    var basic_count: u64 = 0;
-    for (code_points.items) |code_point| {
-        if (code_point < 0x80) {
-            try output.append(allocator, @intCast(code_point));
-            basic_count += 1;
-        }
-    }
-    const total_count: u64 = @intCast(code_points.items.len);
-    if (basic_count > 0 and basic_count < total_count) {
-        try output.append(allocator, '-');
-    }
-    var handled_count: u64 = basic_count;
-    var current_code_point: u64 = 128;
-    var bias: u64 = 72;
-    var delta: u64 = 0;
-    while (handled_count < total_count) {
-        var next_code_point: u64 = 0x10ffff + 1;
-        for (code_points.items) |code_point| {
-            if (code_point >= current_code_point and code_point < next_code_point) {
-                next_code_point = code_point;
-            }
-        }
-        const gap = next_code_point - current_code_point;
-        if (gap > 0 and handled_count + 1 > (0xffff_ffff - delta) / gap) {
-            output.deinit(allocator);
-            return null;
-        }
-        delta += gap * (handled_count + 1);
-        current_code_point = next_code_point;
-        for (code_points.items) |code_point| {
-            if (code_point < current_code_point) {
-                delta += 1;
-                if (delta > 0xffff_ffff) {
-                    output.deinit(allocator);
-                    return null;
-                }
-            } else if (code_point == current_code_point) {
-                var remaining: u64 = delta;
-                var step: u64 = 36;
-                while (true) {
-                    var threshold: u64 = 1;
-                    if (step > bias) {
-                        threshold = step - bias;
-                        if (threshold > 26) {
-                            threshold = 26;
-                        }
-                    }
-                    if (remaining < threshold) {
-                        break;
-                    }
-                    const digit_value = threshold + (remaining - threshold) % (36 - threshold);
-                    try output.append(allocator, __punycode_digit(digit_value));
-                    remaining = (remaining - threshold) / (36 - threshold);
-                    step += 36;
-                }
-                try output.append(allocator, __punycode_digit(remaining));
-                bias = __punycode_adapt(delta, handled_count + 1, handled_count == basic_count);
-                delta = 0;
-                handled_count += 1;
-            }
-        }
-        delta += 1;
-        current_code_point += 1;
-    }
-    const result = try output.toOwnedSlice(allocator);
-    assert(result.len > 0);
-    return result;
-}
-
-//
-// Returns the punycode digit for a value from zero to thirty-five, using letters
-// for the first twenty-six values and decimal digits for the rest.
-//
-pub fn __punycode_digit(value: u64) u8 {
-    assert(value < 36);
-    assert(value <= 35);
-    if (value < 26) {
-        return @intCast('a' + value);
-    }
-    return @intCast('0' + value - 26);
-}
-
-//
-// Adapts the punycode bias after one code point is encoded, following the
-// encoding rules so the next code point uses short digits.
-//
-pub fn __punycode_adapt(delta_input: u64, point_count: u64, first_time: bool) u64 {
-    assert(point_count > 0);
-    assert(delta_input <= 0xffff_ffff);
-    var delta = delta_input;
-    if (first_time) {
-        delta = @divFloor(delta, 700);
-    } else {
-        delta = @divFloor(delta, 2);
-    }
-    delta += @divFloor(delta, point_count);
-    var adapted: u64 = 0;
-    while (delta > @divFloor((36 - 1) * 26, 2)) {
-        delta = @divFloor(delta, 36 - 1);
-        adapted += 36;
-    }
-    const result = adapted + @divFloor((36 - 1 + 1) * delta, delta + 38);
-    assert(result <= 36 * 8);
-    return result;
+    return url_parser.canonical_hostname(allocator, "https://dummy.test", text);
 }
 
 //
@@ -1887,7 +1609,6 @@ pub fn __append_regex_escaped(
 //
 pub fn __is_regex_syntax_byte(byte: u8) bool {
     assert(byte < 0x80);
-    assert(byte != 0 or true);
     switch (byte) {
         '\\', '^', '$', '.', '|', '?', '*', '+', '(', ')', '[', ']', '{', '}' => {
             return true;
@@ -2334,7 +2055,6 @@ pub fn __read_regexp_escape(
 //
 pub fn __is_escapable_regexp_code_point(code_point: u21, in_class: bool) bool {
     assert(code_point <= 0x10ffff);
-    assert(code_point != '\\' or true);
     switch (code_point) {
         '^', '$', '\\', '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|', '/' => {
             return true;
@@ -2476,7 +2196,6 @@ pub fn __read_hex_digits(text: []const u8, start: u32, digit_count: u32) ?u64 {
 //
 pub fn __hex_digit_value(byte: u8) ?u64 {
     assert(byte <= 0xff);
-    assert(byte != 0 or true);
     if (byte >= '0' and byte <= '9') {
         return @as(u64, byte - '0');
     }

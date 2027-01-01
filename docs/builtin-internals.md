@@ -208,7 +208,7 @@ The well-known symbols are made once, when the runtime starts, and kept in `Runt
 - **Formatting.** `format_arguments` is Node's `util.format`: when the first argument is a string, its `%s`, `%d`, `%i`, `%f`, `%j`, `%o`, `%O`, `%c` and `%%` directives take the next arguments, then every argument left follows after a space, strings as they are and anything else through `inspect`.
 - **One write.** Each call builds its whole text in memory and writes it with one write call, every line indented by the console's open groups. A console's counts, timers, colour mode and indentation are its own properties, keyed as Node keys them, and its inspect options are in a `Map` in the shared console state, an intrinsic JavaScript code cannot reach. A method copy holds its console in its first slot, so a detached method writes to its own console; a method from `Console.prototype` takes the console from `this`.
 - **Failed writes.** Node ignores a failed write to standard output while the entry module and its microtasks run. Once the event loop runs callbacks, a failed write after an earlier one prints Node's unhandled `'error'` event text to standard error and ends the program with exit code 1. `note_failed_write` keeps that rule.
-- **Tables.** `console.table` draws Node's box table, with each column as wide as its widest cell, counting one column per code point.
+- **Tables.** `console.table` draws Node's box table, with each column as wide as its widest cell, counted by `display_width` in `inspect.zig` as node's `getStringWidth` does.
 
 ## Errors
 

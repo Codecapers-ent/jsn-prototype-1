@@ -676,3 +676,9 @@ test "a value nested too deeply for the stack is interrupted where the stack run
         try testing.expectEqual(value_module.undefined_value, rt.pending_exception);
     }
 }
+
+test "display_width counts terminal columns" {
+    for ([_]struct { []const u8, u64 }{ .{ "", 0 }, .{ "abc", 3 }, .{ "a\u{2500}b", 3 }, .{ "\u{65e5}\u{672c}", 4 }, .{ "e\u{301}", 1 }, .{ "a\n\x7f\u{85}b", 2 }, .{ "\u{1f600}", 2 } }) |pair| {
+        try testing.expectEqual(pair[1], inspect.display_width(pair[0]));
+    }
+}

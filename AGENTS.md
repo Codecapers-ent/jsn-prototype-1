@@ -76,6 +76,7 @@ These are not faults:
 
 - A missing feature, an ignored option or any other difference from Node.js. Those go in `compatibility.md`.
 - Anything wrong in code that is to be replaced. Drop it.
+- A wrong comment or assert.
 
 If it isn't clear that something is a fault, it isn't one.
 

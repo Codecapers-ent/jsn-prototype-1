@@ -37,7 +37,7 @@
 // scheduling queues are scanned lists ordered by nghttp2's own comparison; HPACK
 // dynamic tables are searched newest first instead of through nghttp2's hash index,
 // which finds the same entries; the clock for the rate limiters is a function the
-// caller gives in Option.clock_seconds (nghttp2 reads CLOCK_MONOTONIC itself), and
+// caller gives in Option.clock (nghttp2 reads CLOCK_MONOTONIC itself), and
 // without one time never advances, so the limiters never refill; the RFC 9218
 // `priority` field is parsed by an RFC 8941 dictionary parser written here in place
 // of nghttp2's sfparse, which may judge a malformed value differently; and
@@ -352,9 +352,9 @@ pub const Callbacks = struct {
 //
 // The session options, nghttp2_option. Every default is nghttp2's own default, so an
 // Option with no field set makes a session like nghttp2_session_client_new's.
-// clock_seconds gives the monotonic time in seconds for the RST_STREAM and glitch
-// rate limiters, as nghttp2_time_now_sec does; without it time does not advance, so
-// the limiters never refill.
+// clock gives the monotonic time in seconds for the RST_STREAM and glitch rate limiters,
+// as nghttp2_time_now_sec does; without it time does not advance, so the limiters never
+// refill.
 //
 pub const Option = struct {
     no_auto_window_update: bool = false,
@@ -378,7 +378,15 @@ pub const Option = struct {
     glitch_burst: u64 = 10000,
     glitch_rate: u64 = 330,
     max_outbound_queue_size: usize = 5000,
-    clock_seconds: ?*const fn () u64 = null,
+    clock: ?Clock = null,
+};
+
+//
+// The clock of a session: a function that gives the seconds, and what it is called with.
+//
+pub const Clock = struct {
+    context: *const anyopaque,
+    seconds: *const fn (context: *const anyopaque) u64,
 };
 
 //
@@ -2396,7 +2404,7 @@ pub const Session = struct {
     inflight_settings: std.ArrayList([]SettingsEntry) = .empty,
     stream_reset_ratelim: RateLimiter,
     glitch_ratelim: RateLimiter,
-    clock_seconds: ?*const fn () u64 = null,
+    clock: ?Clock = null,
     stream_seq: u64 = 0,
     num_outgoing_streams: usize = 0,
     num_incoming_streams: usize = 0,
@@ -2474,7 +2482,7 @@ pub const Session = struct {
             .user_data = user_data,
             .stream_reset_ratelim = RateLimiter.init(option.stream_reset_burst, option.stream_reset_rate),
             .glitch_ratelim = RateLimiter.init(option.glitch_burst, option.glitch_rate),
-            .clock_seconds = option.clock_seconds,
+            .clock = option.clock,
             .server = server,
         };
         if (option.no_auto_window_update) self.opt_flags |= optmask_no_auto_window_update;
@@ -2640,7 +2648,7 @@ pub const Session = struct {
     // Returns the current monotonic time in seconds for the rate limiters.
     //
     fn now_seconds(self: *const Session) u64 {
-        if (self.clock_seconds) |clock| return clock();
+        if (self.clock) |clock| return clock.seconds(clock.context);
         return 0;
     }
 

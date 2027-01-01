@@ -19,6 +19,7 @@ const node_modules = @import("node-modules.zig");
 const node_path = @import("node-path.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
+const idna = @import("node-idna.zig");
 const parser = @import("node-url-parser.zig");
 const pattern = @import("node-url-pattern.zig");
 const platform_module = @import("../platform.zig");
@@ -1886,12 +1887,9 @@ pub fn domain_to_ascii_body(rt: *Runtime, call: *const NativeCall) Thrown!Value 
     const allocator = allocator_of(rt);
     const input = try text_argument(rt, argument(call, 0));
     defer allocator.free(input);
-    const ascii = parser.domain_to_ascii(allocator, input) catch out_of_memory(rt);
-    if (ascii) |text| {
-        defer allocator.free(text);
-        return value_of_utf8(rt, text);
-    }
-    return node_shared.text_value(rt, "");
+    const host = parser.canonical_hostname(allocator, "ws://x", input) catch out_of_memory(rt) orelse return node_shared.text_value(rt, "");
+    defer allocator.free(host);
+    return value_of_utf8(rt, host);
 }
 
 //
@@ -1902,11 +1900,11 @@ pub fn domain_to_unicode_body(rt: *Runtime, call: *const NativeCall) Thrown!Valu
     const allocator = allocator_of(rt);
     const input = try text_argument(rt, argument(call, 0));
     defer allocator.free(input);
-    const unicode = parser.domain_to_unicode(allocator, input) catch out_of_memory(rt);
+    const host = parser.canonical_hostname(allocator, "ws://x", input) catch out_of_memory(rt) orelse return node_shared.text_value(rt, "");
+    defer allocator.free(host);
+    const unicode = idna.to_unicode(allocator, host) catch out_of_memory(rt);
     defer allocator.free(unicode);
-    const result = value_of_utf8(rt, unicode);
-    assert(value_module.is_string(result));
-    return result;
+    return value_of_utf8(rt, unicode);
 }
 
 //
@@ -2023,7 +2021,7 @@ pub fn path_of_file_url(rt: *Runtime, url: *const parser.Url, windows: bool, kin
         // about percent encoding because the URL parser will have
         // already taken care of that for us. Note that this only
         // causes IDNs with an appropriate `xn--` prefix to be decoded.
-        const unicode = parser.domain_to_unicode(allocator, host) catch out_of_memory(rt);
+        const unicode = idna.to_unicode(allocator, host) catch out_of_memory(rt);
         defer allocator.free(unicode);
         return std.mem.concat(allocator, u8, &.{ "\\\\", unicode, decoded }) catch out_of_memory(rt);
     }
@@ -2397,7 +2395,7 @@ pub fn format_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     defer allocator.free(text);
     if (unicode and url.host != null) {
         const host = url.host.?;
-        const decoded = parser.domain_to_unicode(allocator, host) catch out_of_memory(rt);
+        const decoded = idna.to_unicode(allocator, host) catch out_of_memory(rt);
         defer allocator.free(decoded);
         if (!std.mem.eql(u8, decoded, host)) {
             const replaced = replace_host_text(rt, text, host, decoded);
@@ -3005,7 +3003,7 @@ pub fn fill_pattern_components(
     // A fixed hostname goes through domain to ASCII, as node canonicalises it.
     const hostname = components[3].?;
     if (is_fixed_pattern_text(hostname)) {
-        const ascii = parser.domain_to_ascii(allocator, hostname) catch out_of_memory(rt);
+        const ascii = parser.canonical_hostname(allocator, "https://dummy.test", hostname) catch out_of_memory(rt);
         if (ascii) |text| {
             allocator.free(hostname);
             components[3] = text;

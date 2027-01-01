@@ -1119,7 +1119,6 @@ pub fn option_number(
         return throw_invalid_arg_type(rt, state, full_name, expected, given);
     }
     const number = value_module.to_number_unchecked(given);
-    assert(!std.math.isNan(number) or true);
     return number;
 }
 
@@ -1177,7 +1176,6 @@ pub fn read_mode(
         const parsed = std.fmt.parseInt(u32, bytes.items, 8) catch {
             return throw_invalid_arg_value(rt, state, name, "is invalid mode", value);
         };
-        assert(parsed <= 0o7777 or true);
         return parsed;
     }
     if (!value_module.is_number(value)) {
@@ -1355,7 +1353,6 @@ pub fn check_signal(rt: *Runtime, options: Value) Thrown!void {
     if (signal == undefined_value or signal == null_value) {
         return;
     }
-    assert(value_module.is_object(signal) or true);
     const aborted = try optional_property(rt, signal, "aborted");
     if (aborted == true_value) {
         const reason = try optional_property(rt, signal, "reason");
@@ -2286,7 +2283,6 @@ pub fn stat_path(
     var stat: platform_module.FileStat = undefined;
     const code = platform_module.file_stat_path(&rt.platform, path, follow, &stat);
     try check_result(rt, code, syscall, path_text, undefined_value);
-    assert(stat.mode != 0 or true);
     return stat;
 }
 
@@ -2298,7 +2294,6 @@ pub fn stat_fd(rt: *Runtime, fd: i64) Thrown!platform_module.FileStat {
     var stat: platform_module.FileStat = undefined;
     const code = platform_module.file_stat_fd(&rt.platform, fd, &stat);
     try check_result(rt, code, "fstat", undefined_value, undefined_value);
-    assert(stat.mode != 0 or true);
     return stat;
 }
 
@@ -2730,7 +2725,6 @@ pub fn op_access(rt: *Runtime, state: Value, args: []const Value) Thrown!Value {
     }
     const code = platform_module.file_access(&rt.platform, path.bytes.items, mode);
     try check_result(rt, code, "access", path.text, undefined_value);
-    assert(mode <= 7 or true);
     return empty_result(rt);
 }
 
@@ -3149,7 +3143,6 @@ pub fn op_mkdir(rt: *Runtime, state: Value, args: []const Value) Thrown!Value {
     }
     const code = platform_module.file_mkdir(&rt.platform, path.bytes.items, mode);
     try check_result(rt, code, "mkdir", path.text, undefined_value);
-    assert(mode <= 0o7777 or true);
     return empty_result(rt);
 }
 
@@ -3173,7 +3166,6 @@ pub fn op_rmdir(rt: *Runtime, state: Value, args: []const Value) Thrown!Value {
     }
     const code = platform_module.file_rmdir(&rt.platform, path.bytes.items);
     try check_result(rt, code, "rmdir", path.text, undefined_value);
-    assert(path.bytes.items.len > 0 or true);
     return empty_result(rt);
 }
 
@@ -3339,7 +3331,6 @@ pub fn op_rm(rt: *Runtime, state: Value, args: []const Value) Thrown!Value {
     }
     const unlink_code = platform_module.file_unlink(&rt.platform, path.bytes.items);
     try check_result(rt, unlink_code, "unlink", path.text, undefined_value);
-    assert(path.bytes.items.len > 0 or true);
     return empty_result(rt);
 }
 
@@ -3352,7 +3343,6 @@ pub fn op_unlink(rt: *Runtime, state: Value, args: []const Value) Thrown!Value {
     defer path.bytes.deinit(runtime_state.system_allocator(rt));
     const code = platform_module.file_unlink(&rt.platform, path.bytes.items);
     try check_result(rt, code, "unlink", path.text, undefined_value);
-    assert(path.bytes.items.len > 0 or true);
     return empty_result(rt);
 }
 
@@ -3515,7 +3505,6 @@ pub fn op_rename(rt: *Runtime, state: Value, args: []const Value) Thrown!Value {
         paths.second.bytes.items,
     );
     try check_result(rt, code, "rename", paths.first.text, paths.second.text);
-    assert(paths.first.bytes.items.len > 0 or true);
     return empty_result(rt);
 }
 
@@ -3532,7 +3521,6 @@ pub fn op_link(rt: *Runtime, state: Value, args: []const Value) Thrown!Value {
         paths.second.bytes.items,
     );
     try check_result(rt, code, "link", paths.first.text, paths.second.text);
-    assert(paths.first.bytes.items.len > 0 or true);
     return empty_result(rt);
 }
 
@@ -3568,7 +3556,6 @@ pub fn op_symlink(rt: *Runtime, state: Value, args: []const Value) Thrown!Value 
         is_directory,
     );
     try check_result(rt, code, "symlink", paths.first.text, paths.second.text);
-    assert(paths.second.bytes.items.len > 0 or true);
     return empty_result(rt);
 }
 
@@ -3650,7 +3637,6 @@ pub fn op_chmod(
         syscall = "lchmod";
     }
     try check_result(rt, code, syscall, path.text, undefined_value);
-    assert(mode <= 0o7777 or true);
     return empty_result(rt);
 }
 
@@ -3734,7 +3720,6 @@ pub fn op_utimes(
         syscall = "lutimes";
     }
     try check_result(rt, code, syscall, path.text, undefined_value);
-    assert(path.bytes.items.len > 0 or true);
     return empty_result(rt);
 }
 
@@ -3814,7 +3799,6 @@ pub fn op_copy_file(rt: *Runtime, state: Value, args: []const Value) Thrown!Valu
         exclusive,
         true,
     );
-    assert(paths.first.bytes.items.len > 0 or true);
     return empty_result(rt);
 }
 
@@ -3967,7 +3951,6 @@ pub fn op_cp(rt: *Runtime, state: Value, args: []const Value) Thrown!Value {
         paths.second.text,
         record,
     );
-    assert(paths.first.bytes.items.len > 0 or true);
     return empty_result(rt);
 }
 
@@ -6403,7 +6386,6 @@ pub fn read_watch_options(
     const interval = try option_number(rt, state, options, "interval", 100);
     set_field_number(rt, task, "interval", interval);
     const encoding = try options_encoding(rt, state, options, string_encoding);
-    assert(interval >= 0 or true);
     return encoding;
 }
 

@@ -5,6 +5,7 @@
 //
 
 const std = @import("std");
+const character_widths = @import("character-widths.zig");
 const array = @import("array.zig");
 const bigint = @import("bigint.zig");
 const collections = @import("builtins/collections.zig");
@@ -1806,6 +1807,27 @@ pub fn is_past_break_length(bytes: []const u8) bool {
 }
 
 //
+// getStringWidth: the terminal columns a text takes, as character-widths.zig counts them. Control
+// characters take none.
+//
+pub fn display_width(bytes: []const u8) u64 {
+    var width: u64 = 0;
+    var index: usize = 0;
+    while (index < bytes.len) {
+        if (bytes[index] < 0x80) {
+            width += @intFromBool(bytes[index] >= 32 and bytes[index] != 127);
+            index += 1;
+            continue;
+        }
+        const length = std.unicode.utf8ByteSequenceLength(bytes[index]) catch unreachable;
+        const point = std.unicode.wtf8Decode(bytes[index..][0..length]) catch unreachable;
+        width += if (point < 0xA0) 0 else character_widths.columns_of(point);
+        index += length;
+    }
+    return width;
+}
+
+//
 // groupArrayElements: lays short array items out in aligned columns (numbers padded on the
 // left, others on the right), several per entry, as Node does for arrays of more than six.
 //
@@ -1820,11 +1842,7 @@ pub fn group_array_elements(rt: *Runtime, context: *Context, entries: *Entries, 
     var total_length: u64 = 0;
     var max_length: u64 = 0;
     for (0..output_length) |position| {
-        const entry = entries.entry_at(position);
-        if (is_past_break_length(entry)) {
-            return;
-        }
-        const length = text_length(entry);
+        const length = display_width(entries.entry_at(position));
         total_length += length + separator_space;
         max_length = @max(max_length, length);
     }
@@ -1849,7 +1867,7 @@ pub fn group_array_elements(rt: *Runtime, context: *Context, entries: *Entries, 
     for (0..columns) |column| {
         var position = column;
         while (position < output_length) : (position += columns) {
-            line_lengths[column] = @max(line_lengths[column], text_length(entries.entry_at(position)));
+            line_lengths[column] = @max(line_lengths[column], display_width(entries.entry_at(position)));
         }
         line_lengths[column] += separator_space;
     }
@@ -1868,7 +1886,7 @@ pub fn group_array_elements(rt: *Runtime, context: *Context, entries: *Entries, 
         for (row..end) |position| {
             const entry = entries.entry_at(position);
             var width = line_lengths[position - row];
-            var piece_length = text_length(entry) + 2;
+            var piece_length = display_width(entry) + 2;
             if (position == end - 1) {
                 if (!pad_start) {
                     append_bytes(rt, &line, entry);

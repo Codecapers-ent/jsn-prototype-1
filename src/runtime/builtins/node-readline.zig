@@ -14,6 +14,7 @@
 //
 
 const std = @import("std");
+const character_widths = @import("../character-widths.zig");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
@@ -3268,111 +3269,6 @@ pub const DisplayPos = struct {
 };
 
 //
-// Returns whether the code point is a combining mark or other zero-width
-// character node's string width counts as no columns, for the common ranges
-// terminal text carries. Marks outside these ranges count one column here
-// where node counts none, which is a difference this module reports.
-//
-pub fn code_point_zero_width(point: u32) bool {
-    if (point == 0x200b or point == 0x200d or point == 0xfeff) {
-        return true;
-    }
-    if (point >= 0x0300 and point <= 0x036f) {
-        return true;
-    }
-    if (point >= 0x0483 and point <= 0x0489) {
-        return true;
-    }
-    if (point >= 0x0591 and point <= 0x05bd) {
-        return true;
-    }
-    if (point >= 0x0610 and point <= 0x061a) {
-        return true;
-    }
-    if (point >= 0x064b and point <= 0x065f) {
-        return true;
-    }
-    if (point >= 0x0670 and point <= 0x0670) {
-        return true;
-    }
-    if (point >= 0x06d6 and point <= 0x06dc) {
-        return true;
-    }
-    if (point >= 0x0e31 and point <= 0x0e3a) {
-        return true;
-    }
-    if (point >= 0x0e47 and point <= 0x0e4e) {
-        return true;
-    }
-    if (point >= 0x1ab0 and point <= 0x1aff) {
-        return true;
-    }
-    if (point >= 0x1dc0 and point <= 0x1dff) {
-        return true;
-    }
-    if (point >= 0x20d0 and point <= 0x20ff) {
-        return true;
-    }
-    if (point >= 0x3099 and point <= 0x309a) {
-        return true;
-    }
-    if (point >= 0xfe00 and point <= 0xfe0f) {
-        return true;
-    }
-    if (point >= 0xfe20 and point <= 0xfe2f) {
-        return true;
-    }
-    return false;
-}
-
-//
-// Returns whether the code point is a wide character node's string width
-// counts as two columns, for the East Asian wide and fullwidth ranges and
-// the emoji ranges terminal text carries. Characters outside these ranges
-// count one column here where node may count two, which is a difference
-// this module reports.
-//
-pub fn code_point_wide(point: u32) bool {
-    if (point >= 0x1100 and point <= 0x115f) {
-        return true;
-    }
-    if (point >= 0x2e80 and point <= 0x303e) {
-        return true;
-    }
-    if (point >= 0x3040 and point <= 0xa4cf) {
-        return true;
-    }
-    if (point >= 0xac00 and point <= 0xd7a3) {
-        return true;
-    }
-    if (point >= 0xf900 and point <= 0xfaff) {
-        return true;
-    }
-    if (point >= 0xfe30 and point <= 0xfe4f) {
-        return true;
-    }
-    if (point >= 0xff00 and point <= 0xff60) {
-        return true;
-    }
-    if (point >= 0xffe0 and point <= 0xffe6) {
-        return true;
-    }
-    if (point >= 0x1f300 and point <= 0x1f64f) {
-        return true;
-    }
-    if (point >= 0x1f900 and point <= 0x1f9ff) {
-        return true;
-    }
-    if (point >= 0x20000 and point <= 0x2fffd) {
-        return true;
-    }
-    if (point >= 0x30000 and point <= 0x3fffd) {
-        return true;
-    }
-    return false;
-}
-
-//
 // Returns the code point at unit index `index` of text `value` and how many
 // units it takes, as iterating the string in node gives it. A lone surrogate
 // is its own code point of one unit.
@@ -3534,17 +3430,11 @@ pub fn display_pos(rt: *Runtime, holder: Value, text: Value) Thrown!DisplayPos {
         if (held.point < 0x20 or (held.point >= 0x7f and held.point < 0xa0)) {
             continue;
         }
-        if (code_point_zero_width(held.point)) {
-            continue;
-        }
-        if (code_point_wide(held.point)) {
-            if (@mod(offset + 1, columns) == 0) {
-                offset += 1;
-            }
-            offset += 2;
-        } else {
+        const taken = character_widths.columns_of(@intCast(held.point));
+        if (taken == 2 and @mod(offset + 1, columns) == 0) {
             offset += 1;
         }
+        offset += @floatFromInt(taken);
     }
     var cols = @mod(offset, columns);
     if (std.math.isNan(cols)) {

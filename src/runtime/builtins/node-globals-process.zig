@@ -3495,10 +3495,11 @@ pub fn process_getgroups(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 // as node's does: validateString, BuiltinModule.normalizeRequirableId, which takes a node:
 // name any program may require and a bare name that needs no scheme, and the module's
 // exports, as require gives them; any other id gives undefined. jsn compiles every module
-// ahead of time, so the module is the one compiled into the program, which a literal
-// getBuiltinModule("...") or require("...") brings in. Where node would load a built-in
-// module the program does not hold, jsn throws ERR_UNKNOWN_BUILTIN_MODULE, as a computed
-// require does, which docs/module-formats.md explains.
+// ahead of time, so the module is the one compiled into the program: a literal
+// getBuiltinModule("...") or require("...") brings in that module, and a call whose name is
+// worked out as the program runs brings in every built-in module. Only a call the compiler
+// can't see, such as one through a computed property name, can ask for a module the program
+// does not hold, which throws ERR_UNKNOWN_BUILTIN_MODULE. docs/module-formats.md explains it.
 //
 pub fn process_get_builtin_module(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const made = try node_shared.begin_construct(rt, call);

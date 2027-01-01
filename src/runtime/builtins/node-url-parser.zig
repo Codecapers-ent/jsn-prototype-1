@@ -7,7 +7,7 @@
 //
 
 const std = @import("std");
-const unicode_case = @import("../unicode-case.zig");
+const idna = @import("node-idna.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -388,7 +388,6 @@ pub fn hex_value(byte: u8) ?u8 {
     if (byte >= 'A' and byte <= 'F') {
         return byte - 'A' + 10;
     }
-    assert(byte != 0 or true);
     return null;
 }
 
@@ -464,9 +463,9 @@ pub fn parse_host(
     if (!std.unicode.utf8ValidateSlice(decoded)) {
         return null;
     }
-    const ascii = (try domain_to_ascii(allocator, decoded)) orelse return null;
+    const ascii = (try idna.to_ascii(allocator, decoded)) orelse return null;
     errdefer allocator.free(ascii);
-    if (contains_forbidden_domain_code_point(ascii)) {
+    if (ascii.len == 0 or contains_forbidden_domain_code_point(ascii)) {
         allocator.free(ascii);
         return null;
     }
@@ -886,472 +885,6 @@ pub fn serialize_ipv6(allocator: Allocator, address: [8]u16) Allocator.Error![]u
     assert(result.len >= 4);
     assert(result[0] == '[');
     return result;
-}
-
-//
-// The parameters of the punycode bootstring encoding of RFC 3492.
-//
-const punycode_base: u32 = 36;
-const punycode_tmin: u32 = 1;
-const punycode_tmax: u32 = 26;
-const punycode_skew: u32 = 38;
-const punycode_damp: u32 = 700;
-const punycode_initial_bias: u32 = 72;
-const punycode_initial_n: u32 = 128;
-
-//
-// Returns the bias adaptation of RFC 3492 for a delta, a code point count and
-// whether this is the first encoding step.
-//
-pub fn punycode_adapt(delta_in: u32, points: u32, first: bool) u32 {
-    assert(points > 0);
-    var delta = delta_in;
-    if (first) {
-        delta = @divFloor(delta, punycode_damp);
-    } else {
-        delta = @divFloor(delta, 2);
-    }
-    delta += @divFloor(delta, points);
-    var k: u32 = 0;
-    const limit = @divFloor((punycode_base - punycode_tmin) * punycode_tmax, 2);
-    while (delta > limit) {
-        delta = @divFloor(delta, punycode_base - punycode_tmin);
-        k += punycode_base;
-    }
-    assert(k <= 36 * 10);
-    return k + @divFloor((punycode_base - punycode_tmin + 1) * delta, delta + punycode_skew);
-}
-
-//
-// Returns the punycode digit character for a value below the base.
-//
-pub fn punycode_digit_char(value: u32) u8 {
-    assert(value < punycode_base);
-    if (value < 26) {
-        return @intCast('a' + value);
-    }
-    return @intCast('0' + value - 26);
-}
-
-//
-// Returns the value of a punycode digit character, or null.
-//
-pub fn punycode_digit_value(byte: u8) ?u32 {
-    if (byte >= 'a' and byte <= 'z') {
-        return byte - 'a';
-    }
-    if (byte >= 'A' and byte <= 'Z') {
-        return byte - 'A';
-    }
-    if (byte >= '0' and byte <= '9') {
-        return byte - '0' + 26;
-    }
-    assert(byte != '-');
-    return null;
-}
-
-//
-// Returns the punycode encoding of `label`, UTF-8 text, without the xn-- prefix,
-// owned by the caller. ASCII code points stand as they are, then a hyphen when the
-// label holds any, then the encoded remainder.
-//
-pub fn punycode_encode(allocator: Allocator, label: []const u8) Allocator.Error![]u8 {
-    assert(label.len <= std.math.maxInt(u32));
-    var points: ArrayList(u21) = .empty;
-    defer points.deinit(allocator);
-    var index: usize = 0;
-    while (index < label.len) {
-        const decoded = decode_code_point(label, index);
-        try points.append(allocator, decoded.code_point);
-        index += decoded.length;
-    }
-    var out: ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    var handled: u32 = 0;
-    for (points.items) |code_point| {
-        if (code_point < 0x80) {
-            try out.append(allocator, @intCast(code_point));
-            handled += 1;
-        }
-    }
-    const basic_count = handled;
-    if (basic_count > 0 and handled < points.items.len) {
-        try out.append(allocator, '-');
-    }
-    var n: u32 = punycode_initial_n;
-    var delta: u32 = 0;
-    var bias: u32 = punycode_initial_bias;
-    while (handled < points.items.len) {
-        var next: u32 = std.math.maxInt(u32);
-        for (points.items) |code_point| {
-            if (code_point >= n and code_point < next) {
-                next = code_point;
-            }
-        }
-        delta += (next - n) * (handled + 1);
-        n = next;
-        for (points.items) |code_point| {
-            if (code_point < n) {
-                delta += 1;
-            } else if (code_point == n) {
-                var remaining = delta;
-                var k: u32 = punycode_base;
-                while (true) {
-                    var t: u32 = punycode_tmax;
-                    if (k <= bias) {
-                        t = punycode_tmin;
-                    } else if (k < bias + punycode_tmax) {
-                        t = k - bias;
-                    }
-                    if (remaining < t) {
-                        break;
-                    }
-                    const digit = t + (remaining - t) % (punycode_base - t);
-                    try out.append(allocator, punycode_digit_char(digit));
-                    remaining = @divFloor(remaining - t, punycode_base - t);
-                    k += punycode_base;
-                }
-                try out.append(allocator, punycode_digit_char(remaining));
-                bias = punycode_adapt(delta, handled + 1, handled == basic_count);
-                delta = 0;
-                handled += 1;
-            }
-        }
-        delta += 1;
-        n += 1;
-    }
-    const result = try out.toOwnedSlice(allocator);
-    assert(result.len >= basic_count);
-    return result;
-}
-
-//
-// Returns the text a punycode label decodes to, UTF-8, owned by the caller, or null
-// when the label is not valid punycode. The input holds no xn-- prefix.
-//
-pub fn punycode_decode(allocator: Allocator, label: []const u8) Allocator.Error!?[]u8 {
-    assert(label.len <= std.math.maxInt(u32));
-    var points: ArrayList(u21) = .empty;
-    defer points.deinit(allocator);
-    var rest_start: usize = 0;
-    if (std.mem.lastIndexOfScalar(u8, label, '-')) |at| {
-        for (label[0..at]) |byte| {
-            if (byte >= 0x80) {
-                return null;
-            }
-            try points.append(allocator, byte);
-        }
-        rest_start = at + 1;
-    }
-    var n: u32 = punycode_initial_n;
-    var i: u32 = 0;
-    var bias: u32 = punycode_initial_bias;
-    var index = rest_start;
-    while (index < label.len) {
-        const old_i = i;
-        var weight: u32 = 1;
-        var k: u32 = punycode_base;
-        while (true) {
-            if (index >= label.len) {
-                return null;
-            }
-            const digit = punycode_digit_value(label[index]) orelse return null;
-            index += 1;
-            if (digit > @divFloor(std.math.maxInt(u32) - i, weight)) {
-                return null;
-            }
-            i += digit * weight;
-            var t: u32 = punycode_tmax;
-            if (k <= bias) {
-                t = punycode_tmin;
-            } else if (k < bias + punycode_tmax) {
-                t = k - bias;
-            }
-            if (digit < t) {
-                break;
-            }
-            if (weight > @divFloor(std.math.maxInt(u32), punycode_base - t)) {
-                return null;
-            }
-            weight *= punycode_base - t;
-            k += punycode_base;
-        }
-        const count: u32 = @intCast(points.items.len + 1);
-        bias = punycode_adapt(i - old_i, count, old_i == 0);
-        if (@divFloor(i, count) > std.math.maxInt(u32) - n) {
-            return null;
-        }
-        n += @divFloor(i, count);
-        i %= count;
-        if (n > 0x10ffff or (n >= 0xd800 and n <= 0xdfff)) {
-            return null;
-        }
-        try points.insert(allocator, i, @intCast(n));
-        i += 1;
-    }
-    var out: ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    for (points.items) |code_point| {
-        var buffer: [4]u8 = undefined;
-        const length = std.unicode.utf8Encode(code_point, &buffer) catch return null;
-        try out.appendSlice(allocator, buffer[0..length]);
-    }
-    const result = try out.toOwnedSlice(allocator);
-    assert(result.len >= points.items.len or points.items.len == 0);
-    return result;
-}
-
-//
-// Returns the ASCII form of `domain`, UTF-8 text, owned by the caller, or null when
-// the domain cannot be one: the UTS #46 processing node runs with hyphens unchecked
-// and STD3 rules off, so empty labels stand and a label of underscores stands. The
-// mapping lowercases, folds compatibility characters and drops the code points UTS
-// #46 ignores, then each label with a non-ASCII code point is punycode-encoded
-// behind xn--.
-//
-pub fn domain_to_ascii(allocator: Allocator, domain: []const u8) Allocator.Error!?[]u8 {
-    assert(domain.len <= std.math.maxInt(u32));
-    const mapped = try map_domain(allocator, domain);
-    defer allocator.free(mapped);
-    var out: ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    var start: usize = 0;
-    var index: usize = 0;
-    var first = true;
-    while (index <= mapped.len) {
-        if (index == mapped.len or mapped[index] == '.') {
-            const label = mapped[start..index];
-            if (!first) {
-                try out.append(allocator, '.');
-            }
-            first = false;
-            if (!try append_ascii_label(allocator, &out, label)) {
-                out.deinit(allocator);
-                return null;
-            }
-            start = index + 1;
-        }
-        index += 1;
-    }
-    if (out.items.len > 253) {
-        const trailing_dot = out.items.len == 254 and out.items[out.items.len - 1] == '.';
-        if (!trailing_dot) {
-            out.deinit(allocator);
-            return null;
-        }
-    }
-    const result = try out.toOwnedSlice(allocator);
-    assert(result.len <= 254);
-    return result;
-}
-
-//
-// Appends one mapped label to `out` in ASCII, punycode-encoding it when it holds a
-// non-ASCII code point. Returns false when the label is too long or holds a code
-// point a domain cannot hold.
-//
-pub fn append_ascii_label(
-    allocator: Allocator,
-    out: *ArrayList(u8),
-    label: []const u8,
-) Allocator.Error!bool {
-    assert(label.len <= std.math.maxInt(u32));
-    var has_non_ascii = false;
-    var index: usize = 0;
-    while (index < label.len) {
-        const decoded = decode_code_point(label, index);
-        if (decoded.code_point >= 0x80) {
-            has_non_ascii = true;
-        }
-        if (is_disallowed_domain_code_point(decoded.code_point)) {
-            return false;
-        }
-        index += decoded.length;
-    }
-    if (!has_non_ascii) {
-        if (label.len > 63) {
-            return false;
-        }
-        try out.appendSlice(allocator, label);
-        return true;
-    }
-    const encoded = try punycode_encode(allocator, label);
-    defer allocator.free(encoded);
-    if (encoded.len + 4 > 63) {
-        return false;
-    }
-    try out.appendSlice(allocator, "xn--");
-    try out.appendSlice(allocator, encoded);
-    assert(encoded.len > 0);
-    return true;
-}
-
-//
-// Returns whether `code_point` is one a domain cannot hold after mapping: a control,
-// a space, a noncharacter, or a private-use code point, which UTS #46 marks
-// disallowed. ASCII punctuation stands, since STD3 rules are off and the host parser
-// refuses the forbidden code points itself.
-//
-pub fn is_disallowed_domain_code_point(code_point: u21) bool {
-    if (code_point <= 0x20) {
-        return true;
-    }
-    if (code_point >= 0x7f and code_point <= 0x9f) {
-        return true;
-    }
-    if (code_point >= 0xe000 and code_point <= 0xf8ff) {
-        return true;
-    }
-    if (code_point >= 0xf0000) {
-        return true;
-    }
-    assert(code_point <= 0x10ffff);
-    return (code_point & 0xfffe) == 0xfffe and code_point >= 0xfffe;
-}
-
-//
-// Returns `domain` with the UTS #46 mapping applied, owned by the caller: the full
-// stop variants become dots, ignored code points drop out, and the rest is
-// compatibility-normalised, composed and lowercased.
-//
-pub fn map_domain(allocator: Allocator, domain: []const u8) Allocator.Error![]u8 {
-    assert(domain.len <= std.math.maxInt(u32));
-    var units: ArrayList(u16) = .empty;
-    defer units.deinit(allocator);
-    var index: usize = 0;
-    while (index < domain.len) {
-        const decoded = decode_code_point(domain, index);
-        index += decoded.length;
-        const code_point = decoded.code_point;
-        if (code_point == 0x3002 or code_point == 0xff0e or code_point == 0xff61) {
-            try units.append(allocator, '.');
-            continue;
-        }
-        if (is_ignored_domain_code_point(code_point)) {
-            continue;
-        }
-        if (code_point == 0xdf) {
-            try units.appendSlice(allocator, &.{ 0xdf });
-            continue;
-        }
-        if (code_point < 0x10000) {
-            try units.append(allocator, @intCast(code_point));
-        } else {
-            const rest = code_point - 0x10000;
-            try units.append(allocator, @intCast(0xd800 + (rest >> 10)));
-            try units.append(allocator, @intCast(0xdc00 + (rest & 0x3ff)));
-        }
-    }
-    const normalized = try normalize_domain_units(allocator, units.items);
-    defer allocator.free(normalized);
-    var out: ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    var position: usize = 0;
-    while (position < normalized.len) {
-        var code_point: u21 = normalized[position];
-        position += 1;
-        if (code_point >= 0xd800 and code_point <= 0xdbff and position < normalized.len) {
-            const low = normalized[position];
-            if (low >= 0xdc00 and low <= 0xdfff) {
-                code_point = 0x10000 + ((code_point - 0xd800) << 10) + (low - 0xdc00);
-                position += 1;
-            }
-        }
-        if (is_ignored_domain_code_point(code_point)) {
-            continue;
-        }
-        const lowered = unicode_case.simple_lower(code_point);
-        var buffer: [4]u8 = undefined;
-        const length = std.unicode.utf8Encode(lowered, &buffer) catch 1;
-        try out.appendSlice(allocator, buffer[0..length]);
-    }
-    const result = try out.toOwnedSlice(allocator);
-    assert(result.len <= domain.len * 4 + 4);
-    return result;
-}
-
-//
-// Returns whether UTS #46 ignores `code_point` in a domain: the soft hyphen, the
-// zero width space and joiners' neighbours it drops, and the variation selectors.
-//
-pub fn is_ignored_domain_code_point(code_point: u21) bool {
-    assert(code_point <= 0x10ffff);
-    if (code_point == 0x00ad or code_point == 0x1806 or code_point == 0x200b) {
-        return true;
-    }
-    if (code_point >= 0xfe00 and code_point <= 0xfe0f) {
-        return true;
-    }
-    return code_point >= 0xe0100 and code_point <= 0xe01ef;
-}
-
-//
-// Returns the compatibility-normalised, composed form of UTF-16 `units`, owned by
-// the caller, using the same normalisation String.prototype.normalize runs.
-//
-pub fn normalize_domain_units(allocator: Allocator, units: []const u16) Allocator.Error![]u16 {
-    assert(units.len <= std.math.maxInt(u32));
-    const string_methods = @import("string-methods.zig");
-    const result = try string_methods.normalize_units(allocator, units, true, true);
-    assert(result.len <= units.len * 8 + 8);
-    return result;
-}
-
-//
-// Returns the Unicode form of `domain`, owned by the caller: each xn-- label is
-// punycode-decoded, and a label that does not decode, or whose decoding does not
-// encode back to itself, stands as it is, as node's domainToUnicode leaves it.
-//
-pub fn domain_to_unicode(allocator: Allocator, domain: []const u8) Allocator.Error![]u8 {
-    assert(domain.len <= std.math.maxInt(u32));
-    var out: ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    var start: usize = 0;
-    var index: usize = 0;
-    var first = true;
-    while (index <= domain.len) {
-        if (index == domain.len or domain[index] == '.') {
-            const label = domain[start..index];
-            if (!first) {
-                try out.append(allocator, '.');
-            }
-            first = false;
-            try append_unicode_label(allocator, &out, label);
-            start = index + 1;
-        }
-        index += 1;
-    }
-    const result = try out.toOwnedSlice(allocator);
-    assert(result.len > 0 or domain.len == 0);
-    return result;
-}
-
-//
-// Appends one label to `out` in Unicode, decoding it when it starts with xn-- and
-// the decoding encodes back to the same label.
-//
-pub fn append_unicode_label(
-    allocator: Allocator,
-    out: *ArrayList(u8),
-    label: []const u8,
-) Allocator.Error!void {
-    assert(label.len <= std.math.maxInt(u32));
-    if (label.len > 4 and starts_with_case_insensitive(label, "xn--")) {
-        const decoded = try punycode_decode(allocator, label[4..]);
-        if (decoded) |text| {
-            defer allocator.free(text);
-            const round_trip = try domain_to_ascii(allocator, text);
-            if (round_trip) |ascii| {
-                defer allocator.free(ascii);
-                if (std.ascii.eqlIgnoreCase(ascii, label)) {
-                    try out.appendSlice(allocator, text);
-                    return;
-                }
-            }
-        }
-    }
-    assert(label.len <= 253 or true);
-    try out.appendSlice(allocator, label);
 }
 
 //
@@ -2078,7 +1611,8 @@ pub fn run_host_state(
             return .walk;
         }
         if (parser.override == .hostname) {
-            return .done;
+            parser.failed = true;
+            return .walk;
         }
         const host = (try parse_host(
             allocator,
@@ -2483,7 +2017,6 @@ pub fn starts_with_windows_drive_letter(input: []const u8, pointer: i64) bool {
         return true;
     }
     const after = input[start + 2];
-    assert(after != 0 or true);
     return after == '/' or after == '\\' or after == '?' or after == '#';
 }
 
@@ -2919,6 +2452,22 @@ pub fn set_hostname(allocator: Allocator, url: *Url, value: []const u8) Allocato
         state = .file_host;
     }
     return parse_into(allocator, url, value, state);
+}
+
+//
+// The hostname `value` gives the URL `dummy`, owned by the caller, or null when a host can't hold
+// it: how node's DomainToASCII and ada's canonicalize_hostname of URLPattern work.
+//
+pub fn canonical_hostname(allocator: Allocator, dummy: []const u8, value: []const u8) Allocator.Error!?[]u8 {
+    if (value.len == 0) {
+        return try allocator.dupe(u8, "");
+    }
+    var url = (try parse(allocator, dummy, null)).?;
+    defer url.deinit(allocator);
+    if (!try set_hostname(allocator, &url, value)) {
+        return null;
+    }
+    return try allocator.dupe(u8, url.host.?);
 }
 
 //

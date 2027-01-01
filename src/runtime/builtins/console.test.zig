@@ -128,13 +128,12 @@ test "__append_label, group, groupEnd and a passing assert write nothing" {
     _ = try console.console_assert(rt, &passing);
 }
 
-test "render_table draws Node's box table and table_text_width counts code points" {
+test "render_table draws Node's box table " {
     var harness: test_runtime.TestRuntime = undefined;
     harness.init();
     defer harness.deinit();
     const rt = harness.rt;
     const gpa = runtime_state.system_allocator(rt);
-    try std.testing.expectEqual(@as(u64, 3), console.table_text_width("a─b"));
     var columns: std.ArrayList(console.TableColumn) = .empty;
     defer {
         for (columns.items) |*column| {

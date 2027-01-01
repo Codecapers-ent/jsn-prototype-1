@@ -2442,19 +2442,6 @@ pub fn __table_column(rt: *Runtime, columns: *std.ArrayList(TableColumn), header
 }
 
 //
-// The display width of UTF-8 text (one column per code point).
-//
-pub fn table_text_width(bytes: []const u8) u64 {
-    var width: u64 = 0;
-    for (bytes) |byte| {
-        if (byte & 0xC0 != 0x80) {
-            width += 1;
-        }
-    }
-    return width;
-}
-
-//
 // Appends one table row: each cell padded to its column's width with a space on each side.
 //
 pub fn append_table_row(rt: *Runtime, text: *inspect.Text, cells: []const []const u8, widths: []const u64) void {
@@ -2462,7 +2449,7 @@ pub fn append_table_row(rt: *Runtime, text: *inspect.Text, cells: []const []cons
     for (cells, widths) |cell, width| {
         inspect.append_bytes(rt, text, " ");
         inspect.append_bytes(rt, text, cell);
-        inspect.append_repeated(rt, text, ' ', width - table_text_width(cell) + 1);
+        inspect.append_repeated(rt, text, ' ', width - inspect.display_width(cell) + 1);
         inspect.append_bytes(rt, text, "│");
     }
 }
@@ -2493,9 +2480,9 @@ pub fn render_table(rt: *Runtime, text: *inspect.Text, columns: []const TableCol
     const cells = gpa.alloc([]const u8, columns.len) catch inspect.out_of_memory(rt);
     defer gpa.free(cells);
     for (columns, 0..) |column, position| {
-        widths[position] = table_text_width(column.header.items);
+        widths[position] = inspect.display_width(column.header.items);
         for (column.cells) |cell| {
-            widths[position] = @max(widths[position], table_text_width(cell.items));
+            widths[position] = @max(widths[position], inspect.display_width(cell.items));
         }
         cells[position] = column.header.items;
     }

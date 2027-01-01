@@ -12,9 +12,10 @@
 // The departures from node, each noted where it is made:
 // - Socket.prototype.sendto, which node keeps "for compatibility with dgram_legacy.js",
 //   is left out as a legacy feature.
-// - node:cluster is not in jsn, so cluster.isWorker is false wherever dgram.js reads it,
-//   and an object with a recvStart function, a handle only the cluster primary gives,
-//   is read as a bind options object.
+// - jsn's node:cluster shares no handles between processes, so the branches dgram.js takes
+//   where cluster.isWorker is true are left out, a worker's socket binds itself, and an object
+//   with a recvStart function, a handle only the cluster primary gives, is read as a bind
+//   options object.
 // - bind({ fd }) throws ERR_INVALID_FD_TYPE for every descriptor, naming it UNKNOWN,
 //   as node does for one guessHandleType cannot tell, since jsn's runtime has no
 //   guessHandleType.
@@ -717,8 +718,8 @@ pub fn bind_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         _ = try call_method(rt, this, "on", &.{ text(rt, "listening"), on_listening });
     }
     // A handle object the cluster primary gives, recognized by its recvStart function,
-    // replaces the socket's handle in node; jsn has no node:cluster to give one, so such
-    // an object is read as an options object below.
+    // replaces the socket's handle in node; jsn's node:cluster shares no handles, so such an
+    // object is read as an options object below.
     if (port != null_value and value_module.is_object(port)) {
         _ = try property(rt, port, "recvStart");
         const fd = try property(rt, port, "fd");
@@ -788,8 +789,8 @@ pub fn bind_lookup_done_body(rt: *Runtime, call: *const NativeCall) Thrown!Value
         _ = try net.emit(rt, socket, "error", &.{lookup_error});
         return undefined_value;
     }
-    // cluster.isWorker is false in jsn, which has no node:cluster, so the socket binds
-    // itself, as a socket in node's primary process does.
+    // jsn's node:cluster shares no handles, so the socket binds itself in a worker too, as a
+    // socket in node's primary process does.
     const flags = bind_flags(rt, record);
     var bind_port = port;
     if (!conversions.to_boolean(port)) {

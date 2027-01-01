@@ -22,7 +22,7 @@ These files cite no upstream source in their header and read as written from nod
 - [x] `src/runtime/builtins/node-diff.zig`: re-translate from lib/internal/assert/myers_diff.js and lib/internal/util/diff.js. Done on 27 December 2026: myers_diff.js and util/diff.js translated function by function, working on values as the JavaScript does.
 - [ ] `src/runtime/builtins/node-web-streams.zig`: re-translate from lib/internal/webstreams/*.js, lib/internal/blob.js and lib/internal/file.js.
 - [ ] `src/runtime/builtins/node-url.zig`: re-translate from lib/internal/url.js and lib/url.js.
-- [ ] `src/runtime/builtins/node-url-parser.zig`: re-translate from ada (deps/ada), used unmodified as a library or ported.
+- [ ] `src/runtime/builtins/node-url-parser.zig`: re-translate from ada (deps/ada), used unmodified as a library or ported. The domain functions are ported, in `node-idna.zig`.
 - [ ] `src/runtime/builtins/node-url-pattern.zig`: re-translate from ada's URLPattern (deps/ada).
 - [ ] `src/runtime/builtins/node-globals-process.zig`: re-translate from lib/internal/process/*.js, lib/internal/bootstrap/node.js and src/node_process_methods.cc.
 - [x] `src/runtime/builtins/node-process-module.zig`: re-translate from lib/process.js. Done on 26 December 2026: the named exports are the process's own enumerable keys read with getOwn, with no EventEmitter methods.

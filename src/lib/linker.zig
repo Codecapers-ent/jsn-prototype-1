@@ -10,10 +10,11 @@
 //
 // Every executable has the same layout, from its base address, whatever the format:
 //
-//   text     The format's headers, the startup stub, each module's code in load order, the
-//            linker's read-only data (paths, export names, requested module lists), each
-//            module's read-only data, and then, on the next page, the runtime image's read-only
-//            and executable segments at the distance from each other the image gives them.
+//   text     The format's headers, the linker's read-only data (paths, export names, requested
+//            module lists), each module's read-only data, the startup stub, each module's code in
+//            load order, and then, on the next page, the runtime image's read-only and executable
+//            segments at the distance from each other the image gives them. With the code last,
+//            only code lies between a call and the runtime function it reaches on aarch64.
 //   runtime  The runtime image's writable segments, with their relocated slots patched for the
 //            address the image lands at.
 //   data     The import table of the format (__got on macOS, the import data and the table the

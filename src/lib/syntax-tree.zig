@@ -1,9 +1,8 @@
 //
-// Defines the syntax tree the parser builds for one top-level item of a module at a time: one
+// Defines the syntax tree the parser builds for a module, one top-level item after another: one
 // node type for each node type of ESTree, the tree format JavaScript tools share, with the fields
 // ESTree gives it. The tree keeps its nodes, its lists of child nodes and the bytes of its names
-// and values in three lists, so building it takes a few large allocations instead of one per node,
-// and clearing it for the next item keeps their memory.
+// and values in three lists, so building it takes a few large allocations instead of one per node.
 //
 
 const std = @import("std");

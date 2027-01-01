@@ -89,7 +89,8 @@ with substring search, and tab completion through the completer, listing the
 completions two spaces apart where a second tab asks for them. The refresh
 sequences written to the output are node's, with the prompt, the line, wide
 and zero-width characters, tabs and line wrapping counted as node counts
-them, and a dumb terminal, where `TERM` is `dumb`, gets node's simpler
+them by the tables of `src/runtime/character-widths.zig`, which
+[gen-character-widths.mjs](../scripts/gen-character-widths.md) generates, and a dumb terminal, where `TERM` is `dumb`, gets node's simpler
 refresh. `write` feeds text or a key object through the same paths, and
 `getCursorPos` gives the cursor's column and row.
 

@@ -5,6 +5,7 @@
 //
 
 const std = @import("std");
+const idna = @import("node-idna.zig");
 const parser = @import("node-url-parser.zig");
 
 const testing = std.testing;
@@ -126,22 +127,22 @@ test "percent encoding in parts" {
 }
 
 test "domain conversion" {
-    const ascii = (try parser.domain_to_ascii(testing.allocator, "münchen.de")).?;
+    const ascii = (try idna.to_ascii(testing.allocator, "münchen.de")).?;
     defer testing.allocator.free(ascii);
     try testing.expectEqualStrings("xn--mnchen-3ya.de", ascii);
-    const unicode = try parser.domain_to_unicode(testing.allocator, "xn--mnchen-3ya.de");
+    const unicode = try idna.to_unicode(testing.allocator, "xn--mnchen-3ya.de");
     defer testing.allocator.free(unicode);
     try testing.expectEqualStrings("münchen.de", unicode);
-    const kept = try parser.domain_to_unicode(testing.allocator, "xn--a.com");
+    const kept = try idna.to_unicode(testing.allocator, "xn--a.com");
     defer testing.allocator.free(kept);
     try testing.expectEqualStrings("xn--a.com", kept);
 }
 
 test "punycode round trip" {
-    const encoded = try parser.punycode_encode(testing.allocator, "münchen");
+    const encoded = (try idna.to_ascii(testing.allocator, "münchen")).?;
     defer testing.allocator.free(encoded);
-    try testing.expectEqualStrings("mnchen-3ya", encoded);
-    const decoded = (try parser.punycode_decode(testing.allocator, encoded)).?;
+    try testing.expectEqualStrings("xn--mnchen-3ya", encoded);
+    const decoded = try idna.to_unicode(testing.allocator, encoded);
     defer testing.allocator.free(decoded);
     try testing.expectEqualStrings("münchen", decoded);
 }
@@ -225,5 +226,16 @@ test "parse, clone and parse_into free everything when an allocation fails" {
     };
     for (cases) |case| {
         try testing.checkAllAllocationFailures(testing.allocator, parse_with, .{ case[0], case[1] });
+    }
+}
+
+test "canonical_hostname gives the hostname a URL takes, or null" {
+    for ([_][2][]const u8{ .{ "M\u{fc}nchen.de", "xn--mnchen-3ya.de" }, .{ "a/b", "a" }, .{ "", "" }, .{ "0x7f.1", "127.0.0.1" } }) |pair| {
+        const host = (try parser.canonical_hostname(testing.allocator, "ws://x", pair[0])).?;
+        defer testing.allocator.free(host);
+        try testing.expectEqualStrings(pair[1], host);
+    }
+    for ([_][]const u8{ "a b", "\u{fc}:80", "xn--\u{fc}", "#a" }) |refused| {
+        try testing.expectEqual(null, try parser.canonical_hostname(testing.allocator, "ws://x", refused));
     }
 }

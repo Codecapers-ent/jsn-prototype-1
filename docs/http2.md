@@ -108,8 +108,6 @@ Each is noted in a comment where it is made and in the header of its file.
   class is thrown (same name, code and message).
 - `kBoundSession`: node v26's core.js imports it from `stream_base_commons`, which does
   not export it, so node's is `undefined`; jsn uses a real symbol.
-- The engine's rate limiters (RST_STREAM and glitch limits) get no clock, so they never
-  refill over a long connection.
 - An exception a binding callback throws is rethrown when the binding returns to its
   caller or to the poll hook, where node reports it as uncaught at once.
 - No performance entries (`EmitStatistics`), and `maxSessionMemory` counts the engine's

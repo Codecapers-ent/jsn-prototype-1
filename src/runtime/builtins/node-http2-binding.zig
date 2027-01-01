@@ -45,9 +45,6 @@
 //   its caller (the JavaScript method that was called, or the poll hook, whose event
 //   loop then reports it), where node reports it as an uncaught exception at once; the
 //   native code goes on as node's does when MakeCallback returns an empty value.
-// - The rate limiters of the protocol engine have no clock (its Option.clock_seconds
-//   takes no context and the runtime keeps no global state), so they never refill, as
-//   node-nghttp2.zig notes.
 // - nghttp2's own memory is counted through an Allocator wrapper around the engine's
 //   allocations, which are not nghttp2's, and the sizes node charges for its C++
 //   objects (sizeof(Http2Stream) and the others) are approximations; both only move
@@ -3351,6 +3348,14 @@ const SessionOptions = struct {
 };
 
 //
+// nghttp2_time_now_sec, for the engine's rate limiters.
+//
+fn monotonic_seconds(context: *const anyopaque) u64 {
+    const platform: *const platform_module.Platform = @ptrCast(@alignCast(context));
+    return platform_module.monotonic_nanoseconds(platform) / std.time.ns_per_s;
+}
+
+//
 // Http2Options: the session options the options buffer holds, over nghttp2's defaults
 // and node's own: no closed streams kept, no automatic WINDOW_UPDATE (node sends them as
 // JavaScript consumes the data), and ALTSVC and ORIGIN frames received by clients.
@@ -3359,6 +3364,7 @@ fn session_options(rt: *Runtime, state: Value, session_type: i32) SessionOptions
     var made: SessionOptions = .{ .option = .{} };
     made.option.no_closed_streams = true;
     made.option.no_auto_window_update = true;
+    made.option.clock = .{ .context = &rt.platform, .seconds = monotonic_seconds };
     if (session_type == session_type_client) {
         made.option.builtin_recv_extension_altsvc = true;
         made.option.builtin_recv_extension_origin = true;

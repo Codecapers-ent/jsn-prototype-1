@@ -2,7 +2,7 @@
 // Parses import and export declarations, which stand only at the top level of a module. It
 // declares each imported name in the module scope, notes each exported name so an export name is
 // never used twice, and passes each module specifier to the parser's module request listener while
-// it is the current token, so the compiler can start loading that module at once.
+// it is the current token, so the compiler can queue that module for loading.
 //
 
 const std = @import("std");

@@ -44,8 +44,8 @@ pub const ParseError = tokenizer_module.TokenizeError;
 
 //
 // Hears about each module specifier of a static import or export once its import attributes are
-// read, so the compiler can start loading the module it names while the parser carries on, and a
-// syntax error later in the file never hides an import before it.
+// read, so the compiler can queue the module it names, which a load worker reads once the file is
+// parsed, and a syntax error later in the file never hides an import before it.
 //
 pub const ModuleRequestListener = struct {
     //
@@ -581,9 +581,9 @@ pub fn finish_module(gpa: Allocator, parser: *Parser) ParseError![]const parse_e
 //
 // Parses the next top-level item of the module into the tree and returns its node, or returns
 // null at the end of the module, once the checks that need the whole module have passed. The
-// caller reads the item's tree, then clears it with syntax_tree.clear_tree before the next call,
-// so the tree only ever holds one item. Each item's private names are checked once the item is
-// whole, because a method can use a name its class declares after it.
+// items gather in the tree, which holds the whole module at the end. Each item's private names
+// are checked once the item is whole, because a method can use a name its class declares after
+// it.
 //
 pub fn parse_module_item(gpa: Allocator, parser: *Parser) ParseError!?NodeIndex {
     assert(parser.scratch.items.len == 0);

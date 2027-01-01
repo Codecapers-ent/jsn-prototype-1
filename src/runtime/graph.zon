@@ -80,6 +80,7 @@
             "builtins/typed-arrays",
             "builtins/uint8-base64",
             "builtins/windows-time-zone-table",
+            "character-widths",
             "collection-table",
             "conversions",
             "coroutine",
@@ -2374,6 +2375,12 @@
         },
     },
     .{
+        .part = "builtins/node-idna",
+        .needs = .{
+            "builtins/node-idna-tables",
+        },
+    },
+    .{
         .part = "builtins/node-internal-buffer",
         .needs = .{
             "builtins/node-modules",
@@ -3907,6 +3914,7 @@
     .{
         .part = "builtins/node-url",
         .needs = .{
+            "builtins/node-idna",
             "builtins/node-modules",
             "builtins/node-path",
             "builtins/node-shared",
@@ -3941,12 +3949,18 @@
     },
     .{
         .part = "builtins/node-url-parser",
+        .needs = .{
+            "builtins/node-idna",
+        },
         .reads = .{
             "blob",
         },
     },
     .{
         .part = "builtins/node-url-pattern",
+        .needs = .{
+            "builtins/node-url-parser",
+        },
         .reads = .{
             "hash",
             "search",
