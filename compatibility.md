@@ -63,9 +63,11 @@ These lines were gathered on 31 December 2026 by reading the docs, the audits an
 - [ ] **`Symbol(shapeMode)` on streams:** holds another value than node's `true`. [streams.md](docs/streams.md#what-is-not-here-yet)
 - [ ] **Web byte streams:** `enqueue` copies the view, so it stays usable where node detaches it, and a BYOB read gives a copy. [streams.md](docs/streams.md#what-is-not-here-yet)
 - [ ] **Tee of a web stream for `fetch`:** a chunk that is not a view is not cloned for the second branch. [streams.md](docs/streams.md#what-fetch-relies-on)
+- [ ] **`fs.cp`:** ignores its `filter` and `mode` options. [node-fs.zig](src/runtime/builtins/node-fs.zig) (`op_cp`)
 
 ## Child processes, workers and clusters
 
+- [ ] **Ticks between a child's events:** the events that are ready in one turn come one after another, and the `process.nextTick` callbacks and promise jobs that each queues run after them all, where node runs them before the next event. [node-child-process.zig](src/runtime/builtins/node-child-process.zig) (`poll_child`)
 - [ ] **`cluster`'s named exports:** a name that only the other half has imports as `undefined`, where node fails to link. [node-cluster.zig](src/runtime/builtins/node-cluster.zig)
 - [ ] **A child's stdio streams:** plain streams, not sockets, so socket properties are missing. [child-process.md](docs/child-process.md#differences-from-node)
 - [ ] **`stdio` arrays:** refused above 64 entries, where node has no limit. [child-process.md](docs/child-process.md#differences-from-node)
@@ -87,6 +89,7 @@ These lines were gathered on 31 December 2026 by reading the docs, the audits an
 - [ ] **`http2` exceptions in callbacks:** reported when the binding returns, where node reports them at once. [http2.md](docs/http2.md#departures-from-node)
 - [ ] **`http2` `maxSessionMemory`:** counts estimates and queued data already read, so the limit is reached at another point than node's. [http2.md](docs/http2.md#departures-from-node)
 - [ ] **`http` client `req.destroy()` before the response:** gives no `'error'` event, where node gives `ECONNRESET`. [HANDOVER.md](docs/HANDOVER.md#known-problems)
+- [ ] **`http` backpressure:** the parser doesn't pause the socket, so a large body can gather in memory. [http.md](docs/http.md#differences-from-node)
 
 ## Cryptography
 
@@ -132,6 +135,7 @@ These come from jsn's own SQL engine, which the real SQLite is to replace.
 - [ ] **`v8.promiseHooks`:** calls for promises that built-ins make can differ from node's. [v8.md](docs/v8.md#departures-from-node)
 - [ ] **Heap snapshot ids:** not kept from one snapshot to the next. [v8.md](docs/v8.md#departures-from-node)
 - [ ] **`async_hooks` callbacks that throw:** the error is dropped, where node ends the program. [async-hooks.md](docs/async-hooks.md#differences-from-node)
+- [ ] **`diagnostics_channel`:** channels are never collected, so an unused channel stays for the life of the program. [diagnostics-channel.md](docs/diagnostics-channel.md#where-it-departs-from-node)
 
 ## Code that differs from its original
 

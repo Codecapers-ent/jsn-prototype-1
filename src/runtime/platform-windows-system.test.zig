@@ -752,7 +752,14 @@ test "directories, signals, kills and resource use" {
     var imports = windows_table();
     fakes.handlers[index.GetLastError] = get_last_error;
     fakes.results[index.SetCurrentDirectoryW] = 1;
+    fakes.handlers[index.GetCurrentDirectoryW] = struct {
+        fn get(arguments: *const fakes.Arguments) u64 {
+            return fakes.store_wide(arguments[1], "c:\\work");
+        }
+    }.get;
     try testing.expectEqual(@as(?i32, null), platform_windows.change_directory(&imports, "C:\\"));
+    // The drive's hidden variable, =C:, follows.
+    try testing.expectEqual(1, fakes.calls[index.SetEnvironmentVariableW]);
     fakes.results[index.SetCurrentDirectoryW] = 0;
     environment_error = 3;
     try testing.expectEqual(@as(?i32, 2), platform_windows.change_directory(&imports, "C:\\nope"));

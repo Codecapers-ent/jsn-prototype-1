@@ -2276,8 +2276,10 @@ pub fn errno_of_windows_error(code: i32) i32 {
 }
 
 //
-// Changes the current directory to `path` with SetCurrentDirectoryW. Returns null when
-// Windows changed it, or the errno value for the Windows error that stopped it.
+// Changes the current directory to `path` with SetCurrentDirectoryW, and keeps it in the hidden
+// environment variable of its drive, such as `=C:`, which SetCurrentDirectoryW leaves alone, as
+// libuv's uv_chdir does. Returns null when Windows changed it, or the errno value for the Windows
+// error that stopped it.
 //
 pub fn change_directory(imports: [*]const u64, path: []const u8) ?i32 {
     assert(path.len > 0);
@@ -2289,10 +2291,16 @@ pub fn change_directory(imports: [*]const u64, path: []const u8) ?i32 {
         imports,
         windows_index.SetCurrentDirectoryW,
     );
-    if (function(path_text.text) != 0) {
-        return null;
+    if (function(path_text.text) == 0) {
+        return errno_of_windows_error(last_error(imports));
     }
-    return errno_of_windows_error(last_error(imports));
+    var current: [4096]u8 = undefined;
+    const directory = current_directory(imports, &current) orelse return null;
+    if (directory.len >= 2 and directory[1] == ':' and std.ascii.isAlphabetic(directory[0])) {
+        const name = [_]u8{ '=', std.ascii.toUpper(directory[0]), ':' };
+        _ = set_environment(imports, &name, directory);
+    }
+    return null;
 }
 
 //

@@ -415,6 +415,7 @@ pub fn create_buffer_module(rt: *Runtime, state: Value) Thrown!void {
     assert(value_module.is_object(state));
     try capture_dependencies(rt, state);
     try create_functions(rt, state);
+    rt.buffer_constructor = try state_value(rt, state, "Buffer");
     const buffer = try state_value(rt, state, "Buffer");
     const fast_buffer = try state_value(rt, state, "FastBuffer");
     const prototype = try property_value(rt, fast_buffer, "prototype");

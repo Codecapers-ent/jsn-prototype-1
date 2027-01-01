@@ -68,6 +68,17 @@ The maintainer's rule, 23 December 2026: "Just make sure we ship one binary that
 
 The maintainer's rule: "What ever works in node, besides banned features, must work the same in jsn." Node v26 is the reference for everything jsn runs. Where node and the ECMAScript specification, or Test262, differ, jsn does what node does, even when that fails a conformance test that node fails too; only a feature this file bans is left out. Check each behaviour against node v26 itself, not against the specification alone.
 
+## What a fault is
+
+A fault is existing jsn code that crashes, hangs, loses data or gives a wrong result. The test: would it still be wrong if Node.js didn't exist?
+
+These are not faults:
+
+- A missing feature, an ignored option or any other difference from Node.js. Those go in `compatibility.md`.
+- Anything wrong in code that is to be replaced. Drop it.
+
+If it isn't clear that something is a fault, it isn't one.
+
 ## Known faults are not tolerated
 
 The maintainer's rule, 30 December 2026: "Known faults are not tolerated."

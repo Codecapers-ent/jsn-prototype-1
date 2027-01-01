@@ -298,6 +298,25 @@ pub fn current_directory_value(rt: *Runtime) Thrown!Value {
 }
 
 //
+// The current directory of drive `device`, such as C:, from the environment variable `=C:`, or
+// null for no device and where the variable is not set or empty.
+//
+fn drive_directory_value(rt: *Runtime, device: []const u16) Thrown!?Value {
+    if (device.len != 2) {
+        return null;
+    }
+    const gpa = runtime_state.system_allocator(rt);
+    const buffer = gpa.alloc(u8, 128 * 1024) catch return errors.throw_range_error(rt, "Out of memory.");
+    defer gpa.free(buffer);
+    const name = [_]u8{ '=', @intCast(device[0]), ':' };
+    const path = platform_module.environment_variable(&rt.platform, &name, buffer) orelse return null;
+    if (path.len == 0) {
+        return null;
+    }
+    return string.string_from_wtf8(rt, path);
+}
+
+//
 // Returns the current directory as posix.resolve reads it: on Windows the backslash
 // separators become forward slashes and any drive indicator is cut off at the first
 // forward slash, and everywhere else the current directory as it is.
@@ -1883,9 +1902,10 @@ pub fn resolve_win32_step(
 // returning .returned when the current directory is the answer itself, which it is
 // with no arguments or one empty or dot argument on a platform whose current
 // directory starts with a separator, with forward slashes turned to backslashes off
-// Windows. When a device is already resolved and the current directory is not on it,
-// the device root fills the list instead, as node's drive current directories fall
-// back there. The lists are owned by the caller.
+// Windows. When a device is already resolved, the list gets the current directory of that
+// drive, which Windows keeps in an environment variable such as `=C:`, or the process's where
+// there is none, and the device root when that is not on the device. The lists are owned by
+// the caller.
 //
 pub fn resolve_win32_cwd(
     rt: *Runtime,
@@ -1894,9 +1914,9 @@ pub fn resolve_win32_cwd(
     path_list: *UnitList,
 ) Thrown!ResolveStep {
     assert(path_list.items.len == 0);
-    const cwd = try current_directory_value(rt);
-    assert(value_module.is_string(cwd));
     const gpa = runtime_state.system_allocator(rt);
+    const cwd = try drive_directory_value(rt, resolved_device.items) orelse try current_directory_value(rt);
+    assert(value_module.is_string(cwd));
     const units = try units_of_value(rt, cwd);
     defer gpa.free(units);
     try append_units(rt, path_list, units);

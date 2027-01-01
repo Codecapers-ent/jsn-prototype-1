@@ -771,6 +771,17 @@ pub const Runtime = struct {
     uncaught_hook: Value = value_module.undefined_value,
 
     //
+    // The function that gives deep equality the parts of a KeyObject or a CryptoKey, set where
+    // node:crypto's classes are made and undefined before: a program with no such class has no key.
+    //
+    key_parts_hook: Value = value_module.undefined_value,
+
+    //
+    // node:buffer's Buffer, set once it is made and undefined before.
+    //
+    buffer_constructor: Value = value_module.undefined_value,
+
+    //
     // The worker's fatal exception hook, which node:worker_threads sets in a Worker's process
     // and which is undefined elsewhere: when nothing took an uncaught exception, the runtime
     // calls it with the exception in place of writing it to standard error, and it sends the

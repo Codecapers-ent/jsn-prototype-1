@@ -3,8 +3,9 @@
 // util.isDeepStrictEqual and node:assert's deep checks use, following
 // lib/internal/util/comparisons.js from v26.15.0 as jsn's JavaScript copy of it stood,
 // with buffer's byte compare, getOwnNonIndexProperties, isError and isURL in the small
-// forms that copy held and with no Buffer, KeyObject or CryptoKey branches, because jsn
-// has none of those yet. The primordials and the util/types checks the JavaScript module
+// forms that copy held. Buffer and the parts of a KeyObject or a CryptoKey come from the
+// runtime, where node:buffer and node:crypto leave them, so that a program without those
+// modules doesn't hold them. The primordials and the util/types checks the JavaScript module
 // destructured from its two imports are captured in the shared state when the module
 // evaluates and called from there, and property reads, method calls and iteration go
 // through the same lookups the JavaScript made, so getters, proxies and replaced
@@ -235,10 +236,12 @@ pub fn create_comparisons(rt: *Runtime, primordials: Value, types: Value) Thrown
         "isBigIntObject",
         "isBooleanObject",
         "isBoxedPrimitive",
+        "isCryptoKey",
         "isDate",
         "isFloat16Array",
         "isFloat32Array",
         "isFloat64Array",
+        "isKeyObject",
         "isMap",
         "isNativeError",
         "isNumberObject",
@@ -1462,10 +1465,83 @@ pub fn object_comparison_start(
         }
         return key_check(rt, state, first, second, mode, memos, .no_iterator, undefined_value);
     }
+    if (try call_check(rt, state, "isKeyObject", first)) {
+        if (!try key_object_comparison(rt, state, first, second)) {
+            return false;
+        }
+        return key_check(rt, state, first, second, mode, memos, .no_iterator, undefined_value);
+    }
+    if (try call_check(rt, state, "isCryptoKey", first)) {
+        if (!try crypto_key_comparison(rt, state, first, second, mode, memos)) {
+            return false;
+        }
+        return key_check(rt, state, first, second, mode, memos, .no_iterator, undefined_value);
+    }
     if (try final_branch_rejects(rt, state, first, second)) {
         return false;
     }
     return key_check(rt, state, first, second, mode, memos, .no_iterator, undefined_value);
+}
+
+//
+// Returns whether `second` is a KeyObject with the type and the key material of `first`, which
+// is one, as node's KeyObject branch decides it.
+//
+fn key_object_comparison(rt: *Runtime, state: Value, first: Value, second: Value) Thrown!bool {
+    if (!try call_check(rt, state, "isKeyObject", second)) {
+        return false;
+    }
+    const first_parts = try key_parts(rt, first);
+    const second_parts = try key_parts(rt, second);
+    if (first_parts == undefined_value or second_parts == undefined_value) {
+        // Objects that only carry a key's brand compare by their properties.
+        return first_parts == second_parts;
+    }
+    return same_key_material(rt, state, first_parts, second_parts);
+}
+
+//
+// Returns whether `second` is a CryptoKey like `first`, which is one: the same type, extractable
+// flag, algorithm, usages and key material, as node's CryptoKey branch decides it.
+//
+fn crypto_key_comparison(rt: *Runtime, state: Value, first: Value, second: Value, mode: Mode, memos: Value) Thrown!bool {
+    if (!try call_check(rt, state, "isCryptoKey", second)) {
+        return false;
+    }
+    const first_parts = try key_parts(rt, first);
+    const second_parts = try key_parts(rt, second);
+    if (first_parts == undefined_value or second_parts == undefined_value) {
+        // Objects that only carry a key's brand compare by their properties.
+        return first_parts == second_parts;
+    }
+    for ([_][]const u8{ "extractable", "usagesMask" }) |name| {
+        if (!strict_equal(rt, try get_named(rt, first_parts, name), try get_named(rt, second_parts, name))) {
+            return false;
+        }
+    }
+    const first_algorithm = try get_named(rt, first_parts, "algorithm");
+    const second_algorithm = try get_named(rt, second_parts, "algorithm");
+    return try inner_deep_equal(rt, state, first_algorithm, second_algorithm, mode, memos) and
+        try same_key_material(rt, state, first_parts, second_parts);
+}
+
+//
+// The parts of a key, from node:crypto's function in the runtime, or undefined for an object that
+// is no key.
+//
+fn key_parts(rt: *Runtime, key: Value) Thrown!Value {
+    if (rt.key_parts_hook == undefined_value) {
+        return undefined_value;
+    }
+    return function.call(rt, rt.key_parts_hook, undefined_value, &.{key});
+}
+
+//
+// Whether two keys' parts hold the same type and the same bytes.
+//
+fn same_key_material(rt: *Runtime, state: Value, first: Value, second: Value) Thrown!bool {
+    return strict_equal(rt, try get_named(rt, first, "type"), try get_named(rt, second, "type")) and
+        try are_similar_typed_arrays(rt, state, try get_named(rt, first, "bytes"), try get_named(rt, second, "bytes"));
 }
 
 //
@@ -1487,7 +1563,8 @@ pub fn strict_prototypes_match(
     const has = try get_named(rt, well_known, "has");
     const constructor = try get_named(rt, first, "constructor");
     const known = try function.call(rt, has, well_known, &.{constructor});
-    var check_constructor = is_truthy(known);
+    var check_constructor = is_truthy(known) or
+        (rt.buffer_constructor != undefined_value and constructor == rt.buffer_constructor);
     if (!check_constructor) {
         const again = try get_named(rt, first, "constructor");
         if (again != undefined_value) {

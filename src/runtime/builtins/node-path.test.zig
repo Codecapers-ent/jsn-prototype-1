@@ -8,6 +8,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const node_path = @import("node-path.zig");
 const array = @import("../array.zig");
 const bigint = @import("../bigint.zig");
@@ -1490,6 +1491,26 @@ test "join, relative and toNamespacedPath read sibling functions at call time" {
         &.{text(rt, "from")},
     );
     try expect_text(rt, namespaced, "/base/from");
+}
+
+test "win32.resolve starts from a drive's own current directory" {
+    // Windows keeps the directory in a variable such as `=Q:`, which a Linux program can be
+    // started with too.
+    if (builtin.os.tag != .linux) {
+        return error.SkipZigTest;
+    }
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const objects = try make_objects(rt);
+    var table = [_:null]?[*:0]const u8{"=Q:=Q:\\place\\in"};
+    rt.platform.environment = @intFromPtr(&table);
+    try expect_call_text(rt, objects.win32, "resolve", &.{"Q:file"}, "Q:\\place\\in\\file");
+    try expect_call_text(rt, objects.win32, "resolve", &.{ "Q:\\root", "Q:.." }, "Q:\\");
+    // A directory on another drive is no directory of this one.
+    table[0] = "=Q:=C:\\place";
+    try expect_call_text(rt, objects.win32, "resolve", &.{"Q:file"}, "Q:\\file");
 }
 
 test "the helpers give node's values over code units" {

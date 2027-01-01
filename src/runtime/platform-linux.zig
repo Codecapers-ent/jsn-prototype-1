@@ -2519,9 +2519,9 @@ pub fn environment_variable_from(environment: u64, name: []const u8, buffer: []u
         };
         var entries: EnvironmentEntries = .{ .source = source };
         while (entries.next()) |entry| {
-            if (std.mem.eql(u8, environment_entry_name(entry), name)) {
-                const equals = std.mem.indexOfScalar(u8, entry, '=') orelse return null;
-                return __copy_environment_text(entry[equals + 1 ..], buffer);
+            // As getenv compares, which finds a name that holds an equals sign too, such as =C:.
+            if (entry.len > name.len and entry[name.len] == '=' and std.mem.startsWith(u8, entry, name)) {
+                return __copy_environment_text(entry[name.len + 1 ..], buffer);
             }
         }
         return null;

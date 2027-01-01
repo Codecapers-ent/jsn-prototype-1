@@ -1017,50 +1017,75 @@ pub fn read_algorithm(
 }
 
 //
-// Returns the output length an options object gives a shake hash, or the
-// algorithm's digest length. A non-shake algorithm with an outputLength
-// throws node's error, and a bad length throws the validator's.
+// The output length, or undefined where it is not given, once it is checked as node checks it: a
+// number from 0 to 4294967295. `name` is what the errors call it.
 //
-pub fn read_output_length(
-    rt: *Runtime,
-    state: Value,
-    algorithm: core.HashAlgorithm,
-    options: Value,
-) Thrown!u32 {
+pub fn read_output_length(rt: *Runtime, state: Value, given: Value, name: []const u8) Thrown!?u32 {
     assert(value_module.is_object(state));
-    const given = try optional_property(rt, options, "outputLength");
     if (given == undefined_value) {
-        return core.hash_digest_length(algorithm);
-    }
-    if (algorithm != .shake128 and algorithm != .shake256) {
-        return throw_coded_error(
-            rt,
-            "Error",
-            "ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH",
-            "error:030000B2:digital envelope routines::not XOF or invalid length",
-        );
+        return null;
     }
     if (!value_module.is_number(given)) {
-        return throw_invalid_arg_type(
-            rt,
-            state,
-            "options.outputLength",
-            text(rt, "number"),
-            given,
-        );
+        return throw_invalid_arg_type(rt, state, name, text(rt, "number"), given);
     }
     const number = value_module.to_number_unchecked(given);
-    if (number != @floor(number) or number < 0 or number > 4294967295) {
-        return throw_out_of_range(
-            rt,
-            state,
-            "options.outputLength",
-            ">= 0 && <= 4294967295",
-            given,
-        );
+    if (number != @floor(number)) {
+        return throw_out_of_range(rt, state, name, "an integer", given);
     }
-    assert(number >= 0);
+    if (number < 0 or number > 4294967295) {
+        return throw_out_of_range(rt, state, name, ">= 0 && <= 4294967295", given);
+    }
     return @intFromFloat(number);
+}
+
+//
+// The output length of a new Hash: the one given, or the algorithm's own. Only a shake algorithm
+// takes another than its own, as Hash::HashInit has it.
+//
+pub fn hash_output_length(rt: *Runtime, algorithm: core.HashAlgorithm, given: ?u32) Thrown!u32 {
+    const own = core.hash_digest_length(algorithm);
+    const length = given orelse return own;
+    if (length != own and algorithm != .shake128 and algorithm != .shake256) {
+        const message = "error:030000B2:digital envelope routines::not XOF or invalid length";
+        const made = try make_coded_error(rt, "Error", "", message);
+        try set_property(rt, made, "library", text(rt, "digital envelope routines"));
+        try set_property(rt, made, "reason", text(rt, "not XOF or invalid length"));
+        try set_property(rt, made, "code", text(rt, "ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH"));
+        return runtime_state.throw_value(rt, made);
+    }
+    return length;
+}
+
+//
+// normalizeCShakeParameter for the options functionName and customization: throws node's errors
+// for a value that is not text or bytes, or that holds a zero byte. Returns whether the option is
+// given. The OpenSSL that node is built with has no cSHAKE, so a hash with either option can't be
+// made, whatever the algorithm.
+//
+fn check_cshake_parameter(rt: *Runtime, state: Value, options: Value, name: []const u8) Thrown!bool {
+    var value = try optional_property(rt, options, name);
+    if (value == undefined_value) {
+        return false;
+    }
+    var full_name: [32]u8 = undefined;
+    const shown = std.fmt.bufPrint(&full_name, "options.{s}", .{name}) catch unreachable;
+    if (value_module.is_string(value)) {
+        value = try call_method(rt, try buffer_constructor(rt, state), "from", &.{value});
+    }
+    var bytes = copy_view_bytes(rt, value) orelse {
+        const expected = node_shared.make_array(rt);
+        for ([_][]const u8{ "string", "ArrayBuffer", "Buffer", "TypedArray", "DataView" }) |kind| {
+            array_module.append(rt, expected, text(rt, kind));
+        }
+        return throw_invalid_arg_type(rt, state, shown, expected, value);
+    };
+    defer bytes.deinit(runtime_state.system_allocator(rt));
+    if (std.mem.indexOfScalar(u8, bytes.items, 0) != null) {
+        const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_VALUE");
+        const reason = text(rt, "must not contain NUL bytes");
+        return node_shared.throw_node_error(rt, constructor, &.{ text(rt, shown), value, reason });
+    }
+    return true;
 }
 
 //
@@ -1260,17 +1285,30 @@ pub fn hash_take_digest(rt: *Runtime, state: Value, holder: Value) Thrown!Value 
 }
 
 //
-// Makes a Hash instance for `algorithm` with the options given, validating
-// the output length as node does.
+// Makes a Hash instance for the algorithm named with the options given, checking them in the
+// order of node's Hash constructor.
 //
 pub fn make_hash(
     rt: *Runtime,
     state: Value,
-    algorithm: core.HashAlgorithm,
+    algorithm_value: Value,
     options: Value,
 ) Thrown!Value {
     assert(value_module.is_object(state));
-    const output_length = try read_output_length(rt, state, algorithm, options);
+    if (!value_module.is_string(algorithm_value)) {
+        return throw_invalid_arg_type(rt, state, "algorithm", text(rt, "string"), algorithm_value);
+    }
+    var given: ?u32 = null;
+    if (value_module.is_object(options)) {
+        given = try read_output_length(rt, state, try optional_property(rt, options, "outputLength"), "options.outputLength");
+    }
+    const has_function_name = try check_cshake_parameter(rt, state, options, "functionName");
+    const has_customization = try check_cshake_parameter(rt, state, options, "customization");
+    const algorithm = try read_algorithm(rt, state, algorithm_value, "");
+    if (has_function_name or has_customization) {
+        return throw_coded_error(rt, "Error", "", "Digest method not supported");
+    }
+    const output_length = try hash_output_length(rt, algorithm, given);
     const holder = make_record(rt);
     set_field(rt, holder, "kind", text(rt, "hash"));
     set_field_number(rt, holder, "algorithm", @floatFromInt(@intFromEnum(algorithm)));
@@ -1311,8 +1349,7 @@ pub fn make_hmac(
 //
 pub fn create_hash_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = state_of(call);
-    const algorithm = try read_algorithm(rt, state, argument(call, 0), "");
-    const made = try make_hash(rt, state, algorithm, argument(call, 1));
+    const made = try make_hash(rt, state, argument(call, 0), argument(call, 1));
     assert(value_module.is_object(made));
     return made;
 }
@@ -1323,8 +1360,7 @@ pub fn create_hash_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 //
 pub fn hash_constructor_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = state_of(call);
-    const algorithm = try read_algorithm(rt, state, argument(call, 0), "");
-    const made = try make_hash(rt, state, algorithm, argument(call, 1));
+    const made = try make_hash(rt, state, argument(call, 0), argument(call, 1));
     assert(value_module.is_object(made));
     return made;
 }
@@ -1443,10 +1479,12 @@ pub fn hash_copy_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         @as(u8, @intFromFloat(field_number(rt, holder, "algorithm"))),
     );
     const options = argument(call, 0);
-    var output_length: u32 = @intFromFloat(field_number(rt, holder, "outputLength"));
+    var given: ?u32 = null;
     if (value_module.is_object(options)) {
-        output_length = try read_output_length(rt, state, algorithm, options);
+        given = try read_output_length(rt, state, try optional_property(rt, options, "outputLength"), "options.outputLength");
     }
+    // The copy's length is the algorithm's own unless its options give one, whatever this one's is.
+    const output_length = try hash_output_length(rt, algorithm, given);
     const held = native_of(rt, core.Hasher, holder, "native");
     const copied = make_record(rt);
     set_field(rt, copied, "kind", text(rt, "hash"));
@@ -1459,55 +1497,79 @@ pub fn hash_copy_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// crypto.hash(algorithm, input, outputEncoding): the one-shot digest, hex
-// by default, a Buffer for the buffer encoding.
+// crypto.hash(algorithm, input, options): the one-shot digest, hex by default. `options` is the
+// output encoding, or an object with outputEncoding, outputLength and the cSHAKE options.
 //
 pub fn hash_once_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = state_of(call);
     const algorithm_value = argument(call, 0);
     if (!value_module.is_string(algorithm_value)) {
-        return throw_invalid_arg_type(
-            rt,
-            state,
-            "algorithm",
-            text(rt, "string"),
-            algorithm_value,
-        );
+        return throw_invalid_arg_type(rt, state, "algorithm", text(rt, "string"), algorithm_value);
     }
-    var name = text_bytes(rt, algorithm_value);
-    defer name.deinit(runtime_state.system_allocator(rt));
-    const algorithm = core.hash_algorithm_from_name(name.items) orelse {
-        var message: errors.MessageText = .empty;
-        defer message.deinit(runtime_state.system_allocator(rt));
-        errors.append_text(rt, &message, "Digest method ");
-        errors.append_text(rt, &message, name.items);
-        errors.append_text(rt, &message, " is not supported");
-        const made = try make_coded_error(rt, "Error", "", "Digest method is not supported");
-        try set_property(rt, made, "message", message_value(rt, &message));
-        return runtime_state.throw_value(rt, made);
-    };
+    const gpa = runtime_state.system_allocator(rt);
     var data = try read_data(rt, state, "input", argument(call, 1), undefined_value);
-    defer data.deinit(runtime_state.system_allocator(rt));
-    var encoding = argument(call, 2);
-    if (encoding == undefined_value) {
+    defer data.deinit(gpa);
+    const options = argument(call, 2);
+    var encoding = undefined_value;
+    var given_length = undefined_value;
+    var has_cshake_options = false;
+    if (value_module.is_string(options)) {
+        encoding = options;
+    } else if (options != undefined_value) {
+        const is_array = object.is_array(options);
+        if (!value_module.is_object(options) or is_array or object.is_callable(options)) {
+            return throw_invalid_arg_type(rt, state, "options", text(rt, "Object"), options);
+        }
+        given_length = try property(rt, options, "outputLength");
+        encoding = try property(rt, options, "outputEncoding");
+        const has_function_name = try check_cshake_parameter(rt, state, options, "functionName");
+        const has_customization = try check_cshake_parameter(rt, state, options, "customization");
+        has_cshake_options = has_function_name or has_customization;
+    }
+    if (value_module.is_nullish(encoding)) {
         encoding = text(rt, "hex");
     }
-    if (!value_module.is_string(encoding) or !is_known_encoding(rt, encoding)) {
+    if (!value_module.is_string(encoding)) {
+        return throw_invalid_arg_type(rt, state, "outputEncoding", text(rt, "string"), encoding);
+    }
+    if (!is_known_encoding(rt, encoding)) {
         const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_VALUE");
-        return node_shared.throw_node_error(
+        return node_shared.throw_node_error(rt, constructor, &.{ text(rt, "outputEncoding"), encoding });
+    }
+    const length = try read_output_length(rt, state, given_length, "outputLength");
+    var name = text_bytes(rt, algorithm_value);
+    defer name.deinit(gpa);
+    const algorithm = core.hash_algorithm_from_name(name.items) orelse {
+        return throw_hash_error(rt, "Digest method {s} is not supported", .{name.items});
+    };
+    const own_length = core.hash_digest_length(algorithm);
+    const output_length = length orelse own_length;
+    if (output_length != own_length and algorithm != .shake128 and algorithm != .shake256) {
+        return throw_hash_error(
             rt,
-            constructor,
-            &.{ text(rt, "outputEncoding"), encoding },
+            "Output length {d} is invalid for {s}, which does not support XOF",
+            .{ output_length, name.items },
         );
     }
-    const output_length = core.hash_digest_length(algorithm);
-    const gpa = runtime_state.system_allocator(rt);
+    if (has_cshake_options) {
+        return throw_coded_error(rt, "Error", "", "Digest options are not supported");
+    }
     const out = gpa.alloc(u8, output_length) catch out_of_memory(rt);
     defer gpa.free(out);
     core.hash_once(algorithm, data.items, out);
     const made = try bytes_in_encoding(rt, state, out, encoding);
     assert(made != undefined_value);
     return made;
+}
+
+//
+// Throws the plain Error of a failed one-shot hash with the message `format` gives.
+//
+fn throw_hash_error(rt: *Runtime, comptime format: []const u8, arguments: anytype) Thrown {
+    const gpa = runtime_state.system_allocator(rt);
+    const message = std.fmt.allocPrint(gpa, format, arguments) catch out_of_memory(rt);
+    defer gpa.free(message);
+    return throw_coded_error(rt, "Error", "", message);
 }
 
 //
@@ -3686,6 +3748,40 @@ pub fn key_object_from_body(rt: *Runtime, call: *const NativeCall) Thrown!Value 
 }
 
 //
+// Gives node:internal/util/comparisons the parts of a key, whose holder only this module reaches:
+// type and bytes, and for a CryptoKey also algorithm, extractable and usagesMask, a bit for each
+// usage. Undefined for anything else. Only the runtime calls it, through rt.key_parts_hook.
+//
+fn key_parts_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = state_of(call);
+    const key = argument(call, 0);
+    if (try key_holder_of(rt, state, key)) |holder| {
+        return holder;
+    }
+    const holder = try crypto_key_holder_of(rt, state, key) orelse return undefined_value;
+    const parts = object.create_plain_object(rt);
+    for ([_][]const u8{ "type", "bytes", "algorithm" }) |name| {
+        set_field(rt, parts, name, field(rt, holder, name));
+    }
+    set_field_bool(rt, parts, "extractable", field_bool(rt, holder, "extractable"));
+    var mask: u32 = 0;
+    for (key_usage_names, 0..) |usage, index| {
+        if (usages_hold(rt, field(rt, holder, "usages"), usage)) {
+            mask |= @as(u32, 1) << @intCast(index);
+        }
+    }
+    set_field_number(rt, parts, "usagesMask", @floatFromInt(mask));
+    return parts;
+}
+
+//
+// Every usage a CryptoKey can have.
+//
+const key_usage_names = [_][]const u8{
+    "encrypt", "decrypt", "sign", "verify", "deriveKey", "deriveBits", "wrapKey", "unwrapKey",
+};
+
+//
 // The KeyObject constructor: node refuses a direct call without a valid
 // type, which only its own key creation gives.
 //
@@ -4400,7 +4496,7 @@ pub fn read_aes_parameters(
 //
 // Runs an AES encrypt or decrypt for a subtle operation and returns the
 // output bytes in a list the caller frees. AES-GCM appends or checks the
-// tag; AES-CTR reads the counter length from the algorithm object.
+// tag.
 //
 pub fn run_aes_operation(
     rt: *Runtime,
@@ -4416,10 +4512,11 @@ pub fn run_aes_operation(
     var parameters = try read_aes_parameters(rt, state, algorithm_value, name);
     defer parameters.iv.deinit(runtime_state.system_allocator(rt));
     defer parameters.aad.deinit(runtime_state.system_allocator(rt));
+    if (std.mem.eql(u8, name, "AES-CTR")) {
+        return run_aes_ctr(rt, state, algorithm_value, key, data, parameters.iv.items);
+    }
     const mode: core.CipherMode = if (std.mem.eql(u8, name, "AES-GCM"))
         .gcm
-    else if (std.mem.eql(u8, name, "AES-CTR"))
-        .ctr
     else
         .cbc;
     if (mode != .gcm and parameters.iv.items.len != 16) {
@@ -4470,6 +4567,88 @@ pub fn run_aes_operation(
     }
     assert(out.items.len <= data.len + 64);
     return out;
+}
+
+//
+// AES_CTR_Cipher: encrypts or decrypts `data`, which CTR mode does alike. The last `length` bits
+// of the 16-byte counter block count, and go round to zero while the bits before them stay.
+//
+fn run_aes_ctr(
+    rt: *Runtime,
+    state: Value,
+    algorithm_value: Value,
+    key: []const u8,
+    data: []const u8,
+    counter: []const u8,
+) Thrown!std.ArrayList(u8) {
+    const length = try read_counter_length(rt, state, algorithm_value, counter);
+    const gpa = runtime_state.system_allocator(rt);
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    // A cipher asks for 32 bytes more than it writes.
+    out.resize(gpa, data.len + 32) catch out_of_memory(rt);
+    const counter_mask: u128 = if (length == 128) std.math.maxInt(u128) else (@as(u128, 1) << @intCast(length)) - 1;
+    const block = std.mem.readInt(u128, counter[0..16], .big);
+    const output_blocks: u128 = std.math.divCeil(u128, data.len, 16) catch unreachable;
+    // As in Chromium: more blocks than the counter has values would use one twice.
+    if (output_blocks > 0 and output_blocks - 1 > counter_mask) {
+        return throw_dom_exception(rt, state, "OperationError", "The operation failed for an operation-specific reason");
+    }
+    const blocks_until_reset = counter_mask - (block & counter_mask);
+    var first_length = data.len;
+    if (output_blocks > 0 and output_blocks - 1 > blocks_until_reset) {
+        first_length = @intCast((blocks_until_reset + 1) * 16);
+    }
+    aes_ctr_part(rt, key, block, data[0..first_length], out.items);
+    if (first_length < data.len) {
+        aes_ctr_part(rt, key, block & ~counter_mask, data[first_length..], out.items[first_length..]);
+    }
+    out.shrinkRetainingCapacity(data.len);
+    return out;
+}
+
+//
+// Runs AES-CTR over `input` from the counter block `block`, a part whose counter doesn't go round.
+//
+fn aes_ctr_part(rt: *Runtime, key: []const u8, block: u128, input: []const u8, out: []u8) void {
+    assert(out.len >= input.len + 32);
+    const gpa = runtime_state.system_allocator(rt);
+    var counter: [16]u8 = undefined;
+    std.mem.writeInt(u128, &counter, block, .big);
+    var cipher = core.Cipher.init_encrypt(.ctr, key, &counter, gpa) catch unreachable;
+    defer cipher.deinit();
+    const written = cipher.update(input, out);
+    assert(written == input.len);
+}
+
+//
+// Reads the `length` an AesCtrParams must have: how many of the counter's last bits count, 1 to
+// 128. The errors are those of node's converter: the counter's, then the length's.
+//
+fn read_counter_length(rt: *Runtime, state: Value, algorithm_value: Value, counter: []const u8) Thrown!u32 {
+    if (counter.len != 16) {
+        return throw_dom_exception(rt, state, "OperationError", "algorithm.counter must contain exactly 16 bytes");
+    }
+    const prefix = "Failed to normalize algorithm: ";
+    const given = try optional_property(rt, algorithm_value, "length");
+    if (given == undefined_value) {
+        return throw_coded_error(rt, "TypeError", "ERR_MISSING_OPTION", prefix ++
+            "passed algorithm cannot be converted to 'AesCtrParams' because 'length' is required in 'AesCtrParams'.");
+    }
+    const number = try conversions.to_number(rt, given);
+    if (!std.math.isFinite(number)) {
+        return throw_coded_error(rt, "TypeError", "ERR_INVALID_ARG_TYPE", prefix ++
+            "length in passed algorithm is not a finite number.");
+    }
+    const length = @trunc(number);
+    if (length < 0 or length > 255) {
+        return throw_coded_error(rt, "TypeError", "ERR_OUT_OF_RANGE", prefix ++
+            "length in passed algorithm is outside the expected range of 0 to 255.");
+    }
+    if (length == 0 or length > 128) {
+        return throw_dom_exception(rt, state, "OperationError", "AES-CTR algorithm.length must be between 1 and 128");
+    }
+    return @intFromFloat(length);
 }
 
 //
@@ -6166,6 +6345,7 @@ pub fn create_crypto_state(rt: *Runtime, index: u64) Thrown!Value {
     node_shared.state_set(rt, state, "keyObjectBrand", key_brand);
     const crypto_brand = try call_method(rt, symbol_global, "for", &.{text(rt, "jsn.cryptoKey")});
     node_shared.state_set(rt, state, "cryptoKeyBrand", crypto_brand);
+    rt.key_parts_hook = node_shared.make_plain_function(rt, key_parts_body, "keyParts", 1, state);
     assert(value_module.is_object(state));
     return state;
 }

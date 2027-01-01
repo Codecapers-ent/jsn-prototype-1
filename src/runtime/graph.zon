@@ -934,6 +934,7 @@
             "buffer",
             "byteLength",
             "byteOffset",
+            "bytes",
             "call",
             "delete",
             "entries",

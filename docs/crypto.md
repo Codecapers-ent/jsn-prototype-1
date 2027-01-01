@@ -93,6 +93,10 @@ What a person changing it must know:
 
 `node-crypto-ec.test.zig` tests the arithmetic and checks keys, every encoding and a secret on all 82 curves against values node gave; `node-crypto-ecdh.test.zig` tests the classes; and `examples/node/crypto/ecdh.js` checks them against node.
 
+AES-CTR in the Web Crypto API (`run_aes_ctr`) is node's `AES_CTR_Cipher`: the last `length` bits of the counter block count, and when they run out the rest of the data is a second part whose counter starts from zero. `createHash` and `crypto.hash` check the cSHAKE options `functionName` and `customization` and then refuse them, as node does, whose OpenSSL has no cSHAKE.
+
+Deep equality (`node-comparisons.zig`) compares the parts of a `KeyObject` or a `CryptoKey` that no property shows. It gets them from `key_parts_body` through `rt.key_parts_hook`, which is set when the crypto classes are made, so a program without them doesn't hold them.
+
 ## What is not implemented yet
 
 Asymmetric cryptography is not here yet. `generateKeyPair` and `generateKeyPairSync`, `createPrivateKey` and `createPublicKey`, `sign` and `verify`, `createSign` and `createVerify`, `privateEncrypt`, `privateDecrypt`, `publicEncrypt` and `publicDecrypt`, `diffieHellman`, `encapsulate` and `decapsulate`, and the `Sign`, `Verify` and `X509Certificate` classes hold node's names, lengths and prototype methods, and throw an error with code `ERR_NOT_IMPLEMENTED` when called. `Certificate` constructs as node's does; its methods throw the same error. `createMac` and `parsePKCS12` throw it too. The Web Crypto operations for asymmetric keys, `getPublicKey`, `encapsulateBits`, `encapsulateKey`, `decapsulateBits` and `decapsulateKey`, reject with a `NotSupportedError`, and `importKey` and `exportKey` in `pkcs8` and `spki` forms reject the same way.
@@ -105,4 +109,3 @@ The ciphers node lists beyond the implemented set, ARIA, Camellia, DES, SM4, the
 - Node's deprecation warnings for constructing `Hash` and `Hmac` directly (DEP0179, DEP0181) and for SHAKE without `outputLength` (DEP0198) are not written.
 - The global `crypto` is a value property, where node's is a getter. The module's `webcrypto`, `subtle` and `getRandomValues` properties are getters, as node's are.
 - `util.types.isKeyObject` and `isCryptoKey` read brand symbols this module defines on the keys it makes, so `Object.getOwnPropertySymbols` on a key gives that symbol, where node's keys give none.
-- AES-CTR in the Web Crypto API takes a 16-byte counter and reads the whole counter as the initial value; the `length` field of the algorithm, which names how many low bits count, is left alone.

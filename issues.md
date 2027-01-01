@@ -1,6 +1,6 @@
 # Known faults
 
-Every fault known in jsn's existing code, first gathered on 31 December 2026 from the docs, the audits, the comments in the source and CI. A fault is a place where jsn itself is broken: a program crashes, hangs, loses data or gets a wrong result. The asserts and comments in jsn's source that are wrong are here too. Each is here once, with a link to where it was found.
+Every fault known in jsn's existing code, first gathered from the docs, the audits, the comments in the source and CI. A fault is existing jsn code that crashes, hangs, loses data or gives a wrong result, as [CLAUDE.md](CLAUDE.md#what-a-fault-is) has it. The asserts and comments in jsn's source that are wrong are here too. Each is here once, with a link to where it was found.
 
 The list was made by reading, not by running programs. A line says "not confirmed" where reading could not show whether the fault is still there.
 
@@ -11,35 +11,16 @@ These are not faults in existing code, so they are not on the list:
 - Features jsn doesn't have yet. [scope.md](docs/scope.md), [HANDOVER.md](docs/HANDOVER.md) and each module's own doc say what is missing.
 - Code that works but is not a port of its original, which [faithful-port-audit.md](docs/faithful-port-audit.md) lists.
 - Checks that don't run in CI, which [remaining-work.md](docs/remaining-work.md#checks-off-in-ci-on-windows-and-the-macs) lists, and the hardening in [TODO.md](TODO.md) and [security.md](docs/security.md).
-- Code that is to be replaced: jsn's SQL engine, which the real SQLite is to replace. [sqlite.md](docs/sqlite.md#what-differs-from-node) lists what it gets wrong.
+- Code that is to be replaced: jsn's SQL engine by the real SQLite, and its DNS client by a port of c-ares. [sqlite.md](docs/sqlite.md#what-differs-from-node) and [dns.md](docs/dns.md#where-jsn-differs-from-node) list what they get wrong.
 - Bun's standard library, and the npm packages still to be tested.
-
-## Child processes
-
-- **Ticks between a child's events:** the events that are ready in one turn come one after another, and the `process.nextTick` callbacks and promise jobs that each queues run after them all, where node runs them before the next event. [node-child-process.zig](src/runtime/builtins/node-child-process.zig) (`poll_child`)
-
-## Files and streams
-
-- **`fs.cp`:** ignores its `filter` and `mode` options. [node-fs.zig](src/runtime/builtins/node-fs.zig) (`op_cp`)
 
 ## Networking
 
-- **`http` backpressure:** the parser doesn't pause the socket, so a large body can gather in memory. [http.md](docs/http.md#differences-from-node)
-- **`dns` answers cut short:** the `resolve` functions don't ask again over TCP, so records can be missing. [dns.md](docs/dns.md#where-jsn-differs-from-node)
-- **`dns` on Windows:** the resolver has no servers until `setServers` names some. [dns.md](docs/dns.md#where-jsn-differs-from-node)
 - **`http2` rate limits:** they never refill, so a long connection can be cut off for resets node would allow. [http2.md](docs/http2.md#departures-from-node)
-
-## Cryptography
-
-- **`createHash` with cSHAKE options:** `functionName` and `customization` are ignored for shake128 and shake256, so the digest is wrong with no error. [HANDOVER.md](docs/HANDOVER.md#known-problems)
-- **AES-CTR in Web Crypto:** the `length` option is ignored, so a counter that wraps within fewer bits gives wrong output. [crypto.md](docs/crypto.md#what-differs-from-node)
 
 ## Other Node.js modules
 
-- **Deep equality of keys:** `util.isDeepStrictEqual` and `node:assert` lack node's checks for `Buffer`, `KeyObject` and `CryptoKey`. [node-comparisons.zig](src/runtime/builtins/node-comparisons.zig)
-- **`path.resolve("C:file")` on Windows:** uses the drive's root, where node uses the drive's own current folder. [node-modules.md](docs/node-modules.md#nodepath)
 - **International domain names:** some characters, such as ligatures, can give another label than node's. [url.md](docs/url.md#domains)
-- **`diagnostics_channel`:** channels are never collected, so an unused channel stays for the life of the program. [diagnostics-channel.md](docs/diagnostics-channel.md#where-it-departs-from-node)
 - **`readline` character widths:** some combining and wide characters are counted as one column. [node-readline.zig](src/runtime/builtins/node-readline.zig)
 
 ## Asserts and comments that are wrong
