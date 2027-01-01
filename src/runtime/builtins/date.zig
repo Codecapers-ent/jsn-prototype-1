@@ -631,7 +631,10 @@ fn write_year(writer: *std.Io.Writer, year: f64) void {
 // Returns the text of a time value in one of the string forms; "Invalid Date" when NaN (the ISO
 // form's caller checks first).
 //
-pub fn format_time(rt: *Runtime, time: f64, form: Format) Value {
+// The form is known when jsn is built, so a program that only inspects dates, as console.log can,
+// does not hold the time zones the local forms read.
+//
+pub fn format_time(rt: *Runtime, time: f64, comptime form: Format) Value {
     if (std.math.isNan(time)) {
         return string.string_from_latin1(rt, "Invalid Date");
     }
