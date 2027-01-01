@@ -616,3 +616,20 @@ test "identicalSequenceRange finds more than three entries in a row that b also 
     const three = try string_array(rt, &.{ "a", "b", "c", "x", "y", "z", "w" });
     try testing.expectEqual(number(0), try node_shared.array_at(rt, try inspect.identical_sequence_range(rt, a, three), 0));
 }
+
+test "a value nested too deeply for the stack is interrupted where the stack runs out" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const array = @import("array.zig");
+    var value = number(1);
+    for (0..100_000) |_| {
+        value = array.create_array_from(rt, &.{value});
+    }
+    var written: inspect.Text = .empty;
+    defer written.deinit(runtime_state.system_allocator(rt));
+    try inspect.inspect_with_depth(rt, &written, value, std.math.maxInt(u64));
+    try testing.expect(std.mem.indexOf(u8, written.items, "[Array: Inspection interrupted prematurely. Maximum call stack size exceeded.]") != null);
+    try testing.expectEqual(value_module.undefined_value, rt.pending_exception);
+}

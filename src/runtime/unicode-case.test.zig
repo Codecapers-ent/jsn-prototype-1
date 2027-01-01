@@ -131,3 +131,19 @@ test "Final_Sigma context" {
     try testing.expect(final(&.{ 'A', 0x3A3, 0xD800 }, 1));
     try testing.expect(final(&.{ 'A', 0x3A3, 0xD800, 'b' }, 1));
 }
+
+test "variants_of gives back every code point Canonicalize maps to another" {
+    for ([_]bool{ false, true }) |unicode| {
+        for (0..0x20000) |index| {
+            const code_point: u21 = @intCast(index);
+            const folded = unicode_case.canonicalize(code_point, unicode);
+            if (folded == code_point) continue;
+            const variants = unicode_case.variants_of(folded, unicode);
+            try testing.expect(std.mem.indexOfScalar(u21, variants.slice(), code_point) != null);
+        }
+    }
+    const kelvin = unicode_case.variants_of('k', true);
+    try testing.expectEqual(@as(usize, 2), kelvin.slice().len);
+    try testing.expectEqual(@as(usize, 1), unicode_case.variants_of('K', false).slice().len);
+    try testing.expectEqual(@as(usize, 0), unicode_case.variants_of('1', false).slice().len);
+}

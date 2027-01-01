@@ -8,12 +8,10 @@
 const std = @import("std");
 const bigint = @import("../bigint.zig");
 const conversions = @import("../conversions.zig");
-const date_format = @import("intl-date-format.zig");
 const date_time_format = @import("intl-date-time-format.zig");
 const define = @import("define.zig");
 const duration_record = @import("duration-record.zig");
 const errors = @import("../errors.zig");
-const intl_time_zone = @import("intl-time-zone.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const platform_module = @import("../platform.zig");
@@ -390,9 +388,7 @@ pub fn to_locale_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const nanoseconds = try this_epoch(rt, call.this, "toLocaleString");
     const made = try date_time_format.create(rt, undefined_value, argument(call, 0), argument(call, 1), .any, .all);
     const milliseconds: i64 = @intCast(@divFloor(nanoseconds, 1_000_000));
-    var output: date_format.Output = undefined;
-    date_time_format.format_time(rt, made, @floatFromInt(milliseconds), &output);
-    return string.string_from_wtf8(rt, output.slice());
+    return date_time_format.temporal_string(rt, made, @floatFromInt(milliseconds), .instant);
 }
 
 pub fn value_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {

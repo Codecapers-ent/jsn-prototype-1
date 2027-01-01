@@ -633,6 +633,11 @@ pub const Runtime = struct {
     standard_output_error_emitted: bool = false,
 
     //
+    // The targets WeakRefs have given out in the running job, which live until it ends.
+    //
+    kept_objects: std.ArrayList(Value) = .empty,
+
+    //
     // The machine's time zone, once a program has asked for local time, or null.
     //
     host_time_zone: ?host_time_zone.HostZone = null,

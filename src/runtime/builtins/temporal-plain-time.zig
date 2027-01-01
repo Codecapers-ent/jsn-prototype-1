@@ -6,12 +6,10 @@
 //
 
 const std = @import("std");
-const date_format = @import("intl-date-format.zig");
 const date_time_format = @import("intl-date-time-format.zig");
 const define = @import("define.zig");
 const duration_record = @import("duration-record.zig");
 const errors = @import("../errors.zig");
-const intl_time_zone = @import("intl-time-zone.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const runtime_state = @import("../runtime-state.zig");
@@ -454,13 +452,8 @@ pub fn to_json(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn to_locale_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const time = try this_time(rt, call.this, "toLocaleString");
     const made = try date_time_format.create(rt, undefined_value, argument(call, 0), argument(call, 1), .time, .time);
-    if (date_time_format.has_date_fields(rt, made)) {
-        return errors.throw_type_error(rt, "Invalid argument for Temporal [object Temporal.PlainTime]");
-    }
     const milliseconds: f64 = @floatFromInt(@divTrunc(time.nanoseconds(), 1_000_000));
-    var output: date_format.Output = undefined;
-    date_time_format.format_time_in(rt, made, milliseconds, intl_time_zone.utc(), "GzZOvVxX", &output);
-    return string.string_from_wtf8(rt, output.slice());
+    return date_time_format.temporal_string(rt, made, milliseconds, .plain_time);
 }
 
 pub fn value_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {

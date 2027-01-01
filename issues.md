@@ -13,14 +13,6 @@ These are not faults in existing code, so they are not on the list:
 - Checks that don't run in CI, which [remaining-work.md](docs/remaining-work.md#checks-off-in-ci-on-windows-and-the-macs) lists, and the hardening in [TODO.md](TODO.md) and [security.md](docs/security.md).
 - Bun's standard library, and the npm packages still to be tested.
 
-## JavaScript built-ins
-
-- **Lookbehind with an unbounded repeat:** `(?<=^x*)` takes time that grows with the square of the input's length. [regexp.md](docs/regexp.md#limits)
-- **The `i` flag on wide ranges:** a class range of more than 16,384 characters ignores `i`. [regexp.md](docs/regexp.md#case-insensitive-matching)
-- **`Temporal` and the `era` option:** used alone it writes the date too, and with a time field, or alone on a year-month, it throws, where node gives text. [temporal.md](docs/temporal.md)
-- **`WeakRef`:** its target can be collected within the job that read it, where the specification keeps it alive until the job ends. [garbage-collection.md](docs/garbage-collection.md#differences-from-the-specification)
-- **Printing deeply nested values:** `inspect` has no stack check, so it can end the process instead of throwing a `RangeError`. [stack-limits.md](docs/stack-limits.md#what-isnt-covered)
-
 ## Event loop
 
 - **Standard input blocks:** waiting for input stops timers, sockets and everything else. [event-loop.md](docs/event-loop.md#where-it-differs-from-node)

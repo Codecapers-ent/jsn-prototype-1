@@ -9,7 +9,6 @@
 
 const std = @import("std");
 const conversions = @import("../conversions.zig");
-const date_format = @import("intl-date-format.zig");
 const date_time_format = @import("intl-date-time-format.zig");
 const define = @import("define.zig");
 const duration_record = @import("duration-record.zig");
@@ -994,9 +993,7 @@ pub fn to_locale_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const zoned_format = date_time_format.Zoned{ .zone = intl_zone_of(zoned.zone), .id = time_zone.id_value(rt, zoned.zone) };
     const made = try date_time_format.create_in(rt, undefined_value, argument(call, 0), argument(call, 1), .any, .all, zoned_format);
     const milliseconds: i64 = @intCast(@divFloor(zoned.epoch, 1_000_000));
-    var output: date_format.Output = undefined;
-    date_time_format.format_time(rt, made, @floatFromInt(milliseconds), &output);
-    return string.string_from_wtf8(rt, output.slice());
+    return date_time_format.temporal_string(rt, made, @floatFromInt(milliseconds), .zoned_date_time);
 }
 
 pub fn value_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {

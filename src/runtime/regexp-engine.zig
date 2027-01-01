@@ -1215,6 +1215,10 @@ pub fn match_at(program: *Program, input: []const u16, position: usize, captures
         .gpa = program.gpa.?,
         .stack = &program.match_stack,
     };
+    const start = start_of(&matcher, program.root, position);
+    if (!start.takes and !start.empty) {
+        return false;
+    }
     const done = try matcher.add_step(.done, 0);
     var next: Next = .{ .node = .{ .node = program.root, .position = @intCast(position), .backward = false, .next = done } };
     while (true) {
@@ -1230,6 +1234,133 @@ pub fn match_at(program: *Program, input: []const u16, position: usize, captures
             },
             .backtrack => next = try backtrack(&matcher) orelse return false,
         }
+    }
+}
+
+//
+// Whether a node can match at a character, or can match without taking one. A match that starts
+// at a position takes the character there or takes none, so match_at gives up at once where the
+// pattern can do neither. V8 looks at the characters a match has to start with before it runs
+// the pattern too, which keeps a lookbehind that goes back to the start of the text, such as
+// (?<=^x*)y, from being tried at every position.
+//
+const Start = struct { takes: bool, empty: bool };
+
+fn start_of(matcher: *Matcher, node: u32, position: usize) Start {
+    const program = matcher.program;
+    switch (program.nodes.items[node]) {
+        .char, .any, .class => return .{ .takes = match_single(matcher, node, position, false) != null, .empty = false },
+        .empty, .line_start, .line_end, .word_boundary, .backref, .named_backref, .look => {
+            return .{ .takes = false, .empty = true };
+        },
+        .group => |group| return start_of(matcher, group.child, position),
+        .sequence => |span| {
+            for (program.children.items[span.first..][0..span.count]) |child| {
+                const start = start_of(matcher, child, position);
+                if (start.takes or !start.empty) {
+                    return .{ .takes = start.takes, .empty = false };
+                }
+            }
+            return .{ .takes = false, .empty = true };
+        },
+        .alternation => |span| {
+            var any: Start = .{ .takes = false, .empty = false };
+            for (program.children.items[span.first..][0..span.count]) |child| {
+                const start = start_of(matcher, child, position);
+                any.takes = any.takes or start.takes;
+                any.empty = any.empty or start.empty;
+            }
+            return any;
+        },
+        .repeat => |repeat| {
+            const start = start_of(matcher, repeat.child, position);
+            return .{ .takes = start.takes, .empty = start.empty or repeat.min == 0 };
+        },
+        .modifiers => |modifiers| {
+            const outer = matcher.flags;
+            defer matcher.flags = outer;
+            matcher.flags = apply_modifiers(outer, modifiers.add, modifiers.remove);
+            return start_of(matcher, modifiers.child, position);
+        },
+    }
+}
+
+//
+// The first position a search from `position` has to try. A pattern that can only match at the
+// end of the input, and only so many code units of it, is not tried before those, as in V8
+// (RegExpTree's IsAnchoredAtEnd and max_match).
+//
+pub fn first_position(program: *const Program, input: []const u16, position: usize) usize {
+    if (program.flags.sticky or !is_anchored_at_end(program, program.root, program.flags)) {
+        return position;
+    }
+    const longest = longest_match(program, program.root);
+    if (longest >= largest_back_search or longest >= input.len) {
+        return position;
+    }
+    return @max(position, input.len - longest);
+}
+
+const largest_back_search = 1024;
+
+fn is_anchored_at_end(program: *const Program, node: u32, flags: Flags) bool {
+    switch (program.nodes.items[node]) {
+        .line_end => return !flags.multiline,
+        .group => |group| return is_anchored_at_end(program, group.child, flags),
+        .modifiers => |modifiers| {
+            return is_anchored_at_end(program, modifiers.child, apply_modifiers(flags, modifiers.add, modifiers.remove));
+        },
+        .sequence => |span| {
+            var index = span.count;
+            while (index > 0) {
+                index -= 1;
+                const child = program.children.items[span.first + index];
+                if (is_anchored_at_end(program, child, flags)) {
+                    return true;
+                }
+                if (longest_match(program, child) > 0) {
+                    return false;
+                }
+            }
+            return false;
+        },
+        .alternation => |span| {
+            for (program.children.items[span.first..][0..span.count]) |child| {
+                if (!is_anchored_at_end(program, child, flags)) {
+                    return false;
+                }
+            }
+            return true;
+        },
+        else => return false,
+    }
+}
+
+//
+// The most code units a node can match, or `infinity`.
+//
+fn longest_match(program: *const Program, node: u32) u32 {
+    switch (program.nodes.items[node]) {
+        .char, .any, .class => return if (program.flags.unicode or program.flags.unicode_sets) 2 else 1,
+        .empty, .line_start, .line_end, .word_boundary, .look => return 0,
+        .backref, .named_backref => return infinity,
+        .group => |group| return longest_match(program, group.child),
+        .modifiers => |modifiers| return longest_match(program, modifiers.child),
+        .sequence => |span| {
+            var total: u32 = 0;
+            for (program.children.items[span.first..][0..span.count]) |child| {
+                total +|= longest_match(program, child);
+            }
+            return total;
+        },
+        .alternation => |span| {
+            var longest: u32 = 0;
+            for (program.children.items[span.first..][0..span.count]) |child| {
+                longest = @max(longest, longest_match(program, child));
+            }
+            return longest;
+        },
+        .repeat => |repeat| return longest_match(program, repeat.child) *| repeat.max,
     }
 }
 
@@ -1520,45 +1651,46 @@ pub fn fold_case(value: u21, unicode: bool) u21 {
 
 pub fn class_contains(matcher: *const Matcher, ranges: Span, sorted: bool, value: u21) bool {
     const list = matcher.program.ranges.items[ranges.first..][0..ranges.count];
-    if (sorted) {
-        // Ranges in order and apart: the last range starting at or below the value is the only
-        // one that can hold it.
-        var low: usize = 0;
-        var high: usize = list.len;
-        while (low < high) {
-            const middle = low + (high - low) / 2;
-            if (list[middle].low <= value) {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        if (low > 0 and value <= list[low - 1].high) {
-            return true;
-        }
-    } else {
-        for (list) |range| {
-            if (value >= range.low and value <= range.high) {
-                return true;
-            }
-        }
+    if (class_ranges_contain(list, sorted, value)) {
+        return true;
     }
     if (!matcher.flags.ignore_case) {
         return false;
     }
     const folded = canonicalize(matcher, value);
-    for (matcher.program.ranges.items[ranges.first..][0..ranges.count]) |range| {
-        if (range.high - range.low > 0x4000) {
-            continue;
-        }
-        var member = range.low;
-        while (member <= range.high) : (member += 1) {
-            if (canonicalize(matcher, member) == folded) {
-                return true;
-            }
+    if (folded != value and class_ranges_contain(list, sorted, folded) and canonicalize(matcher, folded) == folded) {
+        return true;
+    }
+    for (unicode_case.variants_of(folded, matcher.unicode()).slice()) |variant| {
+        if (class_ranges_contain(list, sorted, variant)) {
+            return true;
         }
     }
     return false;
+}
+
+fn class_ranges_contain(list: []const Range, sorted: bool, value: u21) bool {
+    if (!sorted) {
+        for (list) |range| {
+            if (value >= range.low and value <= range.high) {
+                return true;
+            }
+        }
+        return false;
+    }
+    // Ranges in order and apart: the last range starting at or below the value is the only one
+    // that can hold it.
+    var low: usize = 0;
+    var high: usize = list.len;
+    while (low < high) {
+        const middle = low + (high - low) / 2;
+        if (list[middle].low <= value) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return low > 0 and value <= list[low - 1].high;
 }
 
 pub fn is_line_terminator(unit: u21) bool {

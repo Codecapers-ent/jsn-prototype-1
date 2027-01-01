@@ -1166,7 +1166,21 @@ pub fn weak_ref_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value 
     const prototype = try function.prototype_from_constructor(rt, call.new_target, .weak_ref_prototype);
     const made = object.allocate_object(rt, WeakRefObject, .weak_ref, prototype);
     made.target = target;
+    add_to_kept_objects(rt, target);
     return object_layout.value_of_object(&made.object);
+}
+
+//
+// AddToKeptObjects: a target stays alive until the job that made a WeakRef of it or read it ends,
+// so deref() gives the same answer all through a job. run_jobs empties the list, as V8 does when
+// the microtask queue is empty.
+//
+fn add_to_kept_objects(rt: *Runtime, target: Value) void {
+    const kept = &rt.kept_objects;
+    if (kept.items.len > 0 and kept.items[kept.items.len - 1] == target) {
+        return;
+    }
+    kept.append(runtime_state.system_allocator(rt), target) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
 }
 
 //
@@ -1180,7 +1194,11 @@ pub fn weak_ref_deref(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         errors.append_plain_value(rt, &message, call.this);
         return errors.throw_built(rt, .type_error, &message);
     }
-    return object_layout.layout_of(WeakRefObject, call.this).target;
+    const target = object_layout.layout_of(WeakRefObject, call.this).target;
+    if (target != undefined_value) {
+        add_to_kept_objects(rt, target);
+    }
+    return target;
 }
 
 //

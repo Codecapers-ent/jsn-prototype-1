@@ -517,3 +517,59 @@ test "ranges_sorted is true only for ranges in order that do not overlap" {
     try testing.expectEqual(@as(usize, 2), sorted_count);
     try testing.expectEqual(@as(usize, 2), unsorted_count);
 }
+
+test "the i flag reaches a class range of any width" {
+    const i: engine.Flags = .{ .ignore_case = true };
+    const iu: engine.Flags = .{ .ignore_case = true, .unicode = true };
+    try testing.expect(try unicode_match("^[a-\u{ffff}]$", "A", i));
+    try testing.expect(!try unicode_match("^[^a-\u{ffff}]$", "A", i));
+    try testing.expect(try unicode_match("^[\u{100}-\u{ffff}]$", "\u{ff}", i));
+    try testing.expect(!try unicode_match("^[\u{100}-\u{ffff}]$", "k", i));
+    try testing.expect(try unicode_match("^[\u{100}-\u{ffff}]$", "k", iu));
+    try testing.expect(!try unicode_match("^[a-\u{ffff}]$", "1", i));
+}
+
+test "a position no match can start at is given up without running the pattern" {
+    const input = try testing.allocator.alloc(u16, 200_001);
+    defer testing.allocator.free(input);
+    @memset(input, 'x');
+    input[200_000] = 'y';
+    var message: []const u8 = "";
+    var program = try engine.compile(testing.allocator, units("(?<=^x*)(?:y|[z-z])"), .{}, &message);
+    defer program.deinit(testing.allocator);
+    var captures: [2]i64 = undefined;
+    for (0..200_000) |position| {
+        try testing.expect(!try engine.match_at(&program, input, position, &captures));
+        try testing.expectEqual(@as(usize, 0), program.match_stack.entries.items.len);
+    }
+    try testing.expect(try engine.match_at(&program, input, 200_000, &captures));
+    // A part that can take nothing leaves the next part to start the match.
+    try first_match("a?(?:)b*c", "xxc", &.{ 2, 3 });
+    try first_match("(?i:A)b", "xab", &.{ 1, 3 });
+    try first_match("(a)?\\1", "", &.{ 0, 0, -1, -1 });
+}
+
+test "first_position is near the end for a pattern that can only match there" {
+    const Case = struct { []const u16, engine.Flags, usize };
+    for ([_]Case{
+        .{ units("$"), .{}, 100 },
+        .{ units("(?<=^x*)ab?$"), .{}, 98 },
+        .{ units("(?:a$|bcd$)"), .{}, 97 },
+        .{ units("a$(?=b)"), .{}, 99 },
+        .{ units("a{3}$"), .{ .unicode = true }, 94 },
+        .{ units("(?-m:a$)"), .{ .multiline = true }, 99 },
+        .{ units("a$"), .{ .multiline = true }, 7 },
+        .{ units("a$"), .{ .sticky = true }, 7 },
+        .{ units("a*$"), .{}, 7 },
+        .{ units("(?:a$|b)"), .{}, 7 },
+        .{ units("(a)\\1$"), .{}, 7 },
+        .{ units("a$b"), .{}, 7 },
+    }) |case| {
+        const pattern, const flags, const expected = case;
+        var message: []const u8 = "";
+        var program = try engine.compile(testing.allocator, pattern, flags, &message);
+        defer program.deinit(testing.allocator);
+        const input: [100]u16 = @splat('a');
+        try testing.expectEqual(expected, engine.first_position(&program, &input, 7));
+    }
+}

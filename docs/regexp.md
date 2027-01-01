@@ -127,13 +127,13 @@ The nodes work like this:
 
 ### Case-insensitive matching
 
-With `i`, characters are compared after `Canonicalize` from `unicode-case.zig`: simple case folding in the Unicode modes, and outside them the `toUpperCase` rule that keeps a character whose upper case is more than one code unit or would move from outside ASCII into it. A class first checks the character itself. If that fails, it canonicalizes every member of each range of up to 0x4000 code points and compares them. A wider range is checked only for the character itself, so `i` doesn't widen it.
+With `i`, characters are compared after `Canonicalize` from `unicode-case.zig`: simple case folding in the Unicode modes, and outside them the `toUpperCase` rule that keeps a character whose upper case is more than one code unit or would move from outside ASCII into it. A class first looks for the character itself in its ranges. If that fails, it looks for its canonical form and for every other character with the same one, which `variants_of` gives by reading the mapping tables backward. So the width of a range doesn't matter.
 
 ### Limits
 
 - **Time.** Nothing stops a pattern that backtracks catastrophically, such as `/^(a+)+$/` over a long text that almost matches. It runs until it has tried every way, as it does in node.
 - **Memory.** The two lists may hold 1 GiB between them, which `MatchStack.largest` sets. A match that needs more throws `RangeError: Maximum call stack size exceeded`, as V8 does when its own backtracking stack passes 64 MiB. V8's entries are smaller, so both engines take `/(ab)*/` past three million iterations.
-- **Quadratic lookbehind.** `exec` tries each start position in turn, and a lookbehind with an unbounded repeat, such as `(?<=^x*)`, scans back to the start each time, so it takes time proportional to the square of the input's length. Node finds such a match at once.
+- **Lookbehinds that go back to the start.** `exec` tries each start position in turn, and a lookbehind with an unbounded repeat, such as `(?<=^x*)`, scans back to the start of the text each time. Two checks keep most such searches from taking the square of the text's length, as V8 does too. `start_of` looks at what the pattern can start with, and `match_at` gives up at once where the character isn't that, so `/(?<=^x*)y/` runs the lookbehind only before a `y`. `first_position` skips to the end for a pattern that can only match there and has a longest match under 1,024 code units, such as `/(?<=^x*)$/`. A pattern that neither check helps, such as `/(?<=^x*)x\wz/` over many `x`, takes the square of the length in node too.
 
 ## The RegExp built-in
 
@@ -141,7 +141,7 @@ With `i`, characters are compared after `Canonicalize` from `unicode-case.zig`: 
 
 1. Reads `lastIndex` with `ToLength`. Only a `g` or `y` RegExp starts there; others start at 0. In the Unicode modes (`u` or `v`), `pair_start` moves a `lastIndex` that falls between the two halves of a surrogate pair back to the pair's first half, because the input is read as code points there and no match can start inside one.
 2. Compiles the pattern and copies the input to code units.
-3. Calls `match_at` at each position from the start. Without `y`, a failure moves on by one code unit, or past a surrogate pair in the Unicode modes. With `y`, a failure ends the search.
+3. Calls `match_at` at each position from the start, or from `first_position` when the pattern can only match near the end of the input. Without `y`, a failure moves on by one code unit, or past a surrogate pair in the Unicode modes. With `y`, a failure ends the search.
 4. On a match of a `g` or `y` RegExp, sets `lastIndex` to its end; on no match, sets it to 0.
 5. `build_match` makes the array: each capture as a string or `undefined`, `index`, `input`, `groups` (an object with no prototype, one property per name, where duplicate names take the group that took part), and with `d` the `indices` array with its own `groups`, made from `index_pair` for each capture. The `groups` of `indices` follow the source order of the names, as the match's `groups` do, with one property for a shared name.
 

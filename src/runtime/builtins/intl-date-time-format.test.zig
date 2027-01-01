@@ -55,13 +55,36 @@ test "bad options, values and receivers throw" {
     try test_runtime.expect_thrown(rt, call(rt, "Intl.DateTimeFormat.prototype.resolvedOptions", undefined_value, &.{}), "TypeError");
 }
 
-test "strip_fields leaves out fields with their joining text" {
+test "a Temporal type is written with the fields it has" {
     const date_time_format = @import("intl-date-time-format.zig");
-    var kept: [32]u8 = undefined;
-    try std.testing.expectEqualStrings("h:mm:ss a", date_time_format.strip_fields("h:mm:ss a z", "z", &kept));
-    try std.testing.expectEqualStrings("h:mm:ss a", date_time_format.strip_fields("G, h:mm:ss a", "Gz", &kept));
-    try std.testing.expectEqualStrings("M/d/y 'at' h", date_time_format.strip_fields("M/d/y 'at' h", "z", &kept));
-    try std.testing.expectEqualStrings("", date_time_format.strip_fields("zzzz", "z", &kept));
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const moment: f64 = 1782909015000;
+    const Case = struct { []const [2][]const u8, date_time_format.TemporalKind, ?[]const u8 };
+    for ([_]Case{
+        .{ &.{.{ "era", "short" }}, .plain_date, "AD" },
+        .{ &.{.{ "era", "short" }}, .instant, "AD" },
+        .{ &.{ .{ "era", "short" }, .{ "year", "numeric" } }, .plain_year_month, "2026 AD" },
+        .{ &.{ .{ "hour", "numeric" }, .{ "timeZoneName", "short" } }, .plain_time, "12 PM" },
+        .{ &.{ .{ "hour", "numeric" }, .{ "year", "numeric" } }, .plain_date, "2026" },
+        .{ &.{.{ "hour", "numeric" }}, .plain_date, null },
+        .{ &.{.{ "day", "numeric" }}, .plain_time, null },
+        .{ &.{.{ "timeZoneName", "short" }}, .plain_month_day, "7/1" },
+        .{ &.{.{ "timeStyle", "long" }}, .plain_date_time, "12:30:15 PM" },
+        .{ &.{.{ "dateStyle", "long" }}, .plain_year_month, "July 2026" },
+    }) |case| {
+        const options, const kind, const expected = case;
+        const made = test_runtime.construct(rt, "Intl.DateTimeFormat", &.{ text(rt, "en"), options_of(rt, options) }).value;
+        const written = date_time_format.temporal_string(rt, made, moment, kind);
+        if (expected) |wanted| {
+            try test_runtime.expect_text(rt, .{ .value = try written }, wanted);
+        } else {
+            try std.testing.expectError(error.Thrown, written);
+            rt.pending_exception = undefined_value;
+        }
+    }
 }
 
 test "the iso8601 calendar resolves and formats with its own patterns" {

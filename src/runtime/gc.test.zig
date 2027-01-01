@@ -6,6 +6,7 @@ const std = @import("std");
 const gc = @import("gc.zig");
 const heap_module = @import("heap.zig");
 const intern = @import("intern.zig");
+const promise = @import("promise.zig");
 const runtime_state = @import("runtime-state.zig");
 const string = @import("string.zig");
 const symbol = @import("symbol.zig");
@@ -210,7 +211,6 @@ const collections = @import("builtins/collections.zig");
 const function = @import("function.zig");
 const object_layout = @import("object-layout.zig");
 const object = @import("object.zig");
-const promise = @import("promise.zig");
 const value_array = @import("value-array.zig");
 
 //
@@ -267,6 +267,14 @@ noinline fn register_with_garbage_token(rt: *Runtime, registry: Value, target: V
     _ = try test_runtime.call_value(rt, "FinalizationRegistry.prototype.register", registry, &.{ target, test_runtime.number(7), new_object(rt) });
 }
 
+//
+// Whether a WeakRef still gives its target, in a frame of its own so the target is not left on
+// the caller's stack.
+//
+noinline fn gives_an_object(rt: *Runtime, weak_ref: Value) !bool {
+    return value_module.is_object(try test_runtime.call_value(rt, "WeakRef.prototype.deref", weak_ref, &.{}));
+}
+
 test "a WeakRef's target is cleared once nothing else reaches it, a reachable one stays" {
     var harness: test_runtime.TestRuntime = undefined;
     harness.init();
@@ -274,6 +282,10 @@ test "a WeakRef's target is cleared once nothing else reaches it, a reachable on
     const rt = harness.rt;
     rt.stack_base = test_runtime.stack_base_of_test();
     const dead = weak_ref_to_garbage(rt);
+    // Until the job that made a WeakRef ends, its target stays.
+    collect_clean(rt);
+    try testing.expect(try gives_an_object(rt, dead));
+    try testing.expect(promise.run_jobs(rt) == null);
     const target = new_object(rt);
     const alive = test_runtime.construct(rt, "WeakRef", &.{target}).value;
     collect_clean(rt);

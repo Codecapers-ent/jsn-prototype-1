@@ -157,7 +157,7 @@ flowchart TD
     G --> Z
 ```
 
-`with` takes an object with no `calendar` or `timeZone` and at least one of the date fields; a `month` or `monthCode` replaces both of the date's. `toString` writes the date and a `[u-ca=iso8601]` annotation when `calendarName` is `always`, or `[!u-ca=iso8601]` when it is `critical`. `toLocaleString` formats the date at midnight UTC in UTC with a new `Intl.DateTimeFormat`, whatever `timeZone` the options give, and throws node's TypeErrors for a `timeStyle` or a time field such as `hour`. A `timeZoneName` option is dropped from the pattern, as node drops it. node also lets an `era` stand alone or beside a time field, writing only the era; jsn writes the date with the era and throws for the time field. `Temporal.Now.plainDateISO` gives today's date in the given time zone, or the host's.
+`with` takes an object with no `calendar` or `timeZone` and at least one of the date fields; a `month` or `monthCode` replaces both of the date's. `toString` writes the date and a `[u-ca=iso8601]` annotation when `calendarName` is `always`, or `[!u-ca=iso8601]` when it is `critical`. `toLocaleString` formats the date at midnight UTC in UTC with a new `Intl.DateTimeFormat`, whatever `timeZone` the options give, and throws node's TypeErrors for a `timeStyle` or a time field such as `hour` alone. [toLocaleString](#tolocalestring) explains which fields it writes. `Temporal.Now.plainDateISO` gives today's date in the given time zone, or the host's.
 
 `toPlainDateTime` makes a PlainDateTime at the time given, read as PlainTime's `from` reads one with `overflow` constrained, or at midnight. `toZonedDateTime` takes a time zone, or an object with `timeZone` and `plainTime`, and gives the start of the day in that zone or the instant its `plainTime` names there, as `compatible` disambiguation picks it.
 
@@ -175,7 +175,7 @@ flowchart LR
   C -- PlainDateTime --> E[carry into the next day]
 ```
 
-`with` takes an object with no `calendar` or `timeZone` and at least one time field, which replace this time's. `toString` takes `fractionalSecondDigits`, `roundingMode` and `smallestUnit` as an Instant's does, but `hour` is `smallestUnit must be a valid time unit.`. `toLocaleString` formats the time on 1970-01-01 in UTC with a new `Intl.DateTimeFormat` whose defaults are the time fields, whatever `timeZone` the options give; a `dateStyle` or a date field such as `year` throws, and an `era` or `timeZoneName` is dropped from the pattern by `strip_fields` in `intl-date-time-format.zig`. `Temporal.Now.plainTimeISO` gives the time now in the given time zone, or the host's.
+`with` takes an object with no `calendar` or `timeZone` and at least one time field, which replace this time's. `toString` takes `fractionalSecondDigits`, `roundingMode` and `smallestUnit` as an Instant's does, but `hour` is `smallestUnit must be a valid time unit.`. `toLocaleString` formats the time on 1970-01-01 in UTC with a new `Intl.DateTimeFormat` whose defaults are the time fields, whatever `timeZone` the options give; a `dateStyle` or a date field such as `year` alone throws. `Temporal.Now.plainTimeISO` gives the time now in the given time zone, or the host's.
 
 ## PlainDateTime
 
@@ -227,7 +227,13 @@ The constructor keeps the reference year it is given and checks the whole date a
 
 ### toLocaleString
 
-node formats a PlainYearMonth or PlainMonthDay with the `iso8601` calendar, which the `Intl.DateTimeFormat` must use too, so jsn does the same in `locale_string_of_calendar_date` in `temporal-plain-year-month.zig`. It makes a new `Intl.DateTimeFormat` with the date fields as defaults and throws `Invalid option : timeStyle` for a `timeStyle`. Then it throws `Mismatched calendars.` unless the format's calendar, from the `calendar` option or the `-u-ca-` keyword, is `iso8601`, so `toLocaleString()` with no options throws, as in node. A `CalendarDateKind` names the fields each class lacks, which are taken out of the pattern, and the fields it keeps: when a time field is asked for, or no kept field is left, as for `{ day: "numeric" }` on a year-month or a weekday alone, it throws `Invalid argument for Temporal [object Temporal.PlainYearMonth]`. Otherwise it writes the date at midnight UTC in UTC, so `2024-03` and `{ dateStyle: "full" }` gives `2024 March` for a year-month, and `03-05` and `March 5` for a month-day. node writes an empty string for an `era` alone on a year-month; jsn throws there.
+Every type writes itself with an `Intl.DateTimeFormat` made from its arguments, but only with the fields it has. `temporal_string` in `intl-date-time-format.zig` does that as V8 does, in its `GetSkeletonForPatternKind`. It takes the skeleton of the format's pattern, keeps the letters of the fields that the options named and the type has, and asks the pattern generator for the pattern of what is left:
+
+- **The options name none of the type's fields.** The type's own fields are added, such as the year, month and day of a PlainDate. But when the options name a field that only another type has, such as `hour` for a PlainDate, it throws `Invalid argument for Temporal [object Temporal.PlainDate]`.
+- **An `era`.** V8 counts it as a field of every type with a date but PlainMonthDay, so an `era` alone writes `AD` and nothing else, and a PlainDate takes an `era` beside an `hour`.
+- **A `dateStyle` or `timeStyle`.** The fields the type lacks are taken out of the style's skeleton.
+
+node formats a PlainYearMonth or PlainMonthDay with the `iso8601` calendar, which the `Intl.DateTimeFormat` must use too, so jsn does the same in `locale_string_of_calendar_date` in `temporal-plain-year-month.zig`. It makes a new `Intl.DateTimeFormat` with the date fields as defaults and throws `Invalid option : timeStyle` for a `timeStyle`. Then it throws `Mismatched calendars.` unless the format's calendar, from the `calendar` option or the `-u-ca-` keyword, is `iso8601`, so `toLocaleString()` with no options throws, as in node. It writes the date at midnight UTC in UTC, so `2024-03` and `{ dateStyle: "full" }` gives `2024 March` for a year-month, and `03-05` and `March 5` for a month-day.
 
 ## ZonedDateTime
 

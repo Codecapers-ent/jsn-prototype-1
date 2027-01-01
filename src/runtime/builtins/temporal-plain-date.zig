@@ -7,13 +7,11 @@
 
 const std = @import("std");
 const conversions = @import("../conversions.zig");
-const date_format = @import("intl-date-format.zig");
 const date_time_format = @import("intl-date-time-format.zig");
 const define = @import("define.zig");
 const duration_record = @import("duration-record.zig");
 const errors = @import("../errors.zig");
 const intl = @import("intl.zig");
-const intl_time_zone = @import("intl-time-zone.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const runtime_state = @import("../runtime-state.zig");
@@ -706,13 +704,8 @@ pub fn to_locale_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (date_time_format.has_time_style(made)) {
         return errors.throw_type_error(rt, "Invalid option : timeStyle");
     }
-    if (date_time_format.has_time_fields(rt, made)) {
-        return errors.throw_type_error(rt, "Invalid argument for Temporal [object Temporal.PlainDate]");
-    }
     const days: f64 = @floatFromInt(temporal_calendar.epoch_days_of(date));
-    var output: date_format.Output = undefined;
-    date_time_format.format_time_in(rt, made, days * milliseconds_per_day, intl_time_zone.utc(), "zZOvVxX", &output);
-    return string.string_from_wtf8(rt, output.slice());
+    return date_time_format.temporal_string(rt, made, days * milliseconds_per_day, .plain_date);
 }
 
 pub fn value_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {

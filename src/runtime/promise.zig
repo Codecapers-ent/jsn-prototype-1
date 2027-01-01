@@ -510,6 +510,8 @@ pub fn run_jobs(rt: *Runtime) ?Value {
     }
     rt.jobs.clearRetainingCapacity();
     rt.job_queue_head = 0;
+    // No WeakRef's target has to live past the end of a job.
+    rt.kept_objects.clearRetainingCapacity();
     return null;
 }
 

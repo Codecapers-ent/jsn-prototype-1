@@ -61,7 +61,11 @@ pub const field = struct {
     // zone for, that offset in seconds east of UTC, and the table's zone that names it or null.
     pub const fixed_offset = 9;
     pub const fixed_name = 10;
-    pub const count = 11;
+    // The pattern letters of the components the options named, and the hour letter of the locale,
+    // for the patterns Temporal's types are written with.
+    pub const named_fields = 11;
+    pub const generator_hour = 12;
+    pub const count = 13;
 };
 
 const style_names = [_][]const u8{ "full", "long", "medium", "short" };
@@ -78,19 +82,21 @@ const Component = struct {
     kind: Kind,
     values: []const []const u8,
     skeletons: []const []const u8,
+    // Every letter that writes the component in a pattern.
+    letters: []const u8,
 };
 
 const components = [_]Component{
-    .{ .name = "weekday", .kind = .date, .values = &.{ "narrow", "short", "long" }, .skeletons = &.{ "EEEEE", "EEE", "EEEE" } },
-    .{ .name = "era", .kind = .other, .values = &.{ "narrow", "short", "long" }, .skeletons = &.{ "GGGGG", "GGG", "GGGG" } },
-    .{ .name = "year", .kind = .date, .values = &.{ "2-digit", "numeric" }, .skeletons = &.{ "yy", "y" } },
-    .{ .name = "month", .kind = .date, .values = &.{ "2-digit", "numeric", "narrow", "short", "long" }, .skeletons = &.{ "MM", "M", "MMMMM", "MMM", "MMMM" } },
-    .{ .name = "day", .kind = .date, .values = &.{ "2-digit", "numeric" }, .skeletons = &.{ "dd", "d" } },
-    .{ .name = "dayPeriod", .kind = .time, .values = &.{ "narrow", "short", "long" }, .skeletons = &.{ "BBBBB", "B", "BBBB" } },
+    .{ .name = "weekday", .kind = .date, .values = &.{ "narrow", "short", "long" }, .skeletons = &.{ "EEEEE", "EEE", "EEEE" }, .letters = "Ec" },
+    .{ .name = "era", .kind = .other, .values = &.{ "narrow", "short", "long" }, .skeletons = &.{ "GGGGG", "GGG", "GGGG" }, .letters = "G" },
+    .{ .name = "year", .kind = .date, .values = &.{ "2-digit", "numeric" }, .skeletons = &.{ "yy", "y" }, .letters = "y" },
+    .{ .name = "month", .kind = .date, .values = &.{ "2-digit", "numeric", "narrow", "short", "long" }, .skeletons = &.{ "MM", "M", "MMMMM", "MMM", "MMMM" }, .letters = "ML" },
+    .{ .name = "day", .kind = .date, .values = &.{ "2-digit", "numeric" }, .skeletons = &.{ "dd", "d" }, .letters = "d" },
+    .{ .name = "dayPeriod", .kind = .time, .values = &.{ "narrow", "short", "long" }, .skeletons = &.{ "BBBBB", "B", "BBBB" }, .letters = "Bb" },
     // The hour's letter comes from the hour cycle.
-    .{ .name = "hour", .kind = .time, .values = &.{ "2-digit", "numeric" }, .skeletons = &.{ "hh", "h" } },
-    .{ .name = "minute", .kind = .time, .values = &.{ "2-digit", "numeric" }, .skeletons = &.{ "mm", "m" } },
-    .{ .name = "second", .kind = .time, .values = &.{ "2-digit", "numeric" }, .skeletons = &.{ "ss", "s" } },
+    .{ .name = "hour", .kind = .time, .values = &.{ "2-digit", "numeric" }, .skeletons = &.{ "hh", "h" }, .letters = "HhKk" },
+    .{ .name = "minute", .kind = .time, .values = &.{ "2-digit", "numeric" }, .skeletons = &.{ "mm", "m" }, .letters = "m" },
+    .{ .name = "second", .kind = .time, .values = &.{ "2-digit", "numeric" }, .skeletons = &.{ "ss", "s" }, .letters = "s" },
 };
 
 const time_zone_names = [_][]const u8{ "short", "long", "shortOffset", "longOffset", "shortGeneric", "longGeneric" };
@@ -365,6 +371,7 @@ pub fn create_in(rt: *Runtime, new_target: Value, locales: Value, options_argume
 
     // The components.
     var skeleton: Text = .{};
+    var named: Text = .{};
     var has_date = false;
     var has_time = false;
     var has_hour = false;
@@ -385,6 +392,7 @@ pub fn create_in(rt: *Runtime, new_target: Value, locales: Value, options_argume
             return errors.throw_built(rt, .range_error, &message);
         };
         any_component = true;
+        named.append(component.letters);
         const letters = component.skeletons[index];
         if (std.mem.eql(u8, component.name, "hour")) {
             skeleton.append_repeated(hour_cycle.letter(), letters.len);
@@ -401,12 +409,14 @@ pub fn create_in(rt: *Runtime, new_target: Value, locales: Value, options_argume
     const fraction_raw = try object.get(rt, options, define.key_of(rt, "fractionalSecondDigits"), options);
     if (try number_format.default_number_option(rt, fraction_raw, 1, 3, null, "fractionalSecondDigits")) |digits| {
         skeleton.append_repeated('S', digits);
+        named.append_byte('S');
         has_time = true;
         any_component = true;
     }
     var has_zone_name = false;
     if (try intl.get_string_option(rt, options, "timeZoneName", &time_zone_names, owner)) |index| {
         skeleton.append(time_zone_skeletons[index]);
+        named.append("zOv");
         any_component = true;
         has_zone_name = true;
     }
@@ -471,6 +481,8 @@ pub fn create_in(rt: *Runtime, new_target: Value, locales: Value, options_argume
     if (time_style) |index| fields[field.time_style] = value_module.from_number(@floatFromInt(index));
     const interval_hour: u8 = if (interval_cycle) |cycle| cycle.letter() else generator_hour;
     fields[field.interval_hour] = value_module.from_number(@floatFromInt(interval_hour));
+    fields[field.named_fields] = string.string_from_latin1(rt, named.slice());
+    fields[field.generator_hour] = value_module.from_number(@floatFromInt(generator_hour));
     return made;
 }
 
@@ -609,101 +621,178 @@ pub fn format_time(rt: *Runtime, made: Value, time: f64, output: *date_format.Ou
 }
 
 //
-// Writes a time value in `zone`, whatever zone the format's options named, as Temporal's plain
-// types do for their wall-clock fields. The pattern's fields whose letters are in `strip` are
-// left out with the text that joins them, as V8 leaves out a time zone name or an era that the
-// type has no use for.
+// The fields a Temporal type writes through an Intl.DateTimeFormat (V8's PatternKind).
 //
-pub fn format_time_in(rt: *Runtime, made: Value, time: f64, zone: time_zone.TimeZone, strip: []const u8, output: *date_format.Output) void {
-    std.debug.assert(std.math.isFinite(time));
-    const gpa = runtime_state.system_allocator(rt);
-    const pattern = pattern_of(rt, made);
-    defer gpa.free(pattern);
-    const kept = gpa.alloc(u8, pattern.len) catch @panic("out of memory");
-    defer gpa.free(kept);
-    date_format.format(output, strip_fields(pattern, strip, kept), time, zone, system_of(rt, made));
+pub const TemporalKind = enum { plain_date, plain_date_time, plain_time, plain_year_month, plain_month_day, instant, zoned_date_time };
+
+//
+// The skeleton letters that write the same field as a letter of V8's tables, or 0
+// (EqualventSkeletonchar).
+//
+fn equivalent_letter(letter: u8) u8 {
+    return switch (letter) {
+        'L' => 'M',
+        'h', 'H', 'k', 'K' => 'j',
+        'O', 'v' => 'z',
+        else => 0,
+    };
+}
+
+fn holds(letters: []const u8, letter: u8) bool {
+    return std.mem.indexOfScalar(u8, letters, letter) != null;
 }
 
 //
-// A pattern's fields and the literal text between them, for strip_fields.
+// AdjustDateTimeStyleFormat: the fields of a dateStyle and timeStyle pattern that the type has.
 //
-pub const PatternToken = struct { start: usize, end: usize, letter: ?u8, removed: bool = false };
+fn adjust_style(best: []const u8, allowed: []const u8) Text {
+    var result: Text = .{};
+    for (best) |letter| {
+        var found = holds(allowed, letter);
+        for (allowed) |also| {
+            found = found or equivalent_letter(also) == letter;
+        }
+        if (found) result.append_byte(letter);
+    }
+    return result;
+}
+
+const any_fields = "EcGyMLdhHkKjmsBbaS";
+const date_fields = "EcGyMLd";
+const time_fields = "hHkKjmsBbaS";
 
 //
-// The pattern without the fields whose letters are in `strip`: each goes with the literal
-// text before it, or with the text after it when it starts the pattern. Writes into `kept`,
-// which must be as long as the pattern.
+// What GetDateTimeFormat asks of the options for a type: the fields it writes, those it adds when
+// the options name none of them, and whether the era, the hour cycle and every other option stay.
 //
-pub fn strip_fields(pattern: []const u8, strip: []const u8, kept: []u8) []const u8 {
-    std.debug.assert(kept.len >= pattern.len);
-    var tokens: [64]PatternToken = undefined;
-    var count: usize = 0;
-    var index: usize = 0;
-    while (index < pattern.len) : (count += 1) {
-        if (count == tokens.len) return pattern;
-        const start = index;
-        if (std.ascii.isAlphabetic(pattern[index])) {
-            while (index < pattern.len and pattern[index] == pattern[start]) index += 1;
-            tokens[count] = .{ .start = start, .end = index, .letter = pattern[start] };
-        } else {
-            var quoted = false;
-            while (index < pattern.len and (quoted or !std.ascii.isAlphabetic(pattern[index]))) : (index += 1) {
-                if (pattern[index] == '\'') quoted = !quoted;
+const TemporalFields = struct {
+    required: []const u8,
+    defaults: []const u8,
+    inherit_all: bool = false,
+    copy_era: bool = false,
+    copy_hour: bool = false,
+    zoned: bool = false,
+
+    fn of(kind: TemporalKind) TemporalFields {
+        return switch (kind) {
+            .plain_date => .{ .required = date_fields, .defaults = "yMd", .copy_era = true },
+            .plain_year_month => .{ .required = "GyML", .defaults = "yM", .copy_era = true },
+            .plain_month_day => .{ .required = "MLd", .defaults = "Md" },
+            .plain_time => .{ .required = time_fields, .defaults = "jms", .copy_hour = true },
+            .plain_date_time => .{ .required = any_fields, .defaults = "yMdjms", .copy_era = true, .copy_hour = true },
+            .instant => .{ .required = any_fields, .defaults = "yMdjms", .inherit_all = true },
+            .zoned_date_time => .{ .required = any_fields, .defaults = "yMdjms", .inherit_all = true, .zoned = true },
+        };
+    }
+};
+
+//
+// GetDateTimeFormat: the skeleton of the fields a Temporal type writes, empty when the options
+// name only fields the type does not have. An era is one of the required fields in V8's tables,
+// so the options that give an era alone get no others.
+//
+fn temporal_skeleton(options: []const u8, named: []const u8, fields: TemporalFields) Text {
+    var result: Text = .{};
+    if (fields.inherit_all) {
+        result.append(options);
+    } else {
+        for (options) |letter| {
+            if (fields.copy_era and letter == 'G') result.append_byte(letter);
+        }
+        for (options) |letter| {
+            if (fields.copy_hour and holds("hHkK", letter)) result.append_byte(letter);
+        }
+    }
+    var any_present = false;
+    for (named) |letter| {
+        any_present = any_present or !holds("GzOv", letter);
+    }
+    var need_defaults = true;
+    var last: u8 = 0;
+    for (options) |letter| {
+        if (holds(fields.required, letter)) {
+            if (last != letter) {
+                var kept: Text = .{};
+                for (result.slice()) |present| {
+                    if (present != letter) kept.append_byte(present);
+                }
+                result = kept;
             }
-            tokens[count] = .{ .start = start, .end = index, .letter = null };
+            result.append_byte(letter);
+            need_defaults = false;
         }
+        last = letter;
     }
-    for (tokens[0..count], 0..) |*token, position| {
-        const letter = token.letter orelse continue;
-        if (std.mem.indexOfScalar(u8, strip, letter) == null) continue;
-        token.removed = true;
-        if (position > 0 and tokens[position - 1].letter == null and !tokens[position - 1].removed) {
-            tokens[position - 1].removed = true;
-        } else if (position + 1 < count and tokens[position + 1].letter == null) {
-            tokens[position + 1].removed = true;
-        }
+    if (need_defaults) {
+        if (any_present and !fields.inherit_all) return .{};
+        result.append(fields.defaults);
+        if (fields.zoned and std.mem.indexOfAny(u8, result.slice(), "zOv") == null) result.append_byte('z');
     }
-    var length: usize = 0;
-    for (tokens[0..count]) |token| {
-        if (token.removed) continue;
-        @memcpy(kept[length..][0 .. token.end - token.start], pattern[token.start..token.end]);
-        length += token.end - token.start;
-    }
-    std.debug.assert(length <= pattern.len);
-    return kept[0..length];
+    return result;
 }
 
 //
-// Whether a format writes part of a time of day: its pattern holds an hour, minute, second,
-// fraction or day-period letter outside quotes. Temporal.PlainDate refuses such a format.
+// The pattern a Temporal type is written with (GetSimpleDateTimeForTemporal): the pattern
+// generator's for the fields of the format that the type has, or null when it has none of them.
 //
-pub fn has_time_fields(rt: *Runtime, made: Value) bool {
-    return __has_pattern_letter(rt, made, "hHkKmsSabB");
-}
-
-//
-// Whether a format writes part of a date other than the era: a year, quarter, month, week, day
-// or weekday letter outside quotes. Temporal.PlainTime refuses such a format.
-//
-pub fn has_date_fields(rt: *Runtime, made: Value) bool {
-    return __has_pattern_letter(rt, made, "yYuUrQqMLlwWdDFgEec");
-}
-
-pub fn __has_pattern_letter(rt: *Runtime, made: Value, letters: []const u8) bool {
-    std.debug.assert(letters.len > 0);
+fn temporal_pattern(rt: *Runtime, made: Value, kind: TemporalKind) ?Text {
     const gpa = runtime_state.system_allocator(rt);
     const pattern = pattern_of(rt, made);
     defer gpa.free(pattern);
-    var quoted = false;
-    for (pattern) |byte| {
-        if (byte == '\'') {
-            quoted = !quoted;
-        } else if (!quoted and std.mem.indexOfScalar(u8, letters, byte) != null) {
-            return true;
+    const best = date_pattern.skeleton_of(pattern);
+    const fields = intl.fields_of(made);
+    const skeleton = if (fields[field.date_style] != undefined_value or fields[field.time_style] != undefined_value)
+        switch (kind) {
+            .plain_date => adjust_style(best.slice(), date_fields),
+            .plain_year_month => adjust_style(best.slice(), "GyML"),
+            .plain_month_day => adjust_style(best.slice(), "MLd"),
+            .plain_time => adjust_style(best.slice(), time_fields),
+            .plain_date_time => adjust_style(best.slice(), any_fields),
+            .instant, .zoned_date_time => best,
         }
-    }
-    std.debug.assert(!quoted or pattern.len > 0);
-    return false;
+    else blk: {
+        // The fields the options named, without those the constructor added (OrigionalOptions).
+        var named_buffer: [64]u8 = undefined;
+        const named = latin1_of(rt, fields[field.named_fields], &named_buffer);
+        var options: Text = .{};
+        for (best.slice()) |letter| {
+            if (holds(named, letter)) options.append_byte(letter);
+        }
+        break :blk temporal_skeleton(options.slice(), named, .of(kind));
+    };
+    if (skeleton.len == 0) return null;
+    const hour_letter: u8 = @intCast(index_at(fields, field.generator_hour));
+    return date_pattern.best_pattern(skeleton.slice(), hour_letter, .{ .calendar = system_of(rt, made) });
+}
+
+//
+// Writes a Temporal value's moment with the fields its type has: a plain type's wall clock in
+// UTC, whatever zone the options name, and a moment in the format's own zone. A TypeError when
+// the options name only fields the type does not have.
+//
+pub fn temporal_string(rt: *Runtime, made: Value, time: f64, kind: TemporalKind) Thrown!Value {
+    std.debug.assert(std.math.isFinite(time));
+    const pattern = temporal_pattern(rt, made, kind) orelse {
+        var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
+        errors.append_text(rt, &message, "Invalid argument for Temporal [object Temporal.");
+        errors.append_text(rt, &message, switch (kind) {
+            .plain_date => "PlainDate]",
+            .plain_date_time => "PlainDateTime]",
+            .plain_time => "PlainTime]",
+            .plain_year_month => "PlainYearMonth]",
+            .plain_month_day => "PlainMonthDay]",
+            .instant, .zoned_date_time => "Instant]",
+        });
+        return errors.throw_built(rt, .type_error, &message);
+    };
+    const zone = switch (kind) {
+        .instant, .zoned_date_time => zone_of(rt, made),
+        else => time_zone.utc(),
+    };
+    var output: date_format.Output = undefined;
+    date_format.format(&output, pattern.slice(), time, zone, system_of(rt, made));
+    return string.string_from_wtf8(rt, output.slice());
 }
 
 //

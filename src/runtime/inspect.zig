@@ -21,6 +21,7 @@ const object_layout = @import("object-layout.zig");
 const proxy = @import("proxy.zig");
 const property_table = @import("property-table.zig");
 const runtime_state = @import("runtime-state.zig");
+const stack_limit = @import("stack-limit.zig");
 const string = @import("string.zig");
 const symbol = @import("symbol.zig");
 const symbol_builtins = @import("builtins/symbol.zig");
@@ -775,6 +776,78 @@ pub const Frame = struct {
 };
 
 //
+// The entries of an object being formatted. Each is written straight into the output, on a line
+// of its own, which is how an object that doesn't fit on one line prints. An object that does fit
+// is short, so reduce_to_single_string writes it again on one line. That way the text of a value
+// nested deeply is never copied from level to level.
+//
+pub const Entries = struct {
+    //
+    // The output.
+    //
+    text: *Text,
+
+    //
+    // Where the base text starts in the output.
+    //
+    base_start: usize,
+
+    //
+    // Where the opening brace starts, after the base text and its space.
+    //
+    brace_start: usize,
+
+    //
+    // Where the entries start, after the opening brace.
+    //
+    start: usize,
+
+    //
+    // The columns the object is indented by.
+    //
+    indentation: u64,
+
+    //
+    // Where each entry starts and ends in the output.
+    //
+    spans: std.ArrayList(struct { start: usize, end: usize }) = .empty,
+
+    //
+    // The number of entries.
+    //
+    pub fn count(self: *const Entries) usize {
+        return self.spans.items.len;
+    }
+
+    //
+    // The text of an entry.
+    //
+    pub fn entry_at(self: *const Entries, position: usize) []const u8 {
+        const span = self.spans.items[position];
+        return self.text.items[span.start..span.end];
+    }
+
+    //
+    // The base text in front of the opening brace, without the space between them.
+    //
+    pub fn base(self: *const Entries) []const u8 {
+        return self.text.items[self.base_start..@max(self.base_start, self.brace_start -| 1)];
+    }
+
+    //
+    // Moves the brace and the entries on after text was inserted in front of the base text.
+    //
+    pub fn move_by(self: *Entries, length: usize) void {
+        self.brace_start += length;
+        self.start += length;
+        for (self.spans.items) |*span| {
+            span.start += length;
+            span.end += length;
+        }
+    }
+};
+
+//
 // formatRaw: formats an object's own entries inside its braces, or a short form when it has
 // none or is deeper than the depth limit.
 //
@@ -816,61 +889,117 @@ pub fn format_raw(rt: *Runtime, context: *Context, text: *Text, value: Value, re
         out_of_memory(rt);
     };
     context.current_depth = level;
-    var entries: std.ArrayList(Text) = .empty;
-    defer __format_raw_free(rt, &entries);
-    try format_entries(rt, context, &entries, value, class, level);
-    for (object.keys_of(keys)) |key| {
-        var entry: Text = .empty;
-        try format_property(rt, context, &entry, value, key, level, .object_entries);
-        __append_entry(rt, &entries, entry);
+    const indentation = context.indentation;
+    const start = text.items.len;
+    __append_base(rt, text, &frame);
+    var entries: Entries = .{
+        .text = text,
+        .base_start = start,
+        .brace_start = text.items.len - frame.open.items.len,
+        .start = text.items.len,
+        .indentation = indentation,
+    };
+    defer entries.spans.deinit(gpa);
+    __format_raw_children(rt, context, &entries, value, class, object.keys_of(keys), level) catch {
+        if (!is_stack_overflow(rt, rt.pending_exception)) {
+            return error.Thrown;
+        }
+        // handleMaxCallStackSize.
+        rt.pending_exception = value_module.undefined_value;
+        _ = context.seen.pop();
+        context.indentation = indentation;
+        text.shrinkRetainingCapacity(start);
+        var prefix: Text = .empty;
+        defer prefix.deinit(gpa);
+        __append_prefix(rt, &prefix, constructor, tag, runtime_state.label("Object"), null);
+        append_bytes(rt, text, "[");
+        append_bytes(rt, text, prefix.items[0 .. prefix.items.len - 1]);
+        append_bytes(rt, text, ": Inspection interrupted prematurely. Maximum call stack size exceeded.]");
+        return;
+    };
+    keys.count = 0;
+    _ = context.seen.pop();
+    for (context.circular.items, 0..) |known, position| {
+        if (known == value) {
+            var reference: Text = .empty;
+            defer reference.deinit(gpa);
+            append_bytes(rt, &reference, "<ref *");
+            append_integer(rt, &reference, position + 1);
+            append_bytes(rt, &reference, "> ");
+            text.insertSlice(gpa, start, reference.items) catch {
+                out_of_memory(rt);
+            };
+            entries.move_by(reference.items.len);
+        }
+    }
+    try reduce_to_single_string(rt, context, &entries, &frame, level, value);
+}
+
+//
+// The entries of an object: what its class adds, then its keys. The values inside it go through
+// format_raw again, so a value nested too deeply runs out of stack here.
+//
+fn __format_raw_children(
+    rt: *Runtime,
+    context: *Context,
+    entries: *Entries,
+    value: Value,
+    class: ObjectClass,
+    keys: []const Value,
+    level: u64,
+) Thrown!void {
+    try stack_limit.check_stack(rt);
+    try format_entries(rt, context, entries, value, class, level);
+    for (keys) |key| {
+        const entry = begin_entry(rt, entries);
+        try format_property(rt, context, entry, value, key, level, .object_entries);
+        end_entry(entries);
     }
     if (class == .@"error") {
         // formatError pushes its extra keys after the enumerable ones.
         var extra: [4]Value = undefined;
         const count = try error_extra_keys(rt, value, &extra);
         for (extra[0..count]) |key| {
-            var entry: Text = .empty;
-            try format_property(rt, context, &entry, value, key, level, .object_entries);
-            __append_entry(rt, &entries, entry);
+            const entry = begin_entry(rt, entries);
+            try format_property(rt, context, entry, value, key, level, .object_entries);
+            end_entry(entries);
         }
     }
-    keys.count = 0;
-    _ = context.seen.pop();
-    for (context.circular.items, 0..) |known, position| {
-        if (known == value) {
-            var reference: Text = .empty;
-            append_bytes(rt, &reference, "<ref *");
-            append_integer(rt, &reference, position + 1);
-            append_bytes(rt, &reference, ">");
-            if (frame.base.items.len > 0) {
-                append_bytes(rt, &reference, " ");
-                append_bytes(rt, &reference, frame.base.items);
-            }
-            frame.base.deinit(gpa);
-            frame.base = reference;
-        }
-    }
-    try reduce_to_single_string(rt, context, text, &entries, &frame, level, value);
 }
 
 //
-// Frees the entries of format_raw.
+// Node's isStackOverflowError: whether a thrown value is the RangeError of a stack overflow.
 //
-pub fn __format_raw_free(rt: *Runtime, entries: *std.ArrayList(Text)) void {
-    const gpa = runtime_state.system_allocator(rt);
-    for (entries.items) |*entry| {
-        entry.deinit(gpa);
+fn is_stack_overflow(rt: *Runtime, thrown: Value) bool {
+    if (!object_layout.is_class(thrown, .@"error")) {
+        return false;
     }
-    entries.deinit(gpa);
+    const message = __data_property(rt, thrown, define.key_of(rt, "message"));
+    return value_module.is_string(message) and string.equals_latin1(rt, message, "Maximum call stack size exceeded");
 }
 
 //
-// Adds a formatted entry to the list of entries.
+// Starts an entry on a line of its own in the output. Returns the output, for the caller to
+// append the entry to before end_entry.
 //
-pub fn __append_entry(rt: *Runtime, entries: *std.ArrayList(Text), entry: Text) void {
-    entries.append(runtime_state.system_allocator(rt), entry) catch {
+pub fn begin_entry(rt: *Runtime, entries: *Entries) *Text {
+    if (entries.spans.items.len > 0) {
+        append_bytes(rt, entries.text, ",");
+    }
+    append_bytes(rt, entries.text, "\n");
+    append_repeated(rt, entries.text, ' ', entries.indentation + 2);
+    const start = entries.text.items.len;
+    entries.spans.append(runtime_state.system_allocator(rt), .{ .start = start, .end = start }) catch {
         out_of_memory(rt);
     };
+    return entries.text;
+}
+
+//
+// Ends the entry begin_entry started last, at the end of the output.
+//
+pub fn end_entry(entries: *Entries) void {
+    entries.spans.items[entries.spans.items.len - 1].end = entries.text.items.len;
 }
 
 //
@@ -1256,7 +1385,7 @@ pub fn error_extra_keys(rt: *Runtime, value: Value, out: *[4]Value) Thrown!usize
     return count;
 }
 
-pub fn format_entries(rt: *Runtime, context: *Context, entries: *std.ArrayList(Text), value: Value, class: ObjectClass, level: u64) Thrown!void {
+pub fn format_entries(rt: *Runtime, context: *Context, entries: *Entries, value: Value, class: ObjectClass, level: u64) Thrown!void {
     switch (class) {
         .array, .arguments => {
             return format_array_items(rt, context, entries, value, level);
@@ -1286,24 +1415,24 @@ pub fn format_entries(rt: *Runtime, context: *Context, entries: *std.ArrayList(T
             try __append_hidden_entry(rt, context, entries, runtime_state.label("buffer"), view.buffer, level);
         },
         .weak_map, .weak_set => {
-            var entry: Text = .empty;
-            append_bytes(rt, &entry, "<items unknown>");
-            __append_entry(rt, entries, entry);
+            const entry = begin_entry(rt, entries);
+            append_bytes(rt, entry, "<items unknown>");
+            end_entry(entries);
         },
         .promise => {
             const promise = object_layout.layout_of(object_layout.PromiseObject, value);
-            var entry: Text = .empty;
+            const entry = begin_entry(rt, entries);
             if (promise.state == object_layout.promise_state.pending) {
-                append_bytes(rt, &entry, "<pending>");
+                append_bytes(rt, entry, "<pending>");
             } else {
                 if (promise.state == object_layout.promise_state.rejected) {
-                    append_bytes(rt, &entry, "<rejected> ");
+                    append_bytes(rt, entry, "<rejected> ");
                 }
                 context.indentation += 2;
                 defer context.indentation -= 2;
-                try format_value(rt, context, &entry, promise.result, level);
+                try format_value(rt, context, entry, promise.result, level);
             }
-            __append_entry(rt, entries, entry);
+            end_entry(entries);
         },
         else => {},
     }
@@ -1312,7 +1441,7 @@ pub fn format_entries(rt: *Runtime, context: *Context, entries: *std.ArrayList(T
 //
 // formatArray: up to 100 items, runs of holes as `<n empty items>`, then `... n more items`.
 //
-pub fn format_array_items(rt: *Runtime, context: *Context, entries: *std.ArrayList(Text), value: Value, level: u64) Thrown!void {
+pub fn format_array_items(rt: *Runtime, context: *Context, entries: *Entries, value: Value, level: u64) Thrown!void {
     var length: u64 = 0;
     if (object_layout.class_of(value) == .array) {
         length = array.length_of(value);
@@ -1320,7 +1449,7 @@ pub fn format_array_items(rt: *Runtime, context: *Context, entries: *std.ArrayLi
         length = @intFromFloat(try conversions.length_of_array_like(rt, value));
     }
     var index: u64 = 0;
-    while (index < length and entries.items.len < array_items_max) {
+    while (index < length and entries.count() < array_items_max) {
         const key = object.key_from_number(rt, @floatFromInt(index));
         var descriptor: object.PropertyDescriptor = .{};
         if (!try object.get_own_property(rt, value, key, &descriptor)) {
@@ -1332,21 +1461,21 @@ pub fn format_array_items(rt: *Runtime, context: *Context, entries: *std.ArrayLi
                 }
                 holes += 1;
             }
-            var entry: Text = .empty;
-            append_bytes(rt, &entry, "<");
-            append_integer(rt, &entry, holes);
-            append_bytes(rt, &entry, " empty item");
+            const entry = begin_entry(rt, entries);
+            append_bytes(rt, entry, "<");
+            append_integer(rt, entry, holes);
+            append_bytes(rt, entry, " empty item");
             if (holes > 1) {
-                append_bytes(rt, &entry, "s");
+                append_bytes(rt, entry, "s");
             }
-            append_bytes(rt, &entry, ">");
-            __append_entry(rt, entries, entry);
+            append_bytes(rt, entry, ">");
+            end_entry(entries);
             index += holes;
             continue;
         }
-        var entry: Text = .empty;
-        try format_property(rt, context, &entry, value, key, level, .array_entries);
-        __append_entry(rt, entries, entry);
+        const entry = begin_entry(rt, entries);
+        try format_property(rt, context, entry, value, key, level, .array_entries);
+        end_entry(entries);
         index += 1;
     }
     if (index < length) {
@@ -1358,14 +1487,14 @@ pub fn format_array_items(rt: *Runtime, context: *Context, entries: *std.ArrayLi
 // formatTypedArray: up to 100 elements as numbers (-0 as `-0`) or BigInts with `n`, then
 // `... n more items`.
 //
-pub fn format_typed_array_items(rt: *Runtime, entries: *std.ArrayList(Text), value: Value) void {
+pub fn format_typed_array_items(rt: *Runtime, entries: *Entries, value: Value) void {
     const typed_array = typed_array_object.typed_array_of(value);
     const length = typed_array_object.length_of(typed_array);
     const shown = @min(length, array_items_max);
     for (0..shown) |index| {
-        var entry: Text = .empty;
-        append_primitive_text(rt, &entry, typed_array_object.get_element(rt, typed_array, @floatFromInt(index)));
-        __append_entry(rt, entries, entry);
+        const entry = begin_entry(rt, entries);
+        append_primitive_text(rt, entry, typed_array_object.get_element(rt, typed_array, @floatFromInt(index)));
+        end_entry(entries);
     }
     if (shown < length) {
         __append_more_items(rt, entries, length - shown);
@@ -1376,67 +1505,64 @@ pub fn format_typed_array_items(rt: *Runtime, entries: *std.ArrayList(Text), val
 // formatArrayBuffer: `[Uint8Contents]: <00 01 ...>` with at most 100 bytes and then
 // `... n more bytes`, or `(detached)`.
 //
-pub fn format_array_buffer_contents(rt: *Runtime, entries: *std.ArrayList(Text), value: Value) void {
+pub fn format_array_buffer_contents(rt: *Runtime, entries: *Entries, value: Value) void {
     const buffer = typed_array_buffer.buffer_of(value);
-    var entry: Text = .empty;
+    const entry = begin_entry(rt, entries);
     if (typed_array_buffer.is_detached(buffer)) {
-        append_bytes(rt, &entry, "(detached)");
-        __append_entry(rt, entries, entry);
+        append_bytes(rt, entry, "(detached)");
+        end_entry(entries);
         return;
     }
     const bytes = typed_array_buffer.bytes_of(buffer);
     const shown = @min(bytes.len, array_items_max);
-    append_bytes(rt, &entry, "[Uint8Contents]: <");
+    append_bytes(rt, entry, "[Uint8Contents]: <");
     for (bytes[0..shown], 0..) |byte, index| {
         if (index > 0) {
-            append_bytes(rt, &entry, " ");
+            append_bytes(rt, entry, " ");
         }
         const digits = "0123456789abcdef";
-        append_bytes(rt, &entry, &.{ digits[byte >> 4], digits[byte & 15] });
+        append_bytes(rt, entry, &.{ digits[byte >> 4], digits[byte & 15] });
     }
     if (shown < bytes.len) {
         const remaining = bytes.len - shown;
-        append_bytes(rt, &entry, " ... ");
-        append_integer(rt, &entry, remaining);
-        append_bytes(rt, &entry, " more byte");
+        append_bytes(rt, entry, " ... ");
+        append_integer(rt, entry, remaining);
+        append_bytes(rt, entry, " more byte");
         if (remaining > 1) {
-            append_bytes(rt, &entry, "s");
+            append_bytes(rt, entry, "s");
         }
     }
-    append_bytes(rt, &entry, ">");
-    __append_entry(rt, entries, entry);
+    append_bytes(rt, entry, ">");
+    end_entry(entries);
 }
 
 //
 // Appends a `[name]: value` entry for a property node shows through a getter (byteLength,
 // byteOffset, buffer).
 //
-pub fn __append_hidden_entry(rt: *Runtime, context: *Context, entries: *std.ArrayList(Text), name: []const u8, child: Value, level: u64) Thrown!void {
-    var entry: Text = .empty;
-    append_bytes(rt, &entry, "[");
-    append_bytes(rt, &entry, name);
-    append_bytes(rt, &entry, "]: ");
+pub fn __append_hidden_entry(rt: *Runtime, context: *Context, entries: *Entries, name: []const u8, child: Value, level: u64) Thrown!void {
+    const entry = begin_entry(rt, entries);
+    append_bytes(rt, entry, "[");
+    append_bytes(rt, entry, name);
+    append_bytes(rt, entry, "]: ");
     context.indentation += 2;
     defer context.indentation -= 2;
-    format_value(rt, context, &entry, child, level) catch |failure| {
-        entry.deinit(runtime_state.system_allocator(rt));
-        return failure;
-    };
-    __append_entry(rt, entries, entry);
+    try format_value(rt, context, entry, child, level);
+    end_entry(entries);
 }
 
 //
 // Appends the `... n more item(s)` entry that ends a list cut at 100 items.
 //
-pub fn __append_more_items(rt: *Runtime, entries: *std.ArrayList(Text), remaining: u64) void {
-    var entry: Text = .empty;
-    append_bytes(rt, &entry, "... ");
-    append_integer(rt, &entry, remaining);
-    append_bytes(rt, &entry, " more item");
+pub fn __append_more_items(rt: *Runtime, entries: *Entries, remaining: u64) void {
+    const entry = begin_entry(rt, entries);
+    append_bytes(rt, entry, "... ");
+    append_integer(rt, entry, remaining);
+    append_bytes(rt, entry, " more item");
     if (remaining > 1) {
-        append_bytes(rt, &entry, "s");
+        append_bytes(rt, entry, "s");
     }
-    __append_entry(rt, entries, entry);
+    end_entry(entries);
 }
 
 //
@@ -1449,7 +1575,7 @@ pub fn collection_size_of(value: Value) u64 {
 //
 // formatMap and formatSet: `key => value` or the value, for each live entry in order.
 //
-pub fn format_collection(rt: *Runtime, context: *Context, entries: *std.ArrayList(Text), value: Value, class: ObjectClass, level: u64) Thrown!void {
+pub fn format_collection(rt: *Runtime, context: *Context, entries: *Entries, value: Value, class: ObjectClass, level: u64) Thrown!void {
     const collection = object_layout.layout_of(object_layout.CollectionObject, value);
     context.indentation += 2;
     defer context.indentation -= 2;
@@ -1466,13 +1592,13 @@ pub fn format_collection(rt: *Runtime, context: *Context, entries: *std.ArrayLis
             return;
         }
         shown += 1;
-        var entry: Text = .empty;
-        try format_value(rt, context, &entry, pair[0], level);
+        const entry = begin_entry(rt, entries);
+        try format_value(rt, context, entry, pair[0], level);
         if (class == .map) {
-            append_bytes(rt, &entry, " => ");
-            try format_value(rt, context, &entry, pair[1], level);
+            append_bytes(rt, entry, " => ");
+            try format_value(rt, context, entry, pair[1], level);
         }
-        __append_entry(rt, entries, entry);
+        end_entry(entries);
     }
 }
 
@@ -1493,7 +1619,7 @@ pub fn __iterator_brace(value: Value, class: ObjectClass) []const u8 {
 // formatIterator: the entries a Map or Set iterator has left, without consuming them. An entries
 // iterator prints each as `[ key, value ]`; at most 100 are shown.
 //
-pub fn format_collection_iterator(rt: *Runtime, context: *Context, entries: *std.ArrayList(Text), value: Value, class: ObjectClass, level: u64) Thrown!void {
+pub fn format_collection_iterator(rt: *Runtime, context: *Context, entries: *Entries, value: Value, class: ObjectClass, level: u64) Thrown!void {
     const iterator = object_layout.layout_of(collections.CollectionIteratorObject, value);
     if (iterator.collection == value_module.undefined_value) {
         return;
@@ -1522,19 +1648,19 @@ pub fn format_collection_iterator(rt: *Runtime, context: *Context, entries: *std
         }
         shown += 1;
         const second = if (class == .set_iterator) pair[0] else pair[1];
-        var entry: Text = .empty;
+        const entry = begin_entry(rt, entries);
         if (iterator.kind == object_layout.iteration_kind.entries) {
-            append_bytes(rt, &entry, "[ ");
-            try format_value(rt, context, &entry, pair[0], level);
-            append_bytes(rt, &entry, ", ");
-            try format_value(rt, context, &entry, second, level);
-            append_bytes(rt, &entry, " ]");
+            append_bytes(rt, entry, "[ ");
+            try format_value(rt, context, entry, pair[0], level);
+            append_bytes(rt, entry, ", ");
+            try format_value(rt, context, entry, second, level);
+            append_bytes(rt, entry, " ]");
         } else if (iterator.kind == object_layout.iteration_kind.keys) {
-            try format_value(rt, context, &entry, pair[0], level);
+            try format_value(rt, context, entry, pair[0], level);
         } else {
-            try format_value(rt, context, &entry, second, level);
+            try format_value(rt, context, entry, second, level);
         }
-        __append_entry(rt, entries, entry);
+        end_entry(entries);
     }
 }
 
@@ -1546,30 +1672,33 @@ pub fn format_collection_iterator(rt: *Runtime, context: *Context, entries: *std
 pub fn format_property(rt: *Runtime, context: *Context, entry: *Text, value: Value, key: Value, level: u64, extras: ExtrasKind) Thrown!void {
     var descriptor: object.PropertyDescriptor = .{};
     _ = try object.get_own_property(rt, value, key, &descriptor);
-    var body: Text = .empty;
-    defer body.deinit(runtime_state.system_allocator(rt));
+    if (extras != .array_entries) {
+        append_property_key(rt, entry, key, descriptor.fields & object.descriptor_field.enumerable != 0);
+        append_bytes(rt, entry, ": ");
+    }
     if (object.is_accessor_descriptor(&descriptor)) {
         const has_getter = descriptor.getter != value_module.undefined_value;
         const has_setter = descriptor.setter != value_module.undefined_value;
         if (has_getter and has_setter) {
-            append_bytes(rt, &body, "[Getter/Setter]");
+            append_bytes(rt, entry, "[Getter/Setter]");
         } else if (has_getter) {
-            append_bytes(rt, &body, "[Getter]");
+            append_bytes(rt, entry, "[Getter]");
         } else if (has_setter) {
-            append_bytes(rt, &body, "[Setter]");
+            append_bytes(rt, entry, "[Setter]");
         } else {
-            append_bytes(rt, &body, runtime_state.label("undefined"));
+            append_bytes(rt, entry, runtime_state.label("undefined"));
         }
-    } else {
-        context.indentation += 2;
-        defer context.indentation -= 2;
-        try format_value(rt, context, &body, descriptor.value, level);
-    }
-    if (extras == .array_entries) {
-        append_bytes(rt, entry, body.items);
         return;
     }
-    const enumerable = descriptor.fields & object.descriptor_field.enumerable != 0;
+    context.indentation += 2;
+    defer context.indentation -= 2;
+    try format_value(rt, context, entry, descriptor.value, level);
+}
+
+//
+// Appends a property's key as formatProperty writes it.
+//
+pub fn append_property_key(rt: *Runtime, entry: *Text, key: Value, enumerable: bool) void {
     if (value_module.is_symbol(key)) {
         // Node 26 writes an enumerable symbol key as it is, `Symbol(name): value`, and a hidden
         // one in brackets, as it writes a hidden string key.
@@ -1580,22 +1709,20 @@ pub fn format_property(rt: *Runtime, context: *Context, entry: *Text, value: Val
         if (!enumerable) {
             append_bytes(rt, entry, "]");
         }
-    } else {
-        const name = object.key_to_value(rt, key);
-        if (string.equals_latin1(rt, name, "__proto__")) {
-            append_bytes(rt, entry, "['__proto__']");
-        } else if (!enumerable) {
-            append_bytes(rt, entry, "[");
-            append_string_units(rt, entry, name);
-            append_bytes(rt, entry, "]");
-        } else if (is_plain_key(rt, name)) {
-            append_string_units(rt, entry, name);
-        } else {
-            append_quoted(rt, entry, name);
-        }
+        return;
     }
-    append_bytes(rt, entry, ": ");
-    append_bytes(rt, entry, body.items);
+    const name = object.key_to_value(rt, key);
+    if (string.equals_latin1(rt, name, "__proto__")) {
+        append_bytes(rt, entry, "['__proto__']");
+    } else if (!enumerable) {
+        append_bytes(rt, entry, "[");
+        append_string_units(rt, entry, name);
+        append_bytes(rt, entry, "]");
+    } else if (is_plain_key(rt, name)) {
+        append_string_units(rt, entry, name);
+    } else {
+        append_quoted(rt, entry, name);
+    }
 }
 
 //
@@ -1603,41 +1730,34 @@ pub fn format_property(rt: *Runtime, context: *Context, entry: *Text, value: Val
 // shallow and the line fits in the break length; else one entry per line, indented. Arrays of
 // more than six short items are grouped in columns first.
 //
-pub fn reduce_to_single_string(rt: *Runtime, context: *Context, text: *Text, entries: *std.ArrayList(Text), frame: *const Frame, level: u64, value: Value) Thrown!void {
-    const entry_count = entries.items.len;
+// The entries are in the output already, each on its line.
+//
+pub fn reduce_to_single_string(rt: *Runtime, context: *Context, entries: *Entries, frame: *const Frame, level: u64, value: Value) Thrown!void {
+    const text = entries.text;
+    const entry_count = entries.count();
     if (frame.extras == .array_entries and entry_count > 6) {
         try group_array_elements(rt, context, entries, value);
     }
-    if (context.current_depth - level < compact_levels and entry_count == entries.items.len) {
-        const start = entries.items.len + context.indentation + text_length(frame.open.items) + text_length(frame.base.items) + 10;
-        if (is_below_break_length(entries.items, start, frame.base.items)) {
-            var joined_has_break = false;
-            for (entries.items) |entry| {
-                joined_has_break = joined_has_break or std.mem.indexOfScalar(u8, entry.items, '\n') != null;
-            }
-            if (!joined_has_break) {
-                __append_base(rt, text, frame);
-                append_bytes(rt, text, " ");
-                for (entries.items, 0..) |entry, position| {
-                    if (position > 0) {
-                        append_bytes(rt, text, ", ");
-                    }
-                    append_bytes(rt, text, entry.items);
+    if (context.current_depth - level < compact_levels and entry_count == entries.count()) {
+        const start = entry_count + context.indentation + text_length(frame.open.items) + text_length(entries.base()) + 10;
+        if (is_below_break_length(entries, start)) {
+            var joined: Text = .empty;
+            defer joined.deinit(runtime_state.system_allocator(rt));
+            for (0..entry_count) |position| {
+                if (position > 0) {
+                    append_bytes(rt, &joined, ", ");
                 }
+                append_bytes(rt, &joined, entries.entry_at(position));
+            }
+            if (std.mem.indexOfScalar(u8, joined.items, '\n') == null) {
+                text.shrinkRetainingCapacity(entries.start);
+                append_bytes(rt, text, " ");
+                append_bytes(rt, text, joined.items);
                 append_bytes(rt, text, " ");
                 append_bytes(rt, text, &.{frame.close});
                 return;
             }
         }
-    }
-    __append_base(rt, text, frame);
-    for (entries.items, 0..) |entry, position| {
-        if (position > 0) {
-            append_bytes(rt, text, ",");
-        }
-        append_bytes(rt, text, "\n");
-        append_repeated(rt, text, ' ', context.indentation + 2);
-        append_bytes(rt, text, entry.items);
     }
     append_bytes(rt, text, "\n");
     append_repeated(rt, text, ' ', context.indentation);
@@ -1659,36 +1779,52 @@ pub fn __append_base(rt: *Runtime, text: *Text, frame: *const Frame) void {
 // isBelowBreakLength: whether the entries, their separators and `start` fit in the break length
 // and the base has no line break.
 //
-pub fn is_below_break_length(entries: []const Text, start: u64, base: []const u8) bool {
-    var total = entries.len + start;
-    if (total + entries.len > break_length) {
+pub fn is_below_break_length(entries: *const Entries, start: u64) bool {
+    var total = entries.count() + start;
+    if (total + entries.count() > break_length) {
         return false;
     }
-    for (entries) |entry| {
-        total += text_length(entry.items);
+    for (0..entries.count()) |position| {
+        const entry = entries.entry_at(position);
+        if (is_past_break_length(entry)) {
+            return false;
+        }
+        total += text_length(entry);
         if (total > break_length) {
             return false;
         }
     }
-    return std.mem.indexOfScalar(u8, base, '\n') == null;
+    return std.mem.indexOfScalar(u8, entries.base(), '\n') == null;
+}
+
+//
+// Whether a text has so many bytes that it must be longer than the break length, without reading
+// it: a UTF-16 code unit takes at most three bytes in WTF-8.
+//
+pub fn is_past_break_length(bytes: []const u8) bool {
+    return bytes.len > break_length * 3;
 }
 
 //
 // groupArrayElements: lays short array items out in aligned columns (numbers padded on the
 // left, others on the right), several per entry, as Node does for arrays of more than six.
 //
-pub fn group_array_elements(rt: *Runtime, context: *Context, entries: *std.ArrayList(Text), value: Value) Thrown!void {
+pub fn group_array_elements(rt: *Runtime, context: *Context, entries: *Entries, value: Value) Thrown!void {
     const gpa = runtime_state.system_allocator(rt);
-    var output_length = entries.items.len;
-    const has_more = output_length > 0 and std.mem.startsWith(u8, entries.items[output_length - 1].items, "... ") and output_length > array_items_max;
+    var output_length = entries.count();
+    const has_more = output_length > 0 and std.mem.startsWith(u8, entries.entry_at(output_length - 1), "... ") and output_length > array_items_max;
     if (has_more) {
         output_length -= 1;
     }
     const separator_space: u64 = 2;
     var total_length: u64 = 0;
     var max_length: u64 = 0;
-    for (entries.items[0..output_length]) |entry| {
-        const length = text_length(entry.items);
+    for (0..output_length) |position| {
+        const entry = entries.entry_at(position);
+        if (is_past_break_length(entry)) {
+            return;
+        }
+        const length = text_length(entry);
         total_length += length + separator_space;
         max_length = @max(max_length, length);
     }
@@ -1698,7 +1834,7 @@ pub fn group_array_elements(rt: *Runtime, context: *Context, entries: *std.Array
     if (!fits or !(ratio > 5 or max_length <= 6)) {
         return;
     }
-    const average = @as(f64, @floatFromInt(total_length)) / @as(f64, @floatFromInt(entries.items.len));
+    const average = @as(f64, @floatFromInt(total_length)) / @as(f64, @floatFromInt(entries.count()));
     const average_bias = @sqrt(@as(f64, @floatFromInt(actual_max)) - average);
     const biased_max = @max(@as(f64, @floatFromInt(actual_max)) - 3 - average_bias, 1);
     const square = @round(@sqrt(2.5 * biased_max * @as(f64, @floatFromInt(output_length))) / biased_max);
@@ -1713,18 +1849,24 @@ pub fn group_array_elements(rt: *Runtime, context: *Context, entries: *std.Array
     for (0..columns) |column| {
         var position = column;
         while (position < output_length) : (position += columns) {
-            line_lengths[column] = @max(line_lengths[column], text_length(entries.items[position].items));
+            line_lengths[column] = @max(line_lengths[column], text_length(entries.entry_at(position)));
         }
         line_lengths[column] += separator_space;
     }
-    const pad_start = try __group_array_elements_numeric(rt, value, entries.items.len);
+    const pad_start = try __group_array_elements_numeric(rt, value, entries.count());
     var grouped: std.ArrayList(Text) = .empty;
+    defer {
+        for (grouped.items) |*line| {
+            line.deinit(gpa);
+        }
+        grouped.deinit(gpa);
+    }
     var row: u64 = 0;
     while (row < output_length) : (row += columns) {
         const end = @min(row + columns, output_length);
         var line: Text = .empty;
         for (row..end) |position| {
-            const entry = entries.items[position].items;
+            const entry = entries.entry_at(position);
             var width = line_lengths[position - row];
             var piece_length = text_length(entry) + 2;
             if (position == end - 1) {
@@ -1751,13 +1893,18 @@ pub fn group_array_elements(rt: *Runtime, context: *Context, entries: *std.Array
         };
     }
     if (has_more) {
-        grouped.append(gpa, entries.items[output_length]) catch {
+        var line: Text = .empty;
+        append_bytes(rt, &line, entries.entry_at(output_length));
+        grouped.append(gpa, line) catch {
             out_of_memory(rt);
         };
-        entries.items.len -= 1;
     }
-    __format_raw_free(rt, entries);
-    entries.* = grouped;
+    entries.text.shrinkRetainingCapacity(entries.start);
+    entries.spans.clearRetainingCapacity();
+    for (grouped.items) |line| {
+        append_bytes(rt, begin_entry(rt, entries), line.items);
+        end_entry(entries);
+    }
 }
 
 //

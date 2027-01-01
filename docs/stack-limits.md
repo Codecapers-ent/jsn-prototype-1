@@ -90,7 +90,7 @@ The backends don't check the depth. What they do is make sure an overflow they d
 
 ## What isn't covered
 
-Only the paths above check the stack. Other runtime code that recurses without calling JavaScript, such as `inspect` printing a nested value, has no check of its own. If native code ever runs past the guard page, the process ends with the operating system's stack overflow fault, not a `RangeError`.
+Only the paths above check the stack, and `inspect`, which checks it at each object it prints. Where the stack runs out, `inspect` writes `[Object: Inspection interrupted prematurely. Maximum call stack size exceeded.]` in place of that object, as node does, and goes on with the values beside it. Other runtime code that recurses without calling JavaScript has no check of its own. If native code ever runs past the guard page, the process ends with the operating system's stack overflow fault, not a `RangeError`.
 
 ## Changing it
 

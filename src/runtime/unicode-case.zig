@@ -145,6 +145,37 @@ pub fn canonicalize(code_point: u21, unicode: bool) u21 {
     return mapped.points[0];
 }
 
+//
+// The code points whose Canonicalize is `folded`, other than itself: the inverse of the mapping
+// tables, which a class under the i flag looks for. At most eight code points share one.
+//
+pub const Variants = struct {
+    points: [8]u21 = undefined,
+    count: usize = 0,
+
+    pub fn slice(variants: *const Variants) []const u21 {
+        return variants.points[0..variants.count];
+    }
+};
+
+pub fn variants_of(folded: u21, unicode: bool) Variants {
+    const ranges: []const MapRange = if (unicode) &tables.fold_ranges else &tables.upper_ranges;
+    var variants: Variants = .{};
+    for (ranges) |range| {
+        const code_point = @as(i32, folded) - range.delta;
+        const offset = code_point - range.first;
+        if (offset < 0 or @rem(offset, range.stride) != 0 or @divExact(offset, range.stride) >= range.count) {
+            continue;
+        }
+        // The tables map some code points that Canonicalize leaves alone.
+        if (code_point != folded and canonicalize(@intCast(code_point), unicode) == folded) {
+            variants.points[variants.count] = @intCast(code_point);
+            variants.count += 1;
+        }
+    }
+    return variants;
+}
+
 fn is_high(unit: u16) bool {
     return unit >= 0xD800 and unit <= 0xDBFF;
 }

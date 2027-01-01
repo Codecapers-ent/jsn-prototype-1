@@ -4671,7 +4671,6 @@
     .{
         .part = "builtins/temporal-instant",
         .needs = .{
-            "builtins/intl-date-format",
             "temporal-math",
         },
         .reads = .{
@@ -4681,7 +4680,6 @@
     .{
         .part = "builtins/temporal-plain-date",
         .needs = .{
-            "builtins/intl-date-format",
             "temporal-math",
         },
         .reads = .{
@@ -4693,7 +4691,6 @@
     .{
         .part = "builtins/temporal-plain-date-time",
         .needs = .{
-            "builtins/intl-date-format",
             "temporal-math",
         },
         .reads = .{
@@ -4711,7 +4708,6 @@
     .{
         .part = "builtins/temporal-plain-time",
         .needs = .{
-            "builtins/intl-date-format",
             "temporal-math",
         },
         .reads = .{
@@ -4722,7 +4718,6 @@
     .{
         .part = "builtins/temporal-plain-year-month",
         .needs = .{
-            "builtins/intl-date-format",
             "temporal-math",
         },
         .reads = .{
@@ -4751,7 +4746,6 @@
     .{
         .part = "builtins/temporal-zoned-date-time",
         .needs = .{
-            "builtins/intl-date-format",
             "temporal-math",
         },
         .reads = .{

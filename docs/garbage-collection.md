@@ -315,7 +315,7 @@ A `WeakMap` value must stay alive while its key does, and must not keep its key 
 Once marking is complete, `clear_weak_containers` removes from each recorded container what is about to be freed:
 
 - **`WeakMap` and `WeakSet`.** An entry whose key died gets the empty value as its key and `undefined` as its value, and the collection's size drops by one. That is the same state a `delete` leaves, so iterating code and the hash index already skip it, and the table drops the entry the next time it compacts.
-- **`WeakRef`.** A target that died is replaced with `undefined`, so `deref()` returns `undefined` from then on.
+- **`WeakRef`.** A target that died is replaced with `undefined`, so `deref()` returns `undefined` from then on. A target lives until the job that made the `WeakRef` or read it ends, because both add it to `rt.kept_objects`, the specification's `AddToKeptObjects`, which is a root. `run_jobs` empties that list when the job queue is empty, as V8 does.
 - **`FinalizationRegistry`.** `clear_registry` walks the registrations, each three words: the target, the held value and the unregister token. For each target that died it queues a cleanup job on the runtime's job queue with the cleanup callback and the held value, and drops the registration. A live registration whose token died keeps the empty value as its token, so `unregister` can no longer match it. The registrations left are moved together, and the words after them are set to `undefined`.
 
 Then the list of weak containers is freed. `weak_containers` is the one variable of the runtime outside the `Runtime` struct: a `threadlocal` in `gc.zig`. The runtime image is built single-threaded, so in an executable it is one ordinary variable in the image's writable data. The unit tests run on the host, where each test thread gets its own.
@@ -326,7 +326,6 @@ The sweep may not allocate, but a cleanup job must call `cleanup(heldValue)`, an
 
 ### Differences from the specification
 
-- The runtime keeps no list of kept objects, the specification's `AddToKeptObjects`, which keeps a `WeakRef`'s target alive until the current job ends. A target the running code still holds in a register or on its stack stays alive through the conservative scan. A target it no longer holds can be cleared within the same job.
 - Collections run only when allocation passes the threshold, so a program cannot predict when a `WeakRef` is cleared or a cleanup callback runs. The specification allows this. The smoke tests print nothing that depends on it.
 - A false pointer on a stack can keep a dead object, and with it its `WeakRef` target or registration, alive for one more collection.
 

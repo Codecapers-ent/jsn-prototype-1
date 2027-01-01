@@ -699,6 +699,8 @@ pub fn builtin_exec(rt: *Runtime, regexp: Value, input: Value) Thrown!Value {
     if (unicode) {
         last_index = pair_start(units, last_index);
     }
+    const first = engine.first_position(&program, units, last_index);
+    last_index = if (unicode) pair_start(units, first) else first;
     while (true) {
         if (last_index > units.len) {
             if (global_or_sticky) {

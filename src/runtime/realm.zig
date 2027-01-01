@@ -156,6 +156,7 @@ pub fn destroy_runtime(rt: *Runtime) u64 {
     rt.join_stack.deinit(gpa);
     rt.rooted_values.deinit(gpa);
     rt.unhandled_rejections.deinit(gpa);
+    rt.kept_objects.deinit(gpa);
     heap.deinit_heap(rt);
     intern.deinit_intern_table(rt);
     coroutine.release_pooled_stacks(rt);
