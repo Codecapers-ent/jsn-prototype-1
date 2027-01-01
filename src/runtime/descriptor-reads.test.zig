@@ -157,6 +157,16 @@ test "a read keeps the event loop going, and an exception its callback throws en
     try testing.expectEqual(test_runtime.number(7), outcome.uncaught);
 }
 
+test "a runtime can be freed while a read waits" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    const pipe = try Pipe.init(host.rt);
+    defer pipe.close_writer();
+    descriptor_reads.start(host.rt, pipe.read, value_module.undefined_value, record);
+    _ = descriptor_reads.poll(host.rt, 0);
+    host.deinit();
+}
+
 test "a descriptor that can't be read gives its error" {
     if (builtin.os.tag == .windows) {
         return check_bad_handle();

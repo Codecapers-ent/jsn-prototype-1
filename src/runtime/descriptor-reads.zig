@@ -44,7 +44,7 @@ pub const DescriptorRead = struct {
 
     //
     // Whether the program waits for the read. A read the program stopped stays in the list on
-    // Windows, where its thread can't be called off, and its bytes go to the next start.
+    // Windows, where its thread goes on, and its bytes go to the next start.
     //
     active: bool,
 
@@ -171,11 +171,12 @@ pub fn poll(rt: *Runtime, wait_milliseconds: i32) event_loop.Outcome {
 }
 
 //
-// Frees every read, when the runtime is freed.
+// Calls off and frees every read, when the runtime is freed.
 //
 pub fn deinit(rt: *Runtime) void {
     const gpa = runtime_state.system_allocator(rt);
     for (rt.descriptor_reads.items) |read| {
+        platform_module.cancel_waiting_read(&rt.platform, &read.waiting);
         gpa.destroy(read);
     }
     rt.descriptor_reads.deinit(gpa);

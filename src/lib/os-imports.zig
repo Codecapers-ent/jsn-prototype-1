@@ -886,6 +886,10 @@ pub const windows_imports = [_]ImportedFunction{
         .name = "CreateThread",
     },
     .{
+        .library = "kernel32.dll",
+        .name = "CancelSynchronousIo",
+    },
+    .{
         .library = "ws2_32.dll",
         .name = "WSASocketW",
     },

@@ -82,7 +82,7 @@ Timers of the same duration wait in one list, in the order they started. The lis
 
 `process.stdin` and `node:tty`'s `ReadStream` read a pipe, a terminal or a file that is not a socket. `start` in `src/runtime/descriptor-reads.zig` adds a read to `rt.descriptor_reads`, and step 1 waits for it (`poll`) and then runs its callback with the bytes, with the ticks and microtasks after it. A read runs its callback once, so a stream that wants more starts another. `stop` takes a read back, and `set_referenced` says whether it keeps the program alive.
 
-The platform waits with `ppoll` on Linux and with `select` on macOS, which libuv uses for terminals too, and reads once something is there (`wait_for_reads` in `platform.zig`). On Windows nothing waits for a console or an anonymous pipe, so a thread makes each read, as libuv's does, and the loop waits for the thread to end. The thread touches only the read's own `WaitingRead`. It can't be called off, so what it reads after `stop` waits for the next `start`.
+The platform waits with `ppoll` on Linux and with `select` on macOS, which libuv uses for terminals too, and reads once something is there (`wait_for_reads` in `platform.zig`). On Windows nothing waits for a console or an anonymous pipe, so a thread makes each read, as libuv's does, and the loop waits for the thread to end. The thread touches only the read's own `WaitingRead`. What it reads after `stop` waits for the next `start`, and it is called off only when the runtime is freed (`cancel_waiting_read`).
 
 ### Files and other work node does on other threads
 

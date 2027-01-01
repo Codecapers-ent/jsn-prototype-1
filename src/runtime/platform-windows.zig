@@ -9114,6 +9114,29 @@ fn read_thread(read: *platform.WaitingRead) callconv(windows_call) u32 {
 }
 
 //
+// The signature of CancelSynchronousIo.
+//
+pub const CancelSynchronousIoFunction = *const fn (u64) callconv(windows_call) i32;
+
+//
+// Calls off the read its thread makes, as platform.cancel_waiting_read describes. A thread that has
+// not begun its read has nothing to cancel yet, so this asks again each millisecond until it ends.
+//
+pub fn cancel_read_thread(imports: [*]const u64, read: *platform.WaitingRead) void {
+    assert(read.thread != 0);
+    const cancel = imported(CancelSynchronousIoFunction, imports, windows_index.CancelSynchronousIo);
+    const wait = imported(WaitForSingleObjectFunction, imports, windows_index.WaitForSingleObject);
+    while (true) {
+        _ = cancel(read.thread);
+        if (wait(read.thread, 1) == 0) {
+            break;
+        }
+    }
+    _ = __file_close_handle(imports, read.thread);
+    read.thread = 0;
+}
+
+//
 // Waits for the threads of `reads`, as platform.wait_for_reads describes. With more than one, it
 // looks at each in turn a millisecond at a time.
 //

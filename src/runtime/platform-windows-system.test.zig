@@ -885,6 +885,19 @@ test "a thread makes a waiting read" {
     fakes.results[index.WaitForSingleObject] = 0;
     platform.wait_for_reads(&host, &.{&read}, 5);
     try testing.expect(read.done and read.thread == 0);
+
+    // A read called off: asked again until its thread has ended.
+    fakes.results[index.CreateThread] = 70;
+    platform.start_waiting_read(&host, 0, &read);
+    fakes.handlers[index.WaitForSingleObject] = struct {
+        fn wait(_: *const fakes.Arguments) u64 {
+            return if (fakes.calls[index.CancelSynchronousIo] < 3) 0x102 else 0;
+        }
+    }.wait;
+    fakes.calls[index.CancelSynchronousIo] = 0;
+    platform.cancel_waiting_read(&host, &read);
+    try testing.expectEqual(3, fakes.calls[index.CancelSynchronousIo]);
+    try testing.expectEqual(0, read.thread);
 }
 
 test "the console" {

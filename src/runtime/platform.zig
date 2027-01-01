@@ -1994,33 +1994,34 @@ pub const windows_index = struct {
     pub const DuplicateHandle: u32 = 81;
     pub const SetNamedPipeHandleState: u32 = 82;
     pub const CreateThread: u32 = 83;
-    pub const WSASocketW: u32 = 84;
-    pub const bind: u32 = 85;
-    pub const listen: u32 = 86;
-    pub const accept: u32 = 87;
-    pub const connect: u32 = 88;
-    pub const setsockopt: u32 = 89;
-    pub const getsockopt: u32 = 90;
-    pub const shutdown: u32 = 91;
-    pub const recv: u32 = 92;
-    pub const send: u32 = 93;
-    pub const getsockname: u32 = 94;
-    pub const getpeername: u32 = 95;
-    pub const WSAPoll: u32 = 96;
-    pub const ioctlsocket: u32 = 97;
-    pub const WSAIoctl: u32 = 98;
-    pub const GetAddrInfoW: u32 = 99;
-    pub const FreeAddrInfoW: u32 = 100;
-    pub const GetNameInfoW: u32 = 101;
-    pub const if_nametoindex: u32 = 102;
-    pub const CreateNamedPipeW: u32 = 103;
-    pub const GetStartupInfoW: u32 = 104;
-    pub const GetGeoInfoW: u32 = 105;
-    pub const RegOpenKeyExW: u32 = 106;
-    pub const RegQueryInfoKeyW: u32 = 107;
-    pub const RegEnumKeyExW: u32 = 108;
-    pub const RegQueryValueExW: u32 = 109;
-    pub const RegCloseKey: u32 = 110;
+    pub const CancelSynchronousIo: u32 = 84;
+    pub const WSASocketW: u32 = 85;
+    pub const bind: u32 = 86;
+    pub const listen: u32 = 87;
+    pub const accept: u32 = 88;
+    pub const connect: u32 = 89;
+    pub const setsockopt: u32 = 90;
+    pub const getsockopt: u32 = 91;
+    pub const shutdown: u32 = 92;
+    pub const recv: u32 = 93;
+    pub const send: u32 = 94;
+    pub const getsockname: u32 = 95;
+    pub const getpeername: u32 = 96;
+    pub const WSAPoll: u32 = 97;
+    pub const ioctlsocket: u32 = 98;
+    pub const WSAIoctl: u32 = 99;
+    pub const GetAddrInfoW: u32 = 100;
+    pub const FreeAddrInfoW: u32 = 101;
+    pub const GetNameInfoW: u32 = 102;
+    pub const if_nametoindex: u32 = 103;
+    pub const CreateNamedPipeW: u32 = 104;
+    pub const GetStartupInfoW: u32 = 105;
+    pub const GetGeoInfoW: u32 = 106;
+    pub const RegOpenKeyExW: u32 = 107;
+    pub const RegQueryInfoKeyW: u32 = 108;
+    pub const RegEnumKeyExW: u32 = 109;
+    pub const RegQueryValueExW: u32 = 110;
+    pub const RegCloseKey: u32 = 111;
 };
 
 //
@@ -2362,6 +2363,10 @@ pub const windows_imports = [_]ImportedFunction{
     .{
         .library = "kernel32.dll",
         .name = "CreateThread",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "CancelSynchronousIo",
     },
     .{
         .library = "ws2_32.dll",
@@ -4711,6 +4716,16 @@ pub fn start_waiting_read(platform: *const Platform, fd: i64, read: *WaitingRead
     read.thread = 0;
     if (platform.os == .windows) {
         platform_windows.start_read_thread(read);
+    }
+}
+
+//
+// Calls off a read that has not finished, so that nothing writes into `read` any more and its
+// memory can be freed. Only Windows makes the read before its bytes have come, on a thread.
+//
+pub fn cancel_waiting_read(platform: *const Platform, read: *WaitingRead) void {
+    if (platform.os == .windows and read.thread != 0) {
+        platform_windows.cancel_read_thread(platform.imports, read);
     }
 }
 
