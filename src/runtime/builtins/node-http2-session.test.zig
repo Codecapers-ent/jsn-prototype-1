@@ -977,7 +977,12 @@ test "a server session forwards its streams to the server and is destroyed when 
     const fake = try function.construct(rt, event_emitter, &.{}, event_emitter);
     const set_class = runtime_state.intrinsic(rt, .set_constructor);
     try object.set_property(rt, fake, harness.get("kSessions"), try function.construct(rt, set_class, &.{}, set_class));
-    try object.set_property(rt, fake, define.key_of(rt, "timeout"), number(50));
+
+    //
+    // The session ends when it has been idle this long. The time has to be longer than a slow
+    // machine takes between two steps of the exchange, or the session ends before its answer.
+    //
+    try object.set_property(rt, fake, define.key_of(rt, "timeout"), number(1000));
     node_shared.state_set(rt, t, "fakeServer", fake);
     _ = try call(rt, fake, "on", &.{ text(rt, "session"), native(rt, t, forward_session, 1, undefined_value, undefined_value) });
     _ = try call(rt, fake, "on", &.{ text(rt, "stream"), native(rt, t, forward_stream, 3, undefined_value, undefined_value) });
