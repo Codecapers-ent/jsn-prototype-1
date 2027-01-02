@@ -37,7 +37,7 @@ Bun's command line is not part of this goal, because its commands are tools, not
 
 The counts, 1,464 in all with 65 behaviour checks among them, are from 27 December 2026. The checklist gives the current ones.
 
-The maintainer postponed `bun:test`, `bun:sqlite`, `bun:jsc`, `Bun.RedisClient`, `Bun.SQL`, `Bun.S3Client`, `Bun.serve`, the sockets, `HTMLRewriter`, `Bun.$`, `Bun.Image` and `Bun.WebView`, which are on the list of [postponed features](future-features.md#postponed-features).
+The maintainer postponed `bun:test`, `bun:sqlite`, `bun:jsc`, `Bun.RedisClient`, `Bun.SQL`, `Bun.S3Client`, `Bun.serve`, the sockets, the hashes, `Bun.password`, `HTMLRewriter`, `Bun.$`, `Bun.Image` and `Bun.WebView`, which are on the list of [postponed features](future-features.md#postponed-features).
 
 ## How it is measured
 
@@ -94,4 +94,4 @@ These stay in the checklist, because no rule names them outright. Each may turn 
 - Bun's API is Zig, C++ and TypeScript in Bun's repository. The rule on libraries and faithful ports holds for it as for node: port Bun's own source at the pinned release, or use an unmodified library that gives the same results, and never write code to match its output.
 - Much of it sits on code jsn has: `Bun.listen` and `Bun.serve` on the sockets of [networking.md](networking.md), `bun:sqlite` on [sqlite.md](sqlite.md), the zlib and zstd functions on [zlib.md](zlib.md) and `Worker` on [worker-threads.md](worker-threads.md).
 - Give each module a doc here, a unit test and examples, as for a Node.js module. The smoke tests compare an example with node, which has no `Bun` global, so a behaviour of Bun's gets a check in `compat/bun` until the smoke tests can run Bun.
-- Start with what other parts need: the `Bun` global and `import "bun"`, then `Bun.file` and `Bun.write`, `Bun.spawn`, the hashes and the data formats.
+- Start with what other parts need: the `Bun` global and `import "bun"`, then `Bun.file` and `Bun.write`, `Bun.spawn` and the data formats.

@@ -20,18 +20,17 @@ jsn passes 50,826 of its 52,392 compatibility checks on CI's Linux runner, or 97
 | Part | Left | Size | The list |
 | --- | --- | --- | --- |
 | [Checks off in CI on Windows and the Macs](#checks-off-in-ci-on-windows-and-the-macs) | Conformance, the five checklists and the completion on both Macs; the five checklists and the completion on Windows | Not known | below |
-| [Bun's standard library](#buns-standard-library) | 447 checks, after the [postponed features](future-features.md#postponed-features). The whole checklist is 1,460 on CI's Linux runner and 1,464 on the development machine and a Mac, since it leaves out the names Bun itself does not give a running program on that machine, 61 on CI's runner and 57 on the others | Very large | [bun.md](bun.md) |
+| [Bun's standard library](#buns-standard-library) | 384 checks, after the [postponed features](future-features.md#postponed-features). The whole checklist is 1,460 on CI's Linux runner and 1,464 on the development machine and a Mac, since it leaves out the names Bun itself does not give a running program on that machine, 61 on CI's runner and 57 on the others | Very large | [bun.md](bun.md) |
 | [Planned features](#planned-features) | All 13 | Very large | [future-features.md](future-features.md) |
 | [Top npm packages](#top-npm-packages) | All 11, and their checklist | Large | below |
 | [Faithful ports](#faithful-ports) | 96 of 171 items, and the list still grows | Very large | [faithful-port-audit.md](faithful-port-audit.md) |
-| [Node.js parts put off](#nodejs-parts-put-off) | 78 of 1,685 checks | Large | [HANDOVER.md](HANDOVER.md#dropped-to-pick-up-later) |
 | [Differences no check sees](#differences-no-check-sees) | 14 known problems, and 84 differences noted in 12 docs | Large | [HANDOVER.md](HANDOVER.md#known-problems) |
 | [A stricter mode](#a-stricter-mode) | 52 entries, nothing designed yet | Large | [design-flaws.md](design-flaws.md), [security.md](security.md) |
 | [Tests](#tests) | 20,842 of 211,042 lines not covered, garbage collection under load, and cross compiling | Large | [TODO.md](../TODO.md) |
 | [Executables](#executables) | 5 items | Medium | [TODO.md](../TODO.md) |
 | [The last language checks](#the-last-language-checks) | 5 of 48,338 checks | Small | below |
 
-Some parts overlap, so the counts can't be added up: 32 of the open audit items are in the crypto and SQLite code that moves onto OpenSSL and SQLite, for example.
+Some parts overlap, so the counts can't be added up: 32 of the open audit items are in the crypto and SQLite code whose move onto OpenSSL and SQLite is [postponed](future-features.md#postponed-features), for example.
 
 ### What the sizes mean
 
@@ -48,13 +47,12 @@ They are judgements, not measurements, and they say nothing about how long anyth
 
 ## What waits on what
 
-Four pieces hold up the rest. The largest gains come from doing them first:
+These pieces hold up the rest. Three of them are [postponed](future-features.md#postponed-features), which holds up what waits on them:
 
 ```mermaid
 flowchart LR
-    openssl["OpenSSL,<br>linked unmodified"] --> tls["TLS and https:"]
-    openssl --> keys["Public-key crypto"]
-    tls --> pm["Package manager"]
+    openssl["OpenSSL and TLS<br>(postponed)"]
+    openssl --> pm["Package manager"]
     frames["Call frames in<br>compiled code"] --> errors["Readable errors<br>and call stacks"]
     frames --> callsites["getCallSites"]
     run["jsn run"] --> watch["Live reload"]
@@ -65,7 +63,7 @@ flowchart LR
     run --> scripts
 ```
 
-- **OpenSSL** gives TLS, the 78 failing checks of TLS and crypto, and `https:` for `fetch`. Without it the package manager can download nothing.
+- **OpenSSL** gives TLS, and with it `https:` for `fetch`. The package manager needs both to download packages, so it waits for them. They are [postponed](future-features.md#postponed-features).
 - **Call frames** give errors a useful call stack. V8's call sites for compiled frames are done ([call-sites.md](call-sites.md)), which Express 5 needs as it loads; frames inside built-in functions, Node.js modules and async functions are still to come.
 - **`jsn run`** comes before live reload and `jsn test`, which start programs the same way.
 - **`bun:test`**, about 240 of Bun's checks, is also the matchers and mocks that `jsn test` needs. It is [postponed](future-features.md#postponed-features).
@@ -78,7 +76,7 @@ These are off for now and have to come back, at the maintainer's word of 29 Dece
 
 ### Bun's standard library
 
-None of it is built. [bun.md](bun.md) gives the count for each of its 19 parts and says where to start. 12 parts are [postponed](future-features.md#postponed-features): 1,013 checks on CI's Linux runner and 1,017 on the other machines, where `bun:test` has 242 in place of 238. That leaves 447 on each: the `Bun` global (149), the global object and `process` (72), the hashes and `Bun.password` (63), `Bun.spawn` and `Bun.Terminal` (44), imports of other kinds of file (9), `import.meta` (6) and the small parts (104). Over 30 of the 447 are names and behaviour checks of postponed features, such as `Bun.serve` itself, which the checklist counts under the `Bun` global, the global object and imports.
+None of it is built. [bun.md](bun.md) gives the count for each of its 19 parts and says where to start. 13 parts are [postponed](future-features.md#postponed-features): 1,076 checks on CI's Linux runner and 1,080 on the other machines, where `bun:test` has 242 in place of 238. That leaves 384 on each: the `Bun` global (149), the global object and `process` (72), `Bun.spawn` and `Bun.Terminal` (44), imports of other kinds of file (9), `import.meta` (6) and the small parts (104). Over 30 of the 384 are names and behaviour checks of postponed features, such as `Bun.serve` itself, which the checklist counts under the `Bun` global, the global object and imports.
 
 ### Planned features
 
@@ -138,14 +136,16 @@ The open items are in 60 files that hold about 176,000 lines between them, 25,00
 
 ### Node.js parts put off
 
-The maintainer put these off on 23 December 2026, to be picked up later. With the [postponed](future-features.md#postponed-features) `node:inspector` (20) and V8's profilers, coverage and heap limits (6), they are every Node.js check that fails:
+The maintainer [postponed](future-features.md#postponed-features) these. They are every Node.js check that fails, so the checklist has no other work left in it:
 
 | Part | Failing checks | Size |
 | --- | --- | --- |
 | TLS: `node:tls`, `node:https` and `http2.createSecureServer` | 42 | Large |
 | Public-key crypto: keys, signing, X.509, `createMac` and `parsePKCS12` | 36 | Large |
+| `node:inspector` | 20 | Medium |
+| V8's profilers, coverage and heap limits | 6 | Medium, once compiled code records its calls |
 
-Moving the crypto code onto unmodified OpenSSL goes with them. OpenSSL was part done when it stopped, and [HANDOVER.md](HANDOVER.md#dropped-to-pick-up-later) says where that work is kept.
+Moving the crypto code onto unmodified OpenSSL is postponed with them. OpenSSL was part done when it stopped, and [HANDOVER.md](HANDOVER.md#dropped-to-pick-up-later) says where that work is kept.
 
 ### Differences no check sees
 

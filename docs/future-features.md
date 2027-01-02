@@ -455,6 +455,10 @@ The maintainer postponed these parts of Bun's and Node.js's standard libraries. 
 | `Bun.Image` | Bun |
 | `Bun.WebView` | Bun |
 | `bun:jsc` | Bun |
+| TLS: `node:tls`, `node:https` and `http2.createSecureServer`, and `https:` and `wss:` for `fetch` and `WebSocket` | Node.js |
+| Public-key crypto in `node:crypto` and the Web Crypto API: keys, signing, X.509, `createMac` and `parsePKCS12` | Node.js |
+| OpenSSL itself behind `node:crypto`, in place of the code jsn has, which works and stays until then | Node.js |
+| The hashes and `Bun.password` | Bun |
 | `node:inspector` | Node.js |
 | The profilers, coverage and heap limits of `node:v8` | Node.js |
 
