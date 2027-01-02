@@ -4,7 +4,7 @@
 //
 
 //
-// Every call, in the order of the functions of docs/bun-global.md.
+// The calls that give the same on every system, in the order of docs/bun-global.md.
 //
 pub const cases = [_][3][]const u8{
     .{
@@ -3086,23 +3086,8 @@ pub const cases = [_][3][]const u8{
     },
     .{
         "which",
-        "[\"sh\"]",
-        "/usr/bin/sh",
-    },
-    .{
-        "which",
         "[\"jsn-none\"]",
         "null",
-    },
-    .{
-        "which",
-        "[\"/bin/sh\"]",
-        "/bin/sh",
-    },
-    .{
-        "which",
-        "[\"sh\",{\"PATH\":\"/bin:/usr/bin\"}]",
-        "/bin/sh",
     },
     .{
         "which",
@@ -3183,21 +3168,6 @@ pub const cases = [_][3][]const u8{
             "ng ('x')",
     },
     .{
-        "pathToFileURL",
-        "[\"/a b\"]",
-        "\"file:///a%20b\"",
-    },
-    .{
-        "fileURLToPath",
-        "[\"file:///a%20b\"]",
-        "/a b",
-    },
-    .{
-        "fileURLToPath",
-        "[{\"$new\":[\"URL\",\"file:///x\"]}]",
-        "/x",
-    },
-    .{
         "fileURLToPath",
         "[\"http://a\"]",
         "throws TypeError: The URL must be of scheme file",
@@ -3212,11 +3182,6 @@ pub const cases = [_][3][]const u8{
         "fileURLToPath",
         "[]",
         "throws TypeError: The \"url\" argument must be of type string. Received undefined",
-    },
-    .{
-        "fileURLToPath",
-        "[\"file://host/a\"]",
-        "throws TypeError: File URL host must be \"localhost\" or empty on linux",
     },
     .{
         "peek",
@@ -6174,5 +6139,41 @@ pub const cases = [_][3][]const u8{
         "wrapAnsi",
         "[\"\",2,{\"hard\":true}]",
         "",
+    },
+};
+
+//
+// The calls whose results are Linux's, because they give or take a path of the system.
+//
+pub const linux_cases = [_][3][]const u8{
+    .{
+        "which",
+        "[\"/bin/sh\"]",
+        "/bin/sh",
+    },
+    .{
+        "which",
+        "[\"sh\",{\"PATH\":\"/bin:/usr/bin\"}]",
+        "/bin/sh",
+    },
+    .{
+        "pathToFileURL",
+        "[\"/a b\"]",
+        "\"file:///a%20b\"",
+    },
+    .{
+        "fileURLToPath",
+        "[\"file:///a%20b\"]",
+        "/a b",
+    },
+    .{
+        "fileURLToPath",
+        "[{\"$new\":[\"URL\",\"file:///x\"]}]",
+        "/x",
+    },
+    .{
+        "fileURLToPath",
+        "[\"file://host/a\"]",
+        "throws TypeError: File URL host must be \"localhost\" or empty on linux",
     },
 };

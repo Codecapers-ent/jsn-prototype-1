@@ -4,6 +4,7 @@
 // 1.4.5 gives. compat/bun checks compiled programs against Bun itself.
 //
 
+const builtin = @import("builtin");
 const std = @import("std");
 const bun_global_cases = @import("bun-global-cases.test.zig");
 const bun_program = @import("bun-program.zig");
@@ -281,19 +282,20 @@ fn outcome_text(
     return node_url.utf8_of_string(rt, try conversions.to_string(rt, result));
 }
 
-test "the Bun global's functions give what Bun gives" {
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    var modules: node_modules_test.NativeModules = undefined;
-    try modules.init(rt);
-    defer modules.deinit(rt);
-    const bun = modules.export_of("node:internal/globals/bun", "default");
+//
+// Makes the calls of a table on the Bun object, prints each whose result differs from Bun's and
+// returns how many differ.
+//
+fn differing_cases(
+    rt: *Runtime,
+    modules: *node_modules_test.NativeModules,
+    bun: Value,
+    cases: []const [3][]const u8,
+) Thrown!u64 {
     var failures: u64 = 0;
-    for (bun_global_cases.cases, 0..) |case, index| {
+    for (cases, 0..) |case, index| {
         const outcome = test_runtime.outcome_of(rt, case_result(rt, bun, case[0], case[1]));
-        const written = try outcome_text(rt, &modules, outcome);
+        const written = try outcome_text(rt, modules, outcome);
         defer node_url.allocator_of(rt).free(written);
         if (!std.mem.eql(u8, case[2], written)) {
             failures += 1;
@@ -305,6 +307,22 @@ test "the Bun global's functions give what Bun gives" {
                 written,
             });
         }
+    }
+    return failures;
+}
+
+test "the Bun global's functions give what Bun gives" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const bun = modules.export_of("node:internal/globals/bun", "default");
+    var failures = try differing_cases(rt, &modules, bun, &bun_global_cases.cases);
+    if (builtin.os.tag == .linux) {
+        failures += try differing_cases(rt, &modules, bun, &bun_global_cases.linux_cases);
     }
     try expectEqual(@as(u64, 0), failures);
 }
