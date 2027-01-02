@@ -8,11 +8,10 @@ jsn is finished when every compatibility checklist passes, those of Bun and of t
 
 The maintainer set this order on 29 December 2026:
 
-1. Tree shaking: the small pieces now, the big stages after 3 January 2027.
-2. The getting-started guide's examples (`examples/getting-started`, `scripts/test-getting-started.sh`), with their two fixes: TypeScript's CommonJS read and node:net listening again.
-3. Garbage collection tests.
-4. 100% compatibility: Bun's standard library, the Node.js checks, the JavaScript conformance failures and the TypeScript check that fail.
-5. The rest of the top npm packages.
+1. The getting-started guide's examples (`examples/getting-started`, `scripts/test-getting-started.sh`), with their two fixes: TypeScript's CommonJS read and node:net listening again.
+2. Garbage collection tests.
+3. 100% compatibility: Bun's standard library, the Node.js checks, the JavaScript conformance failures and the TypeScript check that fail.
+4. The rest of the top npm packages.
 
 ## At a glance
 
@@ -29,7 +28,6 @@ jsn passes 50,826 of its 52,392 compatibility checks on CI's Linux runner, or 97
 | [Differences no check sees](#differences-no-check-sees) | 14 known problems, and 84 differences noted in 12 docs | Large | [HANDOVER.md](HANDOVER.md#known-problems) |
 | [A stricter mode](#a-stricter-mode) | 52 entries, nothing designed yet | Large | [design-flaws.md](design-flaws.md), [security.md](security.md) |
 | [Tests](#tests) | 20,842 of 211,042 lines not covered, garbage collection under load, and cross compiling | Large | [TODO.md](../TODO.md) |
-| [Tree shaking](#tree-shaking) | 6 of 8 stages, most of them partly built | Medium | [tree-shaking.md](tree-shaking.md#stages) |
 | [Executables](#executables) | 5 items | Medium | [TODO.md](../TODO.md) |
 | [The last language checks](#the-last-language-checks) | 5 of 48,338 checks | Small | below |
 
@@ -168,10 +166,6 @@ A mode is planned that fixes JavaScript's known problems. [design-flaws.md](desi
 - **Coverage:** 90.12% of `src/` runs under the unit tests, where the goal is 100%. The largest gaps are code only compiled programs run, and the macOS and Windows platform layers, which can't run on the Linux machine that measures.
 - **Garbage collection:** it has unit tests and an example of the weak collections. No test runs a compiled program for a long time to check that its memory stays flat, and none collects at every allocation, which would catch values the collector can't see. A bug of that second kind, in `RegExp.prototype[Symbol.replace]`, turned up by chance on 26 December 2026.
 - **Cross compiling:** no test runs an executable on a platform other than the one that compiled it.
-
-### Tree shaking
-
-Hello world is under 1 MB on every platform, and a test holds it there. Being worked on now: Node.js modules' functions, plain values, and names worked out while the program runs. After that come the platform layers of the other operating systems and showing which line of the program brought each part in. `require(name)` with a name worked out as the program runs now loads any built-in module, as in node. [tree-shaking.md](tree-shaking.md#stages) has the stages.
 
 ### Executables
 
