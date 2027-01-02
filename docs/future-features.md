@@ -436,6 +436,28 @@ Where jsn can't see the use until the program runs, such as `(0, eval)(code)`, t
 
 **Today:** all of these are refused and no argument allows them. The bans in [CLAUDE.md](../CLAUDE.md) stay in force until this is built, and the maintainer changes them then. Until that day nothing is added to prepare for it. [scope.md](scope.md#skipped-on-purpose) lists each banned feature with the reason.
 
+## Postponed features
+
+The maintainer postponed these parts of Bun's and Node.js's standard libraries. [bun.md](bun.md) has the number of checks for each part of Bun's.
+
+| Feature | Part of |
+| --- | --- |
+| `bun:test`, the module a test imports. [`jsn test`](#test-runner) and [module mocking](#module-mocking) have their own sections. | Bun |
+| `bun:sqlite` | Bun |
+| SQLite itself behind `node:sqlite`, in place of the engine jsn has, which works and stays until then | Node.js |
+| `Bun.RedisClient` and `Bun.redis` | Bun |
+| `Bun.SQL` | Bun |
+| `Bun.S3Client` | Bun |
+| `Bun.serve`, with its WebSockets and cookies | Bun |
+| `Bun.listen`, `Bun.connect` and `Bun.udpSocket` | Bun |
+| `HTMLRewriter` | Bun |
+| `Bun.$`, the shell | Bun |
+| `Bun.Image` | Bun |
+| `Bun.WebView` | Bun |
+| `bun:jsc` | Bun |
+| `node:inspector` | Node.js |
+| The profilers, coverage and heap limits of `node:v8` | Node.js |
+
 ## What stays out
 
 - `bun -e`, `bun -p`, `bun run -` and `bun repl`, which take a program as text. [Opting in](#opting-in-to-banned-features) is for what a program does, and adds no commands.

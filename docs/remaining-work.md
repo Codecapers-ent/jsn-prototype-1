@@ -10,7 +10,7 @@ The maintainer set this order on 29 December 2026:
 
 1. The getting-started guide's examples (`examples/getting-started`, `scripts/test-getting-started.sh`), with their two fixes: TypeScript's CommonJS read and node:net listening again.
 2. Garbage collection tests.
-3. 100% compatibility: Bun's standard library, the Node.js checks, the JavaScript conformance failures and the TypeScript check that fail.
+3. 100% compatibility: Bun's standard library, the Node.js checks, the JavaScript conformance failures and the TypeScript check that fail, leaving out the [postponed features](future-features.md#postponed-features).
 4. The rest of the top npm packages.
 
 ## At a glance
@@ -20,11 +20,11 @@ jsn passes 50,826 of its 52,392 compatibility checks on CI's Linux runner, or 97
 | Part | Left | Size | The list |
 | --- | --- | --- | --- |
 | [Checks off in CI on Windows and the Macs](#checks-off-in-ci-on-windows-and-the-macs) | Conformance, the five checklists and the completion on both Macs; the five checklists and the completion on Windows | Not known | below |
-| [Bun's standard library](#buns-standard-library) | All of its checks: 1,460 on CI's Linux runner and 1,464 on the development machine and a Mac, since the checklist leaves out the names Bun itself does not give a running program on that machine, 61 on CI's runner and 57 on the others | Very large | [bun.md](bun.md) |
+| [Bun's standard library](#buns-standard-library) | 447 checks, after the [postponed features](future-features.md#postponed-features). The whole checklist is 1,460 on CI's Linux runner and 1,464 on the development machine and a Mac, since it leaves out the names Bun itself does not give a running program on that machine, 61 on CI's runner and 57 on the others | Very large | [bun.md](bun.md) |
 | [Planned features](#planned-features) | All 13 | Very large | [future-features.md](future-features.md) |
 | [Top npm packages](#top-npm-packages) | All 11, and their checklist | Large | below |
 | [Faithful ports](#faithful-ports) | 96 of 171 items, and the list still grows | Very large | [faithful-port-audit.md](faithful-port-audit.md) |
-| [Node.js parts put off](#nodejs-parts-put-off) | 104 of 1,685 checks | Large | [HANDOVER.md](HANDOVER.md#dropped-to-pick-up-later) |
+| [Node.js parts put off](#nodejs-parts-put-off) | 78 of 1,685 checks | Large | [HANDOVER.md](HANDOVER.md#dropped-to-pick-up-later) |
 | [Differences no check sees](#differences-no-check-sees) | 14 known problems, and 84 differences noted in 12 docs | Large | [HANDOVER.md](HANDOVER.md#known-problems) |
 | [A stricter mode](#a-stricter-mode) | 52 entries, nothing designed yet | Large | [design-flaws.md](design-flaws.md), [security.md](security.md) |
 | [Tests](#tests) | 20,842 of 211,042 lines not covered, garbage collection under load, and cross compiling | Large | [TODO.md](../TODO.md) |
@@ -55,21 +55,20 @@ flowchart LR
     openssl["OpenSSL,<br>linked unmodified"] --> tls["TLS and https:"]
     openssl --> keys["Public-key crypto"]
     tls --> pm["Package manager"]
-    tls --> bunnet["Bun.serve, SQL, Redis<br>and S3 over TLS"]
     frames["Call frames in<br>compiled code"] --> errors["Readable errors<br>and call stacks"]
-    frames --> profiler["V8's profilers,<br>getCallSites"]
+    frames --> callsites["getCallSites"]
     run["jsn run"] --> watch["Live reload"]
     run --> test["jsn test"]
-    buntest["bun:test"] --> test
+    buntest["bun:test<br>(postponed)"] --> test
     test --> mocks["Module mocking"]
-    shell["Bun.$"] --> scripts["package.json scripts<br>on Windows"]
+    shell["Bun.$<br>(postponed)"] --> scripts["package.json scripts<br>on Windows"]
     run --> scripts
 ```
 
 - **OpenSSL** gives TLS, the 78 failing checks of TLS and crypto, and `https:` for `fetch`. Without it the package manager can download nothing.
 - **Call frames** give errors a useful call stack. V8's call sites for compiled frames are done ([call-sites.md](call-sites.md)), which Express 5 needs as it loads; frames inside built-in functions, Node.js modules and async functions are still to come.
 - **`jsn run`** comes before live reload and `jsn test`, which start programs the same way.
-- **`bun:test`**, about 240 of Bun's checks, is also the matchers and mocks that `jsn test` needs.
+- **`bun:test`**, about 240 of Bun's checks, is also the matchers and mocks that `jsn test` needs. It is [postponed](future-features.md#postponed-features).
 
 ## The parts
 
@@ -79,7 +78,7 @@ These are off for now and have to come back, at the maintainer's word of 29 Dece
 
 ### Bun's standard library
 
-None of it is built. [bun.md](bun.md) gives the count for each of its 19 parts, the largest being `bun:test` (242), Redis (206), the `Bun` global (149), `bun:sqlite` (119) and sockets (104), and says where to start. Several parts sit on code jsn has, such as sockets, SQLite and zlib. Others need an engine jsn has nothing of: `HTMLRewriter`, `Bun.Image`, `Bun.WebView`, and the Postgres, MySQL and Redis clients.
+None of it is built. [bun.md](bun.md) gives the count for each of its 19 parts and says where to start. 12 parts are [postponed](future-features.md#postponed-features): 1,013 checks on CI's Linux runner and 1,017 on the other machines, where `bun:test` has 242 in place of 238. That leaves 447 on each: the `Bun` global (149), the global object and `process` (72), the hashes and `Bun.password` (63), `Bun.spawn` and `Bun.Terminal` (44), imports of other kinds of file (9), `import.meta` (6) and the small parts (104). Over 30 of the 447 are names and behaviour checks of postponed features, such as `Bun.serve` itself, which the checklist counts under the `Bun` global, the global object and imports.
 
 ### Planned features
 
@@ -135,20 +134,18 @@ Every part of jsn that does what another project's code does has to be a faithfu
 | Code to replace with OpenSSL and SQLite | 5 |
 | Two others, in AbortSignal and the report of an uncaught error | 2 |
 
-The open items are in 60 files that hold about 176,000 lines between them, 25,000 of them jsn's own SQLite engine, which the real SQLite replaces. The audit isn't finished either: this count grew by two on 28 December 2026.
+The open items are in 60 files that hold about 176,000 lines between them, 25,000 of them jsn's own SQLite engine, which the real SQLite is to replace, a [postponed](future-features.md#postponed-features) move. The audit isn't finished either: this count grew by two on 28 December 2026.
 
 ### Node.js parts put off
 
-The maintainer put these off on 23 December 2026, to be picked up later. They are every Node.js check that fails:
+The maintainer put these off on 23 December 2026, to be picked up later. With the [postponed](future-features.md#postponed-features) `node:inspector` (20) and V8's profilers, coverage and heap limits (6), they are every Node.js check that fails:
 
 | Part | Failing checks | Size |
 | --- | --- | --- |
 | TLS: `node:tls`, `node:https` and `http2.createSecureServer` | 42 | Large |
 | Public-key crypto: keys, signing, X.509, `createMac` and `parsePKCS12` | 36 | Large |
-| `node:inspector` | 20 | Medium |
-| V8's profilers, coverage and heap limits | 6 | Medium, once compiled code records its calls |
 
-Moving the crypto and SQLite code onto unmodified OpenSSL and SQLite goes with them. OpenSSL was part done when it stopped, and [HANDOVER.md](HANDOVER.md#dropped-to-pick-up-later) says where that work is kept.
+Moving the crypto code onto unmodified OpenSSL goes with them. OpenSSL was part done when it stopped, and [HANDOVER.md](HANDOVER.md#dropped-to-pick-up-later) says where that work is kept.
 
 ### Differences no check sees
 
