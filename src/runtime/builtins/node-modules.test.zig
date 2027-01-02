@@ -439,7 +439,7 @@ test "evaluate_native_module fills module and util/types exports" {
 // evaluate in dependency order, each once, as a program importing all of them would run them.
 //
 pub const NativeModules = struct {
-    program: Program(81),
+    program: Program(82),
     exports: [][]ExportInfo,
     requested: [][]u64,
     globals: []u64,
@@ -456,7 +456,7 @@ pub const NativeModules = struct {
         // test runtime can reuse the address of an earlier test's, so the state is
         // dropped first.
         node_dns.shared_runtime = null;
-        comptime std.debug.assert(table_modules.len == 81);
+        comptime std.debug.assert(table_modules.len == 82);
         self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
         errdefer allocator.free(self.exports);
         self.requested = try allocator.alloc([]u64, table_modules.len);
@@ -696,6 +696,10 @@ const table_modules = [_]struct {
     .{ .path = "node:internal/globals/crypto", .exports = &.{ "default", "Crypto", "SubtleCrypto",
         "CryptoKey", "sharedState" }, .dependencies = &.{ "node:internal/errors",
         "node:internal/globals/dom-exception" } },
+    .{ .path = "node:internal/globals/bun", .exports = &.{ "default" }, .dependencies = &.{
+        "node:internal/globals/process", "node:buffer", "node:url", "node:zlib",
+        "node:internal/globals/web-streams", "node:internal/globals/fetch", "node:util",
+        "node:crypto" } },
     .{ .path = "node:internal/globals/clone", .exports = &.{ "structuredClone" }, .dependencies =
         &.{ "node:internal/globals/dom-exception", "node:internal/errors" } },
     .{ .path = "node:internal/globals/dom-exception", .exports = &.{ "default", "DOMException",

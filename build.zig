@@ -744,12 +744,10 @@ pub fn link_printf(b: *std.Build, artifact: *std.Build.Step.Compile) *std.Build.
 }
 
 //
-// The source files of expat's library, without its command line tool and tests. The first is the
-// random source a runtime image uses. A unit test binary leaves it out, as Windows has no
-// getentropy.
+// The source files of expat's library that every build of it has, without its command line tool,
+// its tests and its random sources.
 //
 pub const expat_sources = [_][]const u8{
-    "lib/random_getentropy.c",
     "lib/xmlparse.c",
     "lib/xmlrole.c",
     "lib/xmltok.c",
@@ -760,15 +758,18 @@ pub const expat_sources = [_][]const u8{
 // own build writes to expat_config.h are given as macros, so that header is empty: general and
 // parameter entities, 1,024 bytes of context for messages and little-endian text. In a runtime
 // image the hash salt comes from getentropy, which src/runtime/libc.zig supplies from the
-// platform's random source, as it does the other C library functions expat calls.
+// platform's random source, as it does the other C library functions expat calls. On Windows
+// expat always takes the salt of a unit test binary from rand_s, so that binary has its source.
 //
 pub fn link_expat(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) *std.Build.Step.Compile {
     const release = b.dependency("expat", .{}).path("");
     const config = b.addWriteFiles();
     _ = config.add("expat_config.h", "");
-    var sources: []const []const u8 = expat_sources[1..];
+    var sources: []const []const u8 = &expat_sources;
     if (image) {
-        sources = &expat_sources;
+        sources = &(expat_sources ++ .{"lib/random_getentropy.c"});
+    } else if (artifact.rootModuleTarget().os.tag == .windows) {
+        sources = &(expat_sources ++ .{"lib/random_rand_s.c"});
     }
     return link_c_library(b, artifact, image, "expat", release, sources, &.{
         release.path(b, "lib"),
