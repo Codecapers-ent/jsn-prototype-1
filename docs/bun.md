@@ -39,6 +39,8 @@ The counts, 1,464 in all with 65 behaviour checks among them, are from 27 Decemb
 
 The maintainer postponed `bun:test`, `bun:sqlite`, `bun:jsc`, `Bun.RedisClient`, `Bun.SQL`, `Bun.S3Client`, `Bun.serve`, the sockets, the hashes, `Bun.password`, `HTMLRewriter`, `Bun.$`, `Bun.Image` and `Bun.WebView`, which are on the list of [postponed features](future-features.md#postponed-features).
 
+The first parts of the `Bun` global are built, and [bun-global.md](bun-global.md) explains them.
+
 ## How it is measured
 
 The list of names comes from Bun's own type definitions, the `bun-types` package of the same release, which [bun-api.mjs](../scripts/bun-api.md) reads. Only a few entries are added by hand, such as `import "ws"`, which the definitions leave out. Bun runs a program that reads every name, and jsn passes a name when its executable gives the same type and the function is not a stub. The behaviour checks in [compat/bun](../compat/bun) compare what the API does. [compatibility.md](compatibility.md) explains why a pass can be trusted.

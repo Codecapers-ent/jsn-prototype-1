@@ -40,6 +40,37 @@
             .url = "https://github.com/HdrHistogram/HdrHistogram_c/archive/refs/tags/0.12.0.tar.gz",
             .hash = "N-V-__8AAE8RDwC7Ha0dPWG8-lND_ANGrp4CfoWFkzBKKlIz",
         },
+        // libyaml 0.2.5, built unmodified into each runtime library and the runtime's unit tests
+        // for Bun.YAML.parse.
+        .libyaml = .{
+            .url = "https://github.com/yaml/libyaml/releases/download/0.2.5/yaml-0.2.5.tar.gz",
+            .hash = "N-V-__8AAEQcLwCdKhHzpZCx8gPM-caH14OzV5Y4HyIBw90i",
+        },
+        // tomlc17 R261116, built unmodified into each runtime library and the runtime's unit tests
+        // for Bun.TOML.parse (src/runtime/builtins/bun-toml.zig).
+        .tomlc17 = .{
+            .url = "https://github.com/cktan/tomlc17/archive/refs/tags/R261116.tar.gz",
+            .hash = "N-V-__8AAG31BAA28xgQ0ke7bbXLW8gT6IFo17Lijc-uhEup",
+        },
+        // expat 2.8.1, built unmodified into each runtime library and the runtime's unit tests for
+        // Bun.XML.parse (src/runtime/builtins/bun-xml.zig).
+        .expat = .{
+            .url = "https://github.com/libexpat/libexpat/releases/download/R_2_8_1/expat-2.8.1.tar.gz",
+            .hash = "N-V-__8AAE8IOgA44vpVTo0ING5Ppd4Q5SjuZ6OVd9RV8krb",
+        },
+        // eyalroz/printf 6.2.0, a snprintf that needs no C library, built unmodified into each
+        // runtime library for the messages tomlc17 formats.
+        .printf = .{
+            .url = "https://github.com/eyalroz/printf/archive/refs/tags/v6.2.0.tar.gz",
+            .hash = "N-V-__8AADFSDQCC2tESPXnY0otz52i5kBCGLuZZLojLl26N",
+        },
+        // md4c 0.6.0, the library Bun's own Markdown parser is a port of, built unmodified into
+        // each runtime library and the runtime's unit tests for Bun.markdown
+        // (docs/bun-markdown.md).
+        .md4c = .{
+            .url = "https://github.com/mity/md4c/archive/refs/tags/v0.6.0.tar.gz",
+            .hash = "N-V-__8AAEVDEgAtMuYZhXcl61grSDsy5AEXDjgWT0yKUDNs",
+        },
     },
 
     // What goes into the package when another project fetches it.

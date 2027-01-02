@@ -1,9 +1,11 @@
 //
 // The C library functions the C libraries linked into a runtime image name: brotli and zstd,
-// which node:zlib's handles use (docs/zlib.md). A runtime image has no C library, so each
+// which node:zlib's handles use (docs/zlib.md), and tomlc17 and expat, which Bun.TOML and
+// Bun.XML use. A runtime image has no C library, so each
 // function here is a call into the runtime: malloc, calloc and free take blocks from the
 // runtime's system memory, exit ends the process through the platform layer, log2 is a port of
-// glibc's and __fpclassifyl a port of musl's. node's handles give brotli and zstd their own allocators, as node_zlib.cc's
+// glibc's and __fpclassifyl a port of musl's. The string and number functions call Zig's standard
+// library, and the C streams and the environment are absent. node's handles give brotli and zstd their own allocators, as node_zlib.cc's
 // CompressionStreamMemoryOwner does, so malloc, calloc and free are what the libraries fall
 // back to when they are given none. The functions are exported with hidden visibility, so they
 // stay out of the image's dynamic symbol table, and only into a runtime image: a unit test
@@ -402,6 +404,532 @@ fn fpclassify_double(x: f64) c_int {
     return FP_NORMAL;
 }
 
+//
+// C's realloc: a block of `size` bytes that starts with what `pointer` held, or null, with the
+// old block kept, when the memory runs out.
+//
+pub fn realloc(pointer: ?*anyopaque, size: usize) callconv(.c) ?*anyopaque {
+    const given = pointer orelse return malloc(size);
+    const made = malloc(size) orelse return null;
+    const old: [*]const u8 = @ptrCast(given);
+    const total = std.mem.readInt(usize, (old - header_length)[0..@sizeOf(usize)], .little);
+    const kept = @min(total - header_length, size);
+    @memcpy(@as([*]u8, @ptrCast(made))[0..kept], old[0..kept]);
+    free(given);
+    return made;
+}
+
+//
+// C's strchr: the first `character` of `text`, its terminating zero included, or null.
+//
+pub fn strchr(text: [*:0]const u8, character: c_int) callconv(.c) ?[*:0]const u8 {
+    const wanted: u8 = @truncate(@as(c_uint, @bitCast(character)));
+    const length = std.mem.len(text);
+    if (wanted == 0) {
+        return text + length;
+    }
+    const position = std.mem.findScalar(u8, text[0..length], wanted) orelse return null;
+    return text + position;
+}
+
+//
+// C's memchr: the first byte `character` in the `length` bytes at `bytes`, or null.
+//
+pub fn memchr(
+    bytes: [*]const u8,
+    character: c_int,
+    length: usize,
+) callconv(.c) ?[*]const u8 {
+    const wanted: u8 = @truncate(@as(c_uint, @bitCast(character)));
+    const position = std.mem.findScalar(u8, bytes[0..length], wanted) orelse return null;
+    return bytes + position;
+}
+
+//
+// How C's qsort and bsearch compare two elements: below, equal to or above zero.
+//
+pub const Comparison = *const fn (*const anyopaque, *const anyopaque) callconv(.c) c_int;
+
+//
+// The array a call of qsort sorts, as std.sort takes it: by the places of its elements.
+//
+pub const SortedArray = struct {
+    bytes: [*]u8,
+    size: usize,
+    compare: Comparison,
+
+    //
+    // Returns whether element `left` sorts before element `right`.
+    //
+    pub fn lessThan(self: SortedArray, left: usize, right: usize) bool {
+        const first = self.bytes + left * self.size;
+        return self.compare(first, self.bytes + right * self.size) < 0;
+    }
+
+    //
+    // Exchanges two elements.
+    //
+    pub fn swap(self: SortedArray, left: usize, right: usize) void {
+        const first = (self.bytes + left * self.size)[0..self.size];
+        const second = (self.bytes + right * self.size)[0..self.size];
+        for (first, second) |*one, *other| {
+            std.mem.swap(u8, one, other);
+        }
+    }
+};
+
+//
+// C's qsort: sorts `count` elements of `size` bytes in place, with the standard library's heap
+// sort, which needs no memory. md4c calls it.
+//
+pub fn qsort(bytes: [*]u8, count: usize, size: usize, compare: Comparison) callconv(.c) void {
+    const sorted: SortedArray = .{ .bytes = bytes, .size = size, .compare = compare };
+    std.sort.heapContext(0, count, sorted);
+}
+
+//
+// C's bsearch: an element that compares equal to `key` in `count` sorted elements of `size`
+// bytes, or null. md4c calls it.
+//
+pub fn bsearch(
+    key: *const anyopaque,
+    bytes: [*]const u8,
+    count: usize,
+    size: usize,
+    compare: Comparison,
+) callconv(.c) ?*const anyopaque {
+    var low: usize = 0;
+    var high: usize = count;
+    while (low < high) {
+        const middle = low + (high - low) / 2;
+        const element = bytes + middle * size;
+        const order = compare(key, element);
+        if (order == 0) {
+            return element;
+        }
+        if (order < 0) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    return null;
+}
+
+//
+// C's strcmp: below, equal to or above zero as `left` sorts before, with or after `right`.
+//
+pub fn strcmp(left: [*:0]const u8, right: [*:0]const u8) callconv(.c) c_int {
+    return order_number(std.mem.orderZ(u8, left, right));
+}
+
+//
+// C's strdup: a copy of `text` in a block malloc gives, or null when the memory runs out.
+//
+pub fn strdup(text: [*:0]const u8) callconv(.c) ?[*:0]u8 {
+    const length = std.mem.len(text) + 1;
+    const block = malloc(length) orelse return null;
+    const copy: [*]u8 = @ptrCast(block);
+    @memcpy(copy[0..length], text[0..length]);
+    return @ptrCast(copy);
+}
+
+//
+// C's strncmp: strcmp over at most `count` bytes of each text.
+//
+pub fn strncmp(left: [*:0]const u8, right: [*:0]const u8, count: usize) callconv(.c) c_int {
+    for (0..count) |index| {
+        if (left[index] != right[index]) {
+            return order_number(std.math.order(left[index], right[index]));
+        }
+        if (left[index] == 0) {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+//
+// Returns the number a C comparison gives for an order.
+//
+pub fn order_number(order: std.math.Order) c_int {
+    return switch (order) {
+        .lt => -1,
+        .eq => 0,
+        .gt => 1,
+    };
+}
+
+//
+// C's strspn: how many bytes at the start of `text` are all among those of `accepted`.
+//
+pub fn strspn(text: [*:0]const u8, accepted: [*:0]const u8) callconv(.c) usize {
+    const all = std.mem.span(text);
+    return std.mem.findNone(u8, all, std.mem.span(accepted)) orelse all.len;
+}
+
+//
+// C's isdigit in the "C" locale, for a character given as an unsigned char or EOF.
+//
+pub fn isdigit(character: c_int) callconv(.c) c_int {
+    return @intFromBool(character >= '0' and character <= '9');
+}
+
+//
+// C's isprint in the "C" locale: a space or a visible ASCII character.
+//
+pub fn isprint(character: c_int) callconv(.c) c_int {
+    return @intFromBool(character >= 0x20 and character <= 0x7e);
+}
+
+//
+// C's tolower in the "C" locale.
+//
+pub fn tolower(character: c_int) callconv(.c) c_int {
+    if (character >= 'A' and character <= 'Z') {
+        return character + ('a' - 'A');
+    }
+    return character;
+}
+
+//
+// C's toupper in the "C" locale.
+//
+pub fn toupper(character: c_int) callconv(.c) c_int {
+    if (character >= 'a' and character <= 'z') {
+        return character - ('a' - 'A');
+    }
+    return character;
+}
+
+//
+// C's errno, which the number conversions below set when a number is out of range. C names it by
+// its address alone, so it has to be a variable.
+//
+pub var error_number: c_int = 0;
+
+//
+// The value of ERANGE: a number out of range.
+//
+pub const error_range: c_int = 34;
+
+//
+// The function musl's errno macro calls for the address of errno.
+//
+pub fn __errno_location() callconv(.c) *c_int {
+    return &error_number;
+}
+
+//
+// The number a C integer conversion read at the start of a text.
+//
+pub const ReadInteger = struct {
+    //
+    // The number without its sign, or the largest u64 when it is larger.
+    //
+    magnitude: u64,
+
+    //
+    // Whether a minus sign came before the digits.
+    //
+    negative: bool,
+
+    //
+    // Whether the number without its sign is larger than a u64 holds.
+    //
+    overflow: bool,
+
+    //
+    // How many bytes were read, or 0 when the text does not start with a number.
+    //
+    length: usize,
+};
+
+//
+// Reads white space, a sign, the 0x or 0 that names a base and the digits of `base`, as C's
+// strtol does. A base of 0 takes the base the digits' own prefix names.
+//
+pub fn read_integer(text: []const u8, base: c_int) ReadInteger {
+    var read: ReadInteger = .{
+        .magnitude = 0,
+        .negative = false,
+        .overflow = false,
+        .length = 0,
+    };
+    var index: usize = 0;
+    while (index < text.len and std.ascii.isWhitespace(text[index])) {
+        index += 1;
+    }
+    if (index < text.len and (text[index] == '-' or text[index] == '+')) {
+        read.negative = text[index] == '-';
+        index += 1;
+    }
+    var radix: u8 = @intCast(base);
+    const rest = text[index..];
+    if ((radix == 0 or radix == 16) and rest.len > 2 and rest[0] == '0' and
+        (rest[1] == 'x' or rest[1] == 'X') and std.ascii.isHex(rest[2]))
+    {
+        radix = 16;
+        index += 2;
+    } else if (radix == 0 and rest.len > 0 and rest[0] == '0') {
+        radix = 8;
+    } else if (radix == 0) {
+        radix = 10;
+    }
+    while (index < text.len) : (index += 1) {
+        const digit = std.fmt.charToDigit(text[index], radix) catch break;
+        const scaled = @mulWithOverflow(read.magnitude, @as(u64, radix));
+        const added = @addWithOverflow(scaled[0], @as(u64, digit));
+        if (read.overflow or scaled[1] != 0 or added[1] != 0) {
+            read.overflow = true;
+            read.magnitude = std.math.maxInt(u64);
+        } else {
+            read.magnitude = added[0];
+        }
+        read.length = index + 1;
+    }
+    return read;
+}
+
+//
+// C's strtoll: the integer at the start of `text`, cut to the range of a long long with errno
+// set to ERANGE when it is outside it. `end` gets the address after the number.
+//
+pub fn strtoll(
+    text: [*:0]const u8,
+    end: ?*[*:0]const u8,
+    base: c_int,
+) callconv(.c) c_longlong {
+    const read = read_integer(std.mem.span(text), base);
+    if (end) |after| {
+        after.* = text + read.length;
+    }
+    const most: u64 = std.math.maxInt(i64);
+    if (read.negative) {
+        if (read.magnitude > most + 1) {
+            error_number = error_range;
+            return std.math.minInt(i64);
+        }
+        return @bitCast(0 -% read.magnitude);
+    }
+    if (read.magnitude > most) {
+        error_number = error_range;
+        return std.math.maxInt(i64);
+    }
+    return @intCast(read.magnitude);
+}
+
+//
+// C's strtol, whose long is as wide as a long long in an image, which is built for a 64-bit
+// processor under the System V rules.
+//
+pub fn strtol(text: [*:0]const u8, end: ?*[*:0]const u8, base: c_int) callconv(.c) c_long {
+    return @intCast(strtoll(text, end, base));
+}
+
+//
+// C's strtoul: the integer at the start of `text`, the largest unsigned long with errno set to
+// ERANGE when it is larger.
+//
+pub fn strtoul(text: [*:0]const u8, end: ?*[*:0]const u8, base: c_int) callconv(.c) c_ulong {
+    const read = read_integer(std.mem.span(text), base);
+    if (end) |after| {
+        after.* = text + read.length;
+    }
+    if (read.overflow) {
+        error_number = error_range;
+        return std.math.maxInt(c_ulong);
+    }
+    if (read.negative) {
+        return @intCast(0 -% read.magnitude);
+    }
+    return @intCast(read.magnitude);
+}
+
+//
+// Returns how many bytes at the start of `text` spell a decimal number with its sign, fraction
+// and exponent, an infinity or a NaN, or 0 when none do.
+//
+pub fn float_length(text: []const u8) usize {
+    var index: usize = 0;
+    if (index < text.len and (text[index] == '-' or text[index] == '+')) {
+        index += 1;
+    }
+    for ([_][]const u8{ "infinity", "inf", "nan" }) |word| {
+        if (std.ascii.startsWithIgnoreCase(text[index..], word)) {
+            return index + word.len;
+        }
+    }
+    const whole = digits_length(text[index..]);
+    index += whole;
+    var fraction: usize = 0;
+    if (index < text.len and text[index] == '.') {
+        fraction = digits_length(text[index + 1 ..]);
+        if (whole + fraction > 0) {
+            index += 1 + fraction;
+        }
+    }
+    if (whole + fraction == 0) {
+        return 0;
+    }
+    if (index < text.len and (text[index] == 'e' or text[index] == 'E')) {
+        var exponent = index + 1;
+        if (exponent < text.len and (text[exponent] == '-' or text[exponent] == '+')) {
+            exponent += 1;
+        }
+        const digits = digits_length(text[exponent..]);
+        if (digits > 0) {
+            index = exponent + digits;
+        }
+    }
+    return index;
+}
+
+//
+// Returns how many decimal digits `text` starts with.
+//
+pub fn digits_length(text: []const u8) usize {
+    return std.mem.findNone(u8, text, "0123456789") orelse text.len;
+}
+
+//
+// C's strtod for decimal numbers, read with the standard library's parseFloat: the number at the
+// start of `text`, with errno set to ERANGE when it is too large for a double or so small that
+// it becomes zero. Hexadecimal numbers, which no C library linked here passes, end at the x.
+//
+pub fn strtod(text: [*:0]const u8, end: ?*[*:0]const u8) callconv(.c) f64 {
+    const all = std.mem.span(text);
+    const start = std.mem.findNone(u8, all, " \t\n\r\x0b\x0c") orelse all.len;
+    const length = float_length(all[start..]);
+    const spelled = all[start .. start + length];
+    const value = std.fmt.parseFloat(f64, spelled) catch {
+        if (end) |after| {
+            after.* = text;
+        }
+        return 0;
+    };
+    if (end) |after| {
+        after.* = text + start + length;
+    }
+    const mantissa = spelled[0 .. std.mem.findAny(u8, spelled, "eE") orelse length];
+    if (std.math.isInf(value) and std.mem.findAny(u8, mantissa, "0123456789") != null) {
+        error_number = error_range;
+    }
+    if (value == 0 and std.mem.findAny(u8, mantissa, "123456789") != null) {
+        error_number = error_range;
+    }
+    return value;
+}
+
+//
+// C's struct lconv as far as its first field, the only one a library linked here reads.
+//
+pub const LocaleConventions = extern struct {
+    //
+    // The decimal point of numbers that are not money.
+    //
+    decimal_point: [*:0]const u8,
+};
+
+//
+// The conventions of the "C" locale, the only locale an image has.
+//
+pub const c_locale: LocaleConventions = .{
+    .decimal_point = ".",
+};
+
+//
+// C's localeconv, which gives the "C" locale's conventions.
+//
+pub fn localeconv() callconv(.c) *const LocaleConventions {
+    return &c_locale;
+}
+
+//
+// C's getenv: a C library in an image is given no environment, so every name is unset. expat
+// asks for the names that turn its debugging reports on.
+//
+pub fn getenv(name: [*:0]const u8) callconv(.c) ?[*:0]const u8 {
+    _ = name;
+    return null;
+}
+
+//
+// C's stderr, a null stream: an image has no C streams.
+//
+pub const stderr: ?*anyopaque = null;
+
+//
+// The C stream functions, and strerror and putchar_, which tomlc17's and libyaml's functions that
+// read and write a file and eyalroz/printf's printf call. The runtime never calls those, so no compiled program holds
+// these weak stand-ins, which trap if ever reached; the linker needs a definition for every
+// symbol a library's object names, even in sections it drops. fprintf, which expat names for the
+// debugging reports getenv keeps off, has its stand-in in node-histogram.zig.
+//
+pub fn stream_unavailable() callconv(.c) c_int {
+    @trap();
+}
+
+//
+// The names stream_unavailable stands in for.
+//
+pub const absent_stream_functions = [_][]const u8{
+    "fopen",
+    "fread",
+    "fwrite",
+    "fclose",
+    "feof",
+    "ferror",
+    "strerror",
+    "putchar_",
+};
+
+//
+// musl's getentropy: fills `buffer` with random bytes from the platform's random source, which
+// gives at most 256 at a time, as getentropy does. expat salts its hash tables with it.
+//
+pub fn getentropy(buffer: [*]u8, size: usize) callconv(.c) c_int {
+    if (size > 256) {
+        return -1;
+    }
+    platform_module.fill_random(system_memory.?.platform, buffer[0..size]);
+    return 0;
+}
+
+//
+// C's struct timeval: a time as seconds and microseconds.
+//
+pub const TimeValue = extern struct {
+    //
+    // The whole seconds since the start of 1970.
+    //
+    seconds: i64,
+
+    //
+    // The microseconds after them.
+    //
+    microseconds: i64,
+};
+
+//
+// C's gettimeofday: writes the platform's wall-clock time to `time`. The time zone, which POSIX
+// leaves unspecified, is not written.
+//
+pub fn gettimeofday(time: *TimeValue, zone: ?*anyopaque) callconv(.c) c_int {
+    _ = zone;
+    const nanoseconds = platform_module.wall_clock_nanoseconds(system_memory.?.platform);
+    time.seconds = @intCast(nanoseconds / std.time.ns_per_s);
+    time.microseconds = @intCast(nanoseconds % std.time.ns_per_s / std.time.ns_per_us);
+    return 0;
+}
+
+//
+// C's getpid: the process's id.
+//
+pub fn getpid() callconv(.c) c_int {
+    return @bitCast(platform_module.process_id(system_memory.?.platform));
+}
+
 comptime {
     if (builtin.os.tag == .freestanding) {
         @export(&malloc, .{ .name = "malloc", .visibility = .hidden });
@@ -410,6 +938,37 @@ comptime {
         @export(&exit, .{ .name = "exit", .visibility = .hidden });
         @export(&log2, .{ .name = "log2", .visibility = .hidden });
         @export(&__fpclassifyl, .{ .name = "__fpclassifyl", .visibility = .hidden });
+        @export(&realloc, .{ .name = "realloc", .visibility = .hidden });
+        @export(&strchr, .{ .name = "strchr", .visibility = .hidden });
+        @export(&memchr, .{ .name = "memchr", .visibility = .hidden });
+        @export(&qsort, .{ .name = "qsort", .visibility = .hidden });
+        @export(&bsearch, .{ .name = "bsearch", .visibility = .hidden });
+        @export(&strcmp, .{ .name = "strcmp", .visibility = .hidden });
+        @export(&strdup, .{ .name = "strdup", .visibility = .hidden });
+        @export(&strncmp, .{ .name = "strncmp", .visibility = .hidden });
+        @export(&strspn, .{ .name = "strspn", .visibility = .hidden });
+        @export(&isdigit, .{ .name = "isdigit", .visibility = .hidden });
+        @export(&isprint, .{ .name = "isprint", .visibility = .hidden });
+        @export(&tolower, .{ .name = "tolower", .visibility = .hidden });
+        @export(&toupper, .{ .name = "toupper", .visibility = .hidden });
+        @export(&__errno_location, .{ .name = "__errno_location", .visibility = .hidden });
+        @export(&strtoll, .{ .name = "strtoll", .visibility = .hidden });
+        @export(&strtol, .{ .name = "strtol", .visibility = .hidden });
+        @export(&strtoul, .{ .name = "strtoul", .visibility = .hidden });
+        @export(&strtod, .{ .name = "strtod", .visibility = .hidden });
+        @export(&localeconv, .{ .name = "localeconv", .visibility = .hidden });
+        @export(&getenv, .{ .name = "getenv", .visibility = .hidden });
+        @export(&stderr, .{ .name = "stderr", .visibility = .hidden });
+        @export(&getentropy, .{ .name = "getentropy", .visibility = .hidden });
+        @export(&gettimeofday, .{ .name = "gettimeofday", .visibility = .hidden });
+        @export(&getpid, .{ .name = "getpid", .visibility = .hidden });
+        for (absent_stream_functions) |name| {
+            @export(&stream_unavailable, .{
+                .name = name,
+                .linkage = .weak,
+                .visibility = .hidden,
+            });
+        }
     }
 }
 

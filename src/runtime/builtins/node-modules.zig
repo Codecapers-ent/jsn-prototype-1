@@ -14,6 +14,7 @@ const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const module_records = @import("../module-records.zig");
 const node_diff = @import("node-diff.zig");
+const bun_global = @import("bun-global.zig");
 const console_builtins = @import("console.zig");
 const node_commonjs = @import("node-commonjs.zig");
 const node_comparisons = @import("node-comparisons.zig");
@@ -130,6 +131,7 @@ pub const native_evaluators = [_]NativeEvaluator{
     .{ .path = "node:internal/encoding", .evaluate = &node_encoding.evaluate_encoding },
     .{ .path = "node:internal/encoding/single-byte", .evaluate = &node_encoding_single_byte.evaluate_single_byte },
     .{ .path = "node:internal/encoding/util", .evaluate = &node_encoding_util.evaluate_encoding_util },
+    .{ .path = "node:internal/globals/bun", .evaluate = &bun_global.evaluate_bun },
     .{ .path = "node:internal/globals/clone", .evaluate = &node_clone.evaluate_clone },
     .{ .path = "node:internal/globals/fetch", .evaluate = &node_fetch.evaluate_fetch },
     .{ .path = "node:internal/globals/abort", .evaluate = &node_abort.evaluate_abort },

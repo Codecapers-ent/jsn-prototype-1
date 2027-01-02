@@ -164,6 +164,490 @@
         },
     },
     .{
+        .part = "builtins/bun-ansi-slice",
+        .needs = .{
+            "builtins/bun-ansi",
+            "builtins/bun-ansi-width",
+        },
+    },
+    .{
+        .part = "builtins/bun-ansi-width",
+        .needs = .{
+            "builtins/bun-ansi",
+            "builtins/bun-ansi-tables",
+        },
+    },
+    .{
+        .part = "builtins/bun-ansi-wrap",
+        .needs = .{
+            "builtins/bun-ansi",
+            "builtins/bun-ansi-width",
+        },
+    },
+    .{
+        .part = "builtins/bun-color",
+        .needs = .{
+            "builtins/bun-color-core",
+            "builtins/node-shared",
+            "builtins/node-url",
+        },
+    },
+    .{
+        .part = "builtins/bun-color-core",
+        .needs = .{
+            "builtins/bun-color-matrices",
+            "builtins/bun-css-calc",
+            "builtins/bun-css-parser",
+        },
+        .reads = .{
+            "from",
+            "tan",
+        },
+    },
+    .{
+        .part = "builtins/bun-color-names",
+        .reads = .{
+            "tan",
+        },
+    },
+    .{
+        .part = "builtins/bun-csrf",
+        .needs = .{
+            "builtins/bun-program",
+            "builtins/node-shared",
+            "builtins/node-url",
+        },
+        .reads = .{
+            "verify",
+        },
+    },
+    .{
+        .part = "builtins/bun-css-calc",
+        .needs = .{
+            "builtins/bun-css-parser",
+        },
+        .reads = .{
+            "abs",
+            "acos",
+            "asin",
+            "atan",
+            "atan2",
+            "cos",
+            "exp",
+            "hash",
+            "hypot",
+            "log",
+            "max",
+            "min",
+            "pow",
+            "round",
+            "sign",
+            "sin",
+            "sqrt",
+            "tan",
+        },
+    },
+    .{
+        .part = "builtins/bun-css-parser",
+        .reads = .{
+            "hash",
+        },
+    },
+    .{
+        .part = "builtins/bun-data-tree",
+        .reads = .{
+            "text",
+        },
+    },
+    .{
+        .part = "builtins/bun-data-values",
+        .needs = .{
+            "builtins/node-url",
+        },
+    },
+    .{
+        .part = "builtins/bun-deep-equals",
+        .needs = .{
+            "builtins/node-shared",
+        },
+        .reads = .{
+            "entries",
+            "error",
+            "get",
+            "getAll",
+            "getSetCookie",
+            "has",
+            "map",
+            "next",
+            "params",
+            "set",
+            "timeout",
+        },
+    },
+    .{
+        .part = "builtins/bun-global",
+        .needs = .{
+            "builtins/bun-color",
+            "builtins/bun-csrf",
+            "builtins/bun-deep-equals",
+            "builtins/bun-inspect",
+            "builtins/bun-json5",
+            "builtins/bun-jsonc",
+            "builtins/bun-jsonl",
+            "builtins/bun-markdown",
+            "builtins/bun-program",
+            "builtins/bun-semver",
+            "builtins/bun-sink",
+            "builtins/bun-streams",
+            "builtins/bun-strings",
+            "builtins/bun-toml",
+            "builtins/bun-xml",
+            "builtins/bun-yaml",
+            "builtins/node-modules",
+            "builtins/node-shared",
+        },
+    },
+    .{
+        .part = "builtins/bun-inspect",
+        .needs = .{
+            "builtins/bun-inspect-error",
+            "builtins/bun-inspect-jsx",
+            "builtins/bun-inspect-text",
+            "builtins/node-modules",
+            "builtins/node-shared",
+            "builtins/node-url",
+        },
+        .reads = .{
+            "bigint",
+            "length",
+            "size",
+            "table",
+        },
+    },
+    .{
+        .part = "builtins/bun-inspect-error",
+        .needs = .{
+            "builtins/bun-inspect",
+            "builtins/bun-inspect-text",
+            "builtins/node-shared",
+        },
+        .reads = .{
+            "error",
+        },
+    },
+    .{
+        .part = "builtins/bun-inspect-jsx",
+        .needs = .{
+            "builtins/bun-inspect",
+            "builtins/node-shared",
+        },
+        .reads = .{
+            "key",
+        },
+    },
+    .{
+        .part = "builtins/bun-inspect-table",
+        .needs = .{
+            "builtins/bun-ansi-width",
+            "builtins/bun-inspect",
+            "builtins/bun-inspect-text",
+            "builtins/node-shared",
+        },
+    },
+    .{
+        .part = "builtins/bun-json5",
+        .needs = .{
+            "builtins/bun-data-tree",
+            "builtins/bun-data-values",
+            "builtins/bun-json5-core",
+            "builtins/bun-text-format",
+            "builtins/bun-text-writer",
+            "builtins/node-modules",
+            "builtins/node-shared",
+            "builtins/node-url",
+        },
+        .reads = .{
+            "parse",
+            "stringify",
+        },
+    },
+    .{
+        .part = "builtins/bun-json5-core",
+        .needs = .{
+            "builtins/bun-data-tree",
+        },
+        .reads = .{
+            "NaN",
+        },
+    },
+    .{
+        .part = "builtins/bun-jsonc",
+        .needs = .{
+            "builtins/bun-data-tree",
+            "builtins/bun-data-values",
+            "builtins/bun-jsonc-core",
+            "builtins/bun-text-format",
+            "builtins/node-modules",
+            "builtins/node-shared",
+            "builtins/node-url",
+        },
+        .reads = .{
+            "parse",
+        },
+    },
+    .{
+        .part = "builtins/bun-jsonc-core",
+        .needs = .{
+            "builtins/bun-data-tree",
+            "builtins/bun-json5-core",
+        },
+        .reads = .{
+            "text",
+        },
+    },
+    .{
+        .part = "builtins/bun-jsonl",
+        .needs = .{
+            "builtins/node-encoding-util",
+            "builtins/node-modules",
+            "builtins/node-shared",
+            "builtins/node-url",
+        },
+        .reads = .{
+            "buffer",
+            "detached",
+            "error",
+            "parse",
+            "read",
+            "values",
+        },
+    },
+    .{
+        .part = "builtins/bun-markdown",
+        .needs = .{
+            "builtins/bun-markdown-ansi",
+            "builtins/bun-markdown-core",
+            "builtins/node-buffer",
+            "builtins/node-modules",
+            "builtins/node-shared",
+            "builtins/node-url",
+        },
+        .reads = .{
+            "key",
+            "language",
+            "link",
+            "ref",
+            "start",
+            "table",
+            "text",
+        },
+    },
+    .{
+        .part = "builtins/bun-markdown-ansi",
+        .needs = .{
+            "builtins/bun-markdown-core",
+            "builtins/bun-markdown-highlight",
+            "builtins/bun-markdown-width",
+        },
+    },
+    .{
+        .part = "builtins/bun-markdown-core",
+        .needs = .{
+            "builtins/bun-markdown",
+            "builtins/bun-markdown-ansi",
+        },
+        .reads = .{
+            "address",
+            "dir",
+            "link",
+            "script",
+            "search",
+            "table",
+        },
+    },
+    .{
+        .part = "builtins/bun-markdown-highlight",
+        .reads = .{
+            "any",
+            "catch",
+            "delete",
+            "export",
+            "finally",
+            "for",
+            "from",
+            "return",
+            "throw",
+            "try",
+            "with",
+            "yield",
+        },
+    },
+    .{
+        .part = "builtins/bun-markdown-width",
+        .needs = .{
+            "builtins/bun-ansi",
+            "builtins/bun-ansi-width",
+        },
+    },
+    .{
+        .part = "builtins/bun-program",
+        .needs = .{
+            "builtins/node-buffer",
+            "builtins/node-modules",
+            "builtins/node-shared",
+            "builtins/node-url",
+            "builtins/node-url-parser",
+            "builtins/node-web-streams",
+        },
+        .reads = .{
+            "bigint",
+            "buffer",
+            "cwd",
+            "fetch",
+            "from",
+            "off",
+            "params",
+            "randomUUIDv7",
+            "setTimeout",
+            "zstdCompress",
+            "zstdCompressSync",
+            "zstdDecompress",
+            "zstdDecompressSync",
+        },
+    },
+    .{
+        .part = "builtins/bun-semver",
+        .needs = .{
+            "builtins/bun-semver-core",
+            "builtins/node-modules",
+            "builtins/node-shared",
+            "builtins/node-url",
+        },
+    },
+    .{
+        .part = "builtins/bun-sink",
+        .needs = .{
+            "builtins/bun-program",
+            "builtins/node-buffer",
+            "builtins/node-shared",
+            "builtins/node-url",
+        },
+        .reads = .{
+            "buffer",
+            "close",
+            "end",
+            "flush",
+            "get",
+            "ref",
+            "set",
+            "start",
+            "stream",
+            "unref",
+            "write",
+        },
+    },
+    .{
+        .part = "builtins/bun-streams",
+        .needs = .{
+            "builtins/bun-program",
+            "builtins/node-buffer",
+            "builtins/node-shared",
+            "builtins/node-url",
+        },
+        .reads = .{
+            "buffer",
+            "formData",
+            "fromAsync",
+            "then",
+        },
+    },
+    .{
+        .part = "builtins/bun-strings",
+        .needs = .{
+            "builtins/bun-ansi",
+            "builtins/bun-ansi-slice",
+            "builtins/bun-ansi-width",
+            "builtins/bun-ansi-wrap",
+            "builtins/node-buffer",
+            "builtins/node-shared",
+            "builtins/node-url",
+        },
+        .reads = .{
+            "trim",
+        },
+    },
+    .{
+        .part = "builtins/bun-text-format",
+        .needs = .{
+            "builtins/node-encoding-util",
+            "builtins/node-url",
+        },
+    },
+    .{
+        .part = "builtins/bun-text-writer",
+        .needs = .{
+            "builtins/bun-text-format",
+            "builtins/node-url",
+        },
+    },
+    .{
+        .part = "builtins/bun-toml",
+        .needs = .{
+            "builtins/bun-text-format",
+            "builtins/node-modules",
+            "builtins/node-shared",
+            "builtins/node-url",
+        },
+        .reads = .{
+            "parse",
+            "stringify",
+        },
+    },
+    .{
+        .part = "builtins/bun-xml",
+        .needs = .{
+            "builtins/bun-text-format",
+            "builtins/node-histogram",
+            "builtins/node-modules",
+            "builtins/node-shared",
+            "builtins/node-url",
+        },
+        .reads = .{
+            "E",
+            "parse",
+            "stringify",
+        },
+    },
+    .{
+        .part = "builtins/bun-yaml",
+        .needs = .{
+            "builtins/bun-data-tree",
+            "builtins/bun-data-values",
+            "builtins/bun-text-format",
+            "builtins/bun-text-writer",
+            "builtins/bun-yaml-core",
+            "builtins/node-encoding-util",
+            "builtins/node-modules",
+            "builtins/node-shared",
+            "builtins/node-url",
+        },
+        .reads = .{
+            "off",
+            "on",
+            "parse",
+            "stringify",
+        },
+    },
+    .{
+        .part = "builtins/bun-yaml-core",
+        .needs = .{
+            "builtins/bun-data-tree",
+        },
+        .reads = .{
+            "text",
+        },
+    },
+    .{
         .part = "builtins/call-sites",
         .needs = .{
             "builtins/node-v8",
@@ -252,6 +736,23 @@
     .{
         .part = "builtins/define",
         .needs = .{
+            "builtins/bun-color",
+            "builtins/bun-csrf",
+            "builtins/bun-deep-equals",
+            "builtins/bun-inspect",
+            "builtins/bun-inspect-table",
+            "builtins/bun-json5",
+            "builtins/bun-jsonc",
+            "builtins/bun-jsonl",
+            "builtins/bun-markdown",
+            "builtins/bun-program",
+            "builtins/bun-semver",
+            "builtins/bun-sink",
+            "builtins/bun-streams",
+            "builtins/bun-strings",
+            "builtins/bun-toml",
+            "builtins/bun-xml",
+            "builtins/bun-yaml",
             "builtins/call-sites",
             "builtins/node-abort",
             "builtins/node-assert",
@@ -2532,6 +3033,7 @@
     .{
         .part = "builtins/node-modules",
         .needs = .{
+            "builtins/bun-global",
             "builtins/node-abort",
             "builtins/node-assert",
             "builtins/node-async-hooks",
@@ -4855,6 +5357,7 @@
     .{
         .part = "exports",
         .needs = .{
+            "builtins/bun-global",
             "builtins/node-abort",
             "builtins/node-assert",
             "builtins/node-async-hooks",

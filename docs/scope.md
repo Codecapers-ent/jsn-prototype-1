@@ -144,7 +144,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 
 ## Bun's standard library
 
-jsn is to give all of Bun's standard library too, as Bun 1.4.5 has it: the `Bun` global, the `bun:sqlite`, `bun:test`, `bun:jsc` and `bun:bundle` modules, what Bun adds to the global object, `process` and `import.meta`, and importing the kinds of file Bun imports. None of it is built yet. [bun.md](bun.md) says what the goal covers and where to start, and the [Bun compatibility check](../scripts/check-compat-bun.md) gives the count.
+jsn is to give all of Bun's standard library too, as Bun 1.4.5 has it: the `Bun` global, the `bun:sqlite`, `bun:test`, `bun:jsc` and `bun:bundle` modules, what Bun adds to the global object, `process` and `import.meta`, and importing the kinds of file Bun imports. [bun-global.md](bun-global.md) says which parts of the `Bun` global are built. [bun.md](bun.md) says what the goal covers and where to start, and the [Bun compatibility check](../scripts/check-compat-bun.md) gives the count.
 
 ## Left out because Node.js deprecates them
 

@@ -144,3 +144,11 @@ All are from [faithful-port-audit.md](docs/faithful-port-audit.md), which names 
 - [ ] **`node-errors.zig`:** `hideInternalStackFrames` is missing, `ERR_REQUIRE_ASYNC_MODULE` reads the wrong parent, messages that inspect with more options than `depth` differ, and other modules still make coded errors themselves.
 - [ ] **`node-url-pattern.zig`:** ada's `URLPattern`, whose results did not all match node's when last compared.
 - [ ] **`node-clone.zig` and `node-dom-exception.zig`:** the clone methods of `DOMException` and `QuotaExceededError`, so that cloning one gives the same class.
+
+## Bun's standard library
+
+- [ ] **Messages of TOML, XML and YAML errors:** they are the library's, not Bun's. [bun-global.md](docs/bun-global.md#differences-from-bun)
+- [ ] **Edge cases of TOML, XML, YAML and JSONL:** some documents are refused or read differently. [bun-global.md](docs/bun-global.md#differences-from-bun)
+- [ ] **`Bun.markdown`:** md4c and Bun's port of it read a few constructs differently. [bun-markdown.md](docs/bun-markdown.md#differences-from-bun)
+- [ ] **`Bun.inspect`:** errors have no source excerpt, and some web classes print in node's form. [bun-global.md](docs/bun-global.md#differences-from-bun)
+- [ ] **`library: "libdeflate"`:** zlib does the work, so the compressed bytes differ. [bun-global.md](docs/bun-global.md#differences-from-bun)

@@ -31,6 +31,7 @@ It writes these files to the result directory:
 | `results.tsv.md` | The checklist, as Markdown. |
 | `removed.tsv` | Each banned feature and how many of its names Bun gives. |
 | `absent.txt` and `shared.txt` | The names left out because Bun does not give them to a running program, and because node gives them too. |
+| `postponed.tsv` | The checks of the features the maintainer postponed, each with its category. The checklist lists them at its end and doesn't count them. |
 | `jobs.tsv` | The programs run, one per line. |
 | `programs/` | The program of each category, with Bun's output and the results jsn must match, the stub probes in `probes/`, and `deprecated.txt` and `unreached.tsv`, which [bun-api.md](bun-api.md) explains. |
 | `stubs.tsv` and `unprobed.tsv` | Each stub the probe found, and each function whose call ended its probe early. |

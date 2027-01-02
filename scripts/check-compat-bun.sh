@@ -157,6 +157,63 @@ for entry in "$repository_root"/compat/bun/*/*.js; do
   printf 'compare\t%s\t%s\t%s\n' "$category" "$name" "$entry" >> "$jobs_file"
 done
 
+#
+# Takes the checks of the features the maintainer postponed out of the jobs and writes each to
+# postponed.tsv, its category and its name, so the checklist lists them without counting them.
+# docs/future-features.md lists the same features. A category here is postponed whole; a name is a
+# postponed feature's own name in another category, and `#` stands before a behaviour check's file.
+#
+postponed_categories='bun:test bun:sqlite bun:jsc HTMLRewriter Bun.$ Bun.RedisClient Bun.SQL
+  Bun.SavepointSQL Bun.TransactionSQL Bun.S3Client Bun.S3File Bun.Server Bun.ServerWebSocket
+  Bun.BunRequest Bun.Cookie Bun.CookieMap Bun.Socket Bun.TCPSocketListener Bun.UnixSocketListener
+  Bun.udp Bun.Image Bun.WebView Bun.hash Bun.password Bun.CryptoHasher Bun.MD4 Bun.MD5 Bun.SHA1
+  Bun.SHA224 Bun.SHA256 Bun.SHA384 Bun.SHA512 Bun.SHA512_256'
+postponed_names='HTMLRewriter Bun.$ Bun.RedisClient Bun.redis Bun.SQL Bun.sql Bun.S3Client Bun.s3
+  Bun.serve Bun.Cookie Bun.CookieMap Bun.listen Bun.connect Bun.udpSocket Bun.Image Bun.WebView
+  Bun.hash Bun.password Bun.sha Bun.CryptoHasher Bun.MD4 Bun.MD5 Bun.SHA1 Bun.SHA224 Bun.SHA256
+  Bun.SHA384 Bun.SHA512 Bun.SHA512_256 #bun/cookies.js #bun/crypto-hasher.js #bun/hash.js
+  #bun/image.js #bun/password.js #bun/redis-client.js #bun/s3-client.js #bun/serve-cookies.js
+  #bun/serve-routes.js #bun/serve-websocket.js #bun/shell.js #bun/sql-sqlite.js
+  #bun/tcp-sockets.js #bun/udp-sockets.js #globals/html-rewriter.js #imports/html.js
+  #imports/sqlite.js'
+postponed_file="$result_directory/postponed.tsv"
+: > "$postponed_file"
+
+#
+# Returns whether a word is in a list of words.
+#
+#   $1  the word
+#   $2  the list
+#
+is_listed() {
+  printf '%s\n' $2 | grep -qxF -- "$1"
+}
+
+while IFS=$'\t' read -r kind category name program expected; do
+  if [ "$kind" = compare ]; then
+    file="#$(basename "$(dirname "$program")")/$(basename "$program")"
+    if is_listed "$category" "$postponed_categories" || is_listed "$file" "$postponed_names"; then
+      printf '%s\t%s\n' "$category" "$name" >> "$postponed_file"
+      continue
+    fi
+  elif is_listed "$category" "$postponed_categories"; then
+    awk -F '\t' -v c="$category" '{ print c "\t" $1 }' "$expected" >> "$postponed_file"
+    continue
+  else
+    awk -F '\t' -v c="$category" -v names="$postponed_names" -v out="$postponed_file" '
+      BEGIN { split(names, list, /[ \n]+/); for (i in list) { postponed[list[i]] = 1 } }
+      $1 in postponed { print c "\t" $1 >> out; next } { print }' "$expected" > "$expected.part"
+    mv "$expected.part" "$expected"
+    if [ ! -s "$expected" ]; then
+      continue
+    fi
+  fi
+  printf '%s\t%s\t%s\t%s%s\n' "$kind" "$category" "$name" "$program" "${expected:+$'\t'$expected}"
+done < "$jobs_file" > "$jobs_file.part"
+mv "$jobs_file.part" "$jobs_file"
+postponed_count=$(wc -l < "$postponed_file" | tr -d ' ')
+echo "Left out $postponed_count checks of features the maintainer postponed."
+
 compat_run_jobs "$compiler" "$jobs_file" "$results_file" "$result_directory/work"
 compat_probe_stubs "$programs_directory" "$results_file" "$result_directory"
 
@@ -175,5 +232,20 @@ description+=" bans, such as \`bun:ffi\`, are taken out too, as [scope.md]($scop
 description+=" passes only when it works: $compat_stub_count names that jsn gives with Bun's name and"
 description+=" type but that throw \`ERR_NOT_IMPLEMENTED\` when called fail, as a probe that calls each"
 description+=" function with no arguments in jsn finds."
+description+=" The checks of the [features the maintainer postponed]"
+description+="($(compat_repository_url docs/future-features.md)#postponed-features) are listed at the end"
+description+=" and not counted, $postponed_count in all."
 compat_write_checklist "Bun standard library compatibility" "$description" "$results_file"
+{
+  echo
+  echo "<details>"
+  echo "<summary>Postponed, not counted: $postponed_count checks</summary>"
+  echo
+  awk -F '\t' '{ if (!($1 in names)) { order[++count] = $1 }
+      names[$1] = names[$1] (names[$1] == "" ? "" : ", ") "`" $2 "`"; number[$1]++ }
+    END { for (i = 1; i <= count; i++) {
+      print "- **" order[i] " (" number[order[i]] "):** " names[order[i]] } }' "$postponed_file"
+  echo
+  echo "</details>"
+} >> "$results_file.md"
 record_baseline compat-bun "$compiler"

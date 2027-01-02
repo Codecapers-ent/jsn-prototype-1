@@ -121,6 +121,10 @@ pub fn build(b: *std.Build) void {
     _ = link_brotli(b, runtime_tests, false);
     _ = link_zstd(b, runtime_tests, false);
     _ = link_hdr_histogram(b, runtime_tests, false);
+    _ = link_md4c(b, runtime_tests, false);
+    _ = link_tomlc17(b, runtime_tests, false);
+    _ = link_libyaml(b, runtime_tests, false);
+    _ = link_expat(b, runtime_tests, false);
     b.installArtifact(runtime_tests);
     const test_step = b.step("test", "Run every unit test of the compiler and the runtime.");
     test_step.dependOn(&b.addRunArtifact(unit_tests).step);
@@ -313,6 +317,10 @@ pub fn add_test_file_step(
     _ = link_brotli(b, file_tests, false);
     _ = link_zstd(b, file_tests, false);
     _ = link_hdr_histogram(b, file_tests, false);
+    _ = link_md4c(b, file_tests, false);
+    _ = link_tomlc17(b, file_tests, false);
+    _ = link_libyaml(b, file_tests, false);
+    _ = link_expat(b, file_tests, false);
     step.dependOn(&b.addRunArtifact(file_tests).step);
 }
 
@@ -666,6 +674,138 @@ pub fn link_hdr_histogram(b: *std.Build, artifact: *std.Build.Step.Compile, imag
 }
 
 //
+// The source files of libyaml's parser, without its emitter, its document loader and its tests.
+//
+pub const libyaml_sources = [_][]const u8{
+    "src/api.c",
+    "src/parser.c",
+    "src/reader.c",
+    "src/scanner.c",
+};
+
+//
+// Compiles the unmodified libyaml release into `artifact` for Bun.YAML.parse, with the version its
+// own build defines, and _POSIX_C_SOURCE for string.h to declare strdup. src/runtime/libc.zig
+// supplies the C library functions its parser calls. The functions that read and write files are
+// dropped by the linker, as the runtime never calls them.
+//
+pub fn link_libyaml(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) *std.Build.Step.Compile {
+    const release = b.dependency("libyaml", .{}).path("");
+    return link_c_library(b, artifact, image, "libyaml", release, &libyaml_sources, &.{release.path(b, "include")}, &.{
+        .{ "YAML_VERSION_MAJOR", "0" },
+        .{ "YAML_VERSION_MINOR", "2" },
+        .{ "YAML_VERSION_PATCH", "5" },
+        .{ "YAML_VERSION_STRING", "\"0.2.5\"" },
+        .{ "_POSIX_C_SOURCE", "200809L" },
+    }, &.{ "-ffunction-sections", "-fdata-sections" });
+}
+
+//
+// The source file of tomlc17, without its tests and its C++ header.
+//
+pub const tomlc17_sources = [_][]const u8{
+    "src/tomlc17.c",
+};
+
+//
+// Compiles the unmodified tomlc17 release into `artifact` for Bun.TOML.parse. In a runtime image
+// its snprintf and vsnprintf are those of link_printf's library, under that library's names, and
+// src/runtime/libc.zig supplies the other C library functions toml_parse calls. The functions
+// that read files are dropped by the linker, as the runtime never calls them.
+//
+pub fn link_tomlc17(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) *std.Build.Step.Compile {
+    const release = b.dependency("tomlc17", .{}).path("");
+    const image_macros = [_][2][]const u8{
+        .{ "snprintf", "snprintf_" },
+        .{ "vsnprintf", "vsnprintf_" },
+    };
+    const host_macros = [_][2][]const u8{};
+    var macros: []const [2][]const u8 = &host_macros;
+    if (image) {
+        macros = &image_macros;
+    }
+    return link_c_library(b, artifact, image, "tomlc17", release, &tomlc17_sources, &.{}, macros, &.{});
+}
+
+//
+// The source file of eyalroz/printf.
+//
+pub const printf_sources = [_][]const u8{
+    "src/printf/printf.c",
+};
+
+//
+// Compiles the unmodified eyalroz/printf release into a runtime image, which has no C library,
+// for tomlc17's calls of snprintf and vsnprintf. Its default configuration is used.
+//
+pub fn link_printf(b: *std.Build, artifact: *std.Build.Step.Compile) *std.Build.Step.Compile {
+    const release = b.dependency("printf", .{}).path("");
+    return link_c_library(b, artifact, true, "printf", release, &printf_sources, &.{release.path(b, "src")}, &.{}, &.{});
+}
+
+//
+// The source files of expat's library, without its command line tool and tests. The first is the
+// random source a runtime image uses. A unit test binary leaves it out, as Windows has no
+// getentropy.
+//
+pub const expat_sources = [_][]const u8{
+    "lib/random_getentropy.c",
+    "lib/xmlparse.c",
+    "lib/xmlrole.c",
+    "lib/xmltok.c",
+};
+
+//
+// Compiles the unmodified expat release into `artifact` for Bun.XML.parse. The settings expat's
+// own build writes to expat_config.h are given as macros, so that header is empty: general and
+// parameter entities, 1,024 bytes of context for messages and little-endian text. In a runtime
+// image the hash salt comes from getentropy, which src/runtime/libc.zig supplies from the
+// platform's random source, as it does the other C library functions expat calls.
+//
+pub fn link_expat(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) *std.Build.Step.Compile {
+    const release = b.dependency("expat", .{}).path("");
+    const config = b.addWriteFiles();
+    _ = config.add("expat_config.h", "");
+    var sources: []const []const u8 = expat_sources[1..];
+    if (image) {
+        sources = &expat_sources;
+    }
+    return link_c_library(b, artifact, image, "expat", release, sources, &.{
+        release.path(b, "lib"),
+        config.getDirectory(),
+    }, &.{
+        .{ "XML_STATIC", "1" },
+        .{ "XML_GE", "1" },
+        .{ "XML_DTD", "1" },
+        .{ "XML_NS", "1" },
+        .{ "XML_CONTEXT_BYTES", "1024" },
+        .{ "BYTEORDER", "1234" },
+        .{ if (image) "HAVE_GETENTROPY" else "XML_POOR_ENTROPY", "1" },
+    }, &.{});
+}
+
+//
+// The source files of md4c's parser and of its table of entities, without its HTML renderer.
+//
+pub const md4c_sources = [_][]const u8{
+    "src/md4c.c",
+    "src/entity.c",
+};
+
+//
+// Compiles the unmodified md4c release into `artifact` for Bun.markdown (docs/bun-markdown.md).
+// In a runtime image src/runtime/libc.zig supplies the C library functions it calls.
+//
+pub fn link_md4c(
+    b: *std.Build,
+    artifact: *std.Build.Step.Compile,
+    image: bool,
+) *std.Build.Step.Compile {
+    const release = b.dependency("md4c", .{}).path("");
+    return link_c_library(b, artifact, image, "md4c", release, &md4c_sources, &.{}, &.{}, &.{});
+}
+
+//
 // Builds a C library from `sources` under `root` into `artifact` as a static library, with the
 // optimization of `artifact`, so a debug build has debug C libraries (CLAUDE.md, "Debug builds for
 // every test"), and Zig's undefined-behaviour checks for C left off (sanitize_c), with NDEBUG, as
@@ -861,6 +1001,11 @@ pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch, 
         link_brotli(b, image, true),
         link_zstd(b, image, true),
         link_hdr_histogram(b, image, true),
+        link_md4c(b, image, true),
+        link_tomlc17(b, image, true),
+        link_libyaml(b, image, true),
+        link_printf(b, image),
+        link_expat(b, image, true),
     };
     const join = b.addSystemCommand(&.{ b.graph.zig_exe, "ld.lld", "-r", "-o" });
     const object = join.addOutputFileArg(b.fmt("jsn-runtime-{s}.o", .{@tagName(cpu_arch)}));

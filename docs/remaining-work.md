@@ -20,7 +20,7 @@ jsn passes 50,826 of its 52,392 compatibility checks on CI's Linux runner, or 97
 | Part | Left | Size | The list |
 | --- | --- | --- | --- |
 | [Checks off in CI on Windows and the Macs](#checks-off-in-ci-on-windows-and-the-macs) | Conformance, the five checklists and the completion on both Macs; the five checklists and the completion on Windows | Not known | below |
-| [Bun's standard library](#buns-standard-library) | 384 checks, after the [postponed features](future-features.md#postponed-features). The whole checklist is 1,460 on CI's Linux runner and 1,464 on the development machine and a Mac, since it leaves out the names Bun itself does not give a running program on that machine, 61 on CI's runner and 57 on the others | Very large | [bun.md](bun.md) |
+| [Bun's standard library](#buns-standard-library) | 246 checks, after the [postponed features](future-features.md#postponed-features). With those and what is done it is 1,460 on CI's Linux runner and 1,464 on the development machine and a Mac, since it leaves out the names Bun itself does not give a running program on that machine, 61 on CI's runner and 57 on the others | Very large | [bun.md](bun.md) |
 | [Planned features](#planned-features) | All 13 | Very large | [future-features.md](future-features.md) |
 | [Top npm packages](#top-npm-packages) | All 11, and their checklist | Large | below |
 | [Faithful ports](#faithful-ports) | 96 of 171 items, and the list still grows | Very large | [faithful-port-audit.md](faithful-port-audit.md) |
@@ -76,7 +76,7 @@ These are off for now and have to come back, at the maintainer's word of 29 Dece
 
 ### Bun's standard library
 
-None of it is built. [bun.md](bun.md) gives the count for each of its 19 parts and says where to start. 13 parts are [postponed](future-features.md#postponed-features): 1,076 checks on CI's Linux runner and 1,080 on the other machines, where `bun:test` has 242 in place of 238. That leaves 384 on each: the `Bun` global (149), the global object and `process` (72), `Bun.spawn` and `Bun.Terminal` (44), imports of other kinds of file (9), `import.meta` (6) and the small parts (104). Over 30 of the 384 are names and behaviour checks of postponed features, such as `Bun.serve` itself, which the checklist counts under the `Bun` global, the global object and imports.
+93 of the 339 checks that count pass, as [bun-global.md](bun-global.md) describes. [bun.md](bun.md) gives the count for each of its 19 parts and says where to start. 13 parts are [postponed](future-features.md#postponed-features): 1,076 checks on CI's Linux runner and 1,080 on the other machines, where `bun:test` has 242 in place of 238. Another 45 names and behaviour checks in the other parts belong to postponed features too, such as `Bun.serve` itself. The checklist lists them all at its end and counts the other 339: the `Bun` global, the global object and `process`, `Bun.spawn` and `Bun.Terminal`, imports of other kinds of file, `import.meta` and the small parts.
 
 ### Planned features
 
